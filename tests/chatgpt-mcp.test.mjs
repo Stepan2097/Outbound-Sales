@@ -128,6 +128,13 @@ test("сервер: постійна адреса MCP пускає в /mcp як 
     assert.equal(log.body.entries[0].text, "Привіт");
     assert.equal(log.body.entries[0].ok, false);
 
+    // Адмін бере адресу людини з команди (30.11) — і це в журналі.
+    const taken = await json("/api/account/tokens?user=dev-user");
+    assert.equal(taken.body.links[0].key, key);
+    assert.equal((await json("/api/account/tokens?user=nobody")).status, 404);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    assert.equal((await json("/api/account/mcp-log")).body.entries[0].tool, "copied_key");
+
     // Ключем адрес не побачити й не змінити.
     assert.equal((await json("/api/account/tokens", { headers: { authorization: `Bearer ${key}` } })).status, 403);
     assert.equal((await json("/api/account/tokens", { method: "POST", headers: { authorization: `Bearer ${key}` }, body: "{}" })).status, 403);

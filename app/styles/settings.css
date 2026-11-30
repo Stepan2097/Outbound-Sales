@@ -98,7 +98,7 @@
 .team-head,
 .team-row {
   display: grid;
-  grid-template-columns: minmax(200px, 1fr) 200px 40px;
+  grid-template-columns: minmax(200px, 1fr) 200px 80px;
   align-items: center;
   gap: 12px;
   padding: 10px 4px;
@@ -454,4 +454,8 @@
 .chatgpt-hint {
   flex-basis: 100%;
   max-width: 640px;
+}
+.team-remove {
+  display: flex;
+  gap: 4px;
 }

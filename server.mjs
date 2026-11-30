@@ -1901,6 +1901,20 @@ async function handleApi(request, response, url) {
   if (url.pathname === "/api/account/tokens" && request.auth?.accessToken === "personal-key") {
     return sendJson(response, 403, { error: "Адресами керують у порталі, не через ключ." });
   }
+  // Адмін бере адресу MCP будь-кого з команди (власник 30.11: «просто видай мені його токен»).
+  // Копіювання пишеться в журнал MCP: далі дії з цією адресою можуть бути не тієї людини.
+  if (request.method === "GET" && url.pathname === "/api/account/tokens" && url.searchParams.get("user")) {
+    if (request.auth?.profile?.role !== "admin") return sendJson(response, 403, { error: "Чужі адреси бачить лише адміністратор." });
+    const person = state.users.find((user) => user.id === cleanText(url.searchParams.get("user")));
+    if (!person) return sendJson(response, 404, { error: "Такої людини в робочому просторі немає — вона ще не заходила сюди." });
+    const made = ensureClientTokens(state.apiTokens, { userId: person.id, email: person.email, encrypt: encryptSecret });
+    if (made.changed) {
+      state.apiTokens = made.list;
+      await writePersistentWorkspaceState();
+    }
+    void logMcp({ email: request.auth.profile.email, name: request.auth.profile.name || "", tool: "copied_key", note: `адресу MCP людини ${person.email}`, ok: true });
+    return sendJson(response, 200, { links: ownLinks(person), person: person.email });
+  }
   if (request.method === "GET" && url.pathname === "/api/account/tokens") {
     const profile = request.auth?.profile;
     if (!profile?.id) return sendJson(response, 401, { error: "Увійди, щоб бачити свої адреси." });

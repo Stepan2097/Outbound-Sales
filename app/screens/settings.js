@@ -99,7 +99,7 @@ function teamRowHtml(person, selfEmail) {
       <span>${escapeHtml(name ? `${person.email} · ${fact}` : fact)}</span>
     </div>
     <div class="team-cell" data-label="Роль">${segmentedHtml([["seller", "Продавець"], ["admin", "Адмін"]], person.role, "data-role", { disabled: self })}</div>
-    <div class="team-cell team-remove">${self ? "" : `<button class="icon-button" type="button" data-remove-user="${escapeAttr(person.id || "")}" data-remove-email="${escapeAttr(person.email)}" title="Прибрати акаунт назовсім" aria-label="Прибрати акаунт ${escapeAttr(person.email)}"><i data-lucide="trash-2"></i></button>`}</div>
+    <div class="team-cell team-remove">${person.id && person.signedInHere !== false ? `<button class="icon-button" type="button" data-copy-mcp="${escapeAttr(person.id)}" title="Скопіювати адресу MCP цієї людини" aria-label="Скопіювати адресу MCP ${escapeAttr(person.email)}"><i data-lucide="link"></i></button>` : ""}${self ? "" : `<button class="icon-button" type="button" data-remove-user="${escapeAttr(person.id || "")}" data-remove-email="${escapeAttr(person.email)}" title="Прибрати акаунт назовсім" aria-label="Прибрати акаунт ${escapeAttr(person.email)}"><i data-lucide="trash-2"></i></button>`}</div>
   </article>`;
 }
 
@@ -222,6 +222,19 @@ document.getElementById("teamUserList")?.addEventListener("change", (event) => {
 document.getElementById("teamUserList")?.addEventListener("click", async (event) => {
   // Єдина незворотна кнопка в цьому списку, тож вона питає — і питає адресою,
   // а не «ви впевнені?»: підтверджувати треба те, що саме зникне.
+  const copy = event.target.closest("[data-copy-mcp]");
+  if (copy?.dataset?.copyMcp) {
+    try {
+      const { links, person } = await api(`/api/account/tokens?user=${encodeURIComponent(copy.dataset.copyMcp)}`);
+      const url = links?.[0]?.key ? chatgptUrl(links[0].key) : "";
+      if (!url) throw new Error("Адреси немає.");
+      try { await navigator.clipboard.writeText(url); } catch { window.prompt("Адреса MCP", url); }
+      setText("teamUserNote", `Адресу MCP ${person} скопійовано. Дії з нею журнал запише на ${person}.`);
+    } catch (error) {
+      setText("teamUserNote", error.message || "Не вдалося скопіювати.");
+    }
+    return;
+  }
   const remove = event.target.closest("[data-remove-user]");
   if (remove) {
     const email = remove.dataset.removeEmail || "цей акаунт";
@@ -367,7 +380,8 @@ const MCP_TOOL_UA = {
   read_conversation: "прочитав розмову",
   send_message: "написав у розмову",
   todays_work: "переглянув чергу",
-  send_first_message: "написав перше повідомлення"
+  send_first_message: "написав перше повідомлення",
+  copied_key: "скопіював"
 };
 
 async function loadMcpLog() {
@@ -388,6 +402,6 @@ async function loadMcpLog() {
   setHtml("mcpLogList", entries.slice(0, 100).map((entry) => `<div class="mcp-log-row${entry.ok ? "" : " is-bad"}">
     <span class="mcp-log-when">${escapeHtml(when(entry.at))}</span>
     <span class="mcp-log-who">${escapeHtml(entry.name || entry.email || "")}</span>
-    <span class="mcp-log-what">${escapeHtml(MCP_TOOL_UA[entry.tool] || entry.tool)}${entry.text ? `: «${escapeHtml(entry.text)}»` : ""}${entry.ok ? "" : ` — ${escapeHtml(entry.note || "не вдалося")}`}</span>
+    <span class="mcp-log-what">${escapeHtml(MCP_TOOL_UA[entry.tool] || entry.tool)}${entry.text ? `: «${escapeHtml(entry.text)}»` : ""}${entry.tool === "copied_key" ? ` ${escapeHtml(entry.note || "")}` : ""}${entry.ok ? "" : ` — ${escapeHtml(entry.note || "не вдалося")}`}</span>
   </div>`).join(""));
 }
