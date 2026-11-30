@@ -1,195 +1,347 @@
-.integration-form {
+/* ── Налаштування (власник 30.11: «кольори не пасують один до одного, дропдауни там непотрібні»).
+   Усе — кольорами теми: картки однакові, акцент бірюзою лише на головній дії й увімкненому стані,
+   без розкривних блоків і випадних списків. */
+
+.settings-page {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+  align-items: start;
+}
+
+.settings-card {
   display: grid;
   gap: 12px;
 }
 
-.team-who {
-  flex: 1 1 auto;
+.settings-card h2 {
+  margin: 0;
+  font-size: 15px;
+}
+
+.settings-wide,
+.settings-me {
+  grid-column: 1 / -1;
+}
+
+.settings-card-head {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+}
+
+.settings-card-head p,
+.settings-note {
+  margin: 0;
+  color: var(--muted);
+  font-size: 13px;
+}
+
+/* Хто ти: ініціали, ім'я, пошта, роль — одним рядком. */
+.settings-me {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+}
+
+.settings-avatar {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 44px;
+  height: 44px;
+  border-radius: 50%;
+  background: var(--teal-weak);
+  color: var(--teal);
+  font-weight: 800;
+  font-size: 15px;
+}
+
+.settings-me-who {
+  flex: 1;
   min-width: 0;
 }
 
-.team-who strong,
-.team-who span {
+.settings-me-who h2 {
+  font-size: 18px;
+}
+
+.settings-me-who p {
+  margin: 2px 0 0;
+  color: var(--muted);
+  font-size: 13px;
   overflow-wrap: anywhere;
 }
 
-.team-row-outside strong {
+/* Поля й кнопка в один рядок. */
+.settings-inline {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.settings-inline input {
+  flex: 1 1 160px;
+  min-width: 0;
+}
+
+.settings-inline button {
+  flex: none;
+}
+
+/* ── Команда: таблиця з одним рядком заголовків ─────────────────────────── */
+
+.team-table {
+  display: grid;
+}
+
+.team-head,
+.team-row {
+  display: grid;
+  grid-template-columns: minmax(200px, 1fr) 190px 110px 230px 110px 40px;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 4px;
+}
+
+.team-head {
+  padding-top: 0;
+  border-bottom: 1px solid var(--line);
+  color: var(--muted);
+  font-size: 11.5px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.team-list {
+  display: grid;
+}
+
+.team-row + .team-row {
+  border-top: 1px solid var(--line);
+}
+
+.team-who {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+
+.team-who strong {
+  overflow-wrap: anywhere;
+}
+
+.team-who strong em {
+  color: var(--muted);
+  font-style: normal;
+  font-weight: 500;
+}
+
+.team-who span {
+  color: var(--muted);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.team-row-outside .team-who strong {
   color: var(--muted);
   font-weight: 500;
 }
 
-.team-access {
-  flex: 0 0 auto;
-  width: auto;
-  min-width: 150px;
+.team-cell input[type="number"] {
+  width: 72px;
+  min-height: 32px;
 }
 
-.team-row {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  gap: 12px;
-}
-
-.team-list,
-.account-layout {
-  display: grid;
-  gap: 12px;
-}
-
-.team-row {
-  border: 1px solid rgba(143, 177, 207, 0.18);
-  border-radius: 8px;
-  background: rgba(4, 16, 29, 0.5);
-  padding: 12px;
-}
-
-.team-row strong,
-.team-row span {
-  display: block;
-}
-
-.team-row span {
-  color: var(--muted);
-  font-size: 12px;
-}
-
-.account-layout {
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-}
-
-@media (max-width: 720px) {
-
-  .account-layout {
-    grid-template-columns: 1fr;
-  }
-
-  .team-row {
-    align-items: stretch;
-  }
-  .team-row {
-    flex-wrap: wrap;
-  }
-
-  
-}
-
-.integration-form {
-  gap: 9px;
-}
-
-@media (max-width: 720px) {
-
-  .account-layout {
-    grid-template-columns: 1fr;
-  }
-}
-
-/* ── Профіль ───────────────────────────────────────────────────────────── */
-
-.account-layout {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 18px;
-  align-items: start;
-}
-
-.account-layout .span-2 {
-  grid-column: 1 / -1;
-}
-
-.profile-chart-note {
-  margin: 10px 0 0;
-  color: var(--muted);
-  font-size: 13px;
-}
-
-/* Створення акаунта стоїть під списком команди; без відступу воно липло до
-   останнього рядка й читалося як його продовження. */
-
-.users-panel .profile-details {
-  margin-top: 14px;
-}
-
-.profile-details summary {
-  cursor: pointer;
+.team-policy {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 10px;
+  gap: 6px;
+}
+
+.team-policy input[type="number"] {
+  width: 56px;
+}
+
+.team-remove {
+  justify-self: end;
+}
+
+.team-remove .icon-button {
+  border-color: transparent;
+  background: none;
+  color: var(--muted);
+}
+
+.team-remove .icon-button:hover {
+  color: var(--red, #c24135);
+}
+
+.team-add {
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+}
+
+/* Варіанти кнопками в рядок. */
+.segmented {
+  display: inline-flex;
+  padding: 2px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--surface-strong);
+}
+
+.segmented button {
+  min-height: 26px;
+  padding: 2px 10px;
+  border: 0;
+  border-radius: 999px;
+  background: none;
+  color: var(--muted);
+  font-size: 12.5px;
   font-weight: 600;
-  color: var(--muted);
+  cursor: pointer;
 }
 
-.profile-details-body {
+.segmented button.is-on {
+  background: var(--teal-weak);
+  color: var(--ink);
+}
+
+.segmented button:disabled {
+  cursor: default;
+}
+
+/* Увімкнено / вимкнено — той самий перемикач, що й у таблиці акаунтів прогріву. */
+.settings-toggle {
+  position: relative;
+  width: 34px;
+  height: 20px;
+  min-height: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 999px;
+  background: var(--line);
+  cursor: pointer;
+}
+
+.settings-toggle span {
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: #fff;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.25);
+  transition: transform 0.15s ease;
+}
+
+.settings-toggle.is-on {
+  background: var(--teal);
+}
+
+.settings-toggle.is-on span {
+  transform: translateX(14px);
+}
+
+/* ── ChatGPT ─────────────────────────────────────────────────────────────── */
+
+#chatgptBody {
   display: grid;
-  gap: 14px;
-  margin-top: 16px;
+  gap: 10px;
+  justify-items: start;
 }
 
-@media (max-width: 900px) {
-  .account-layout {
-    grid-template-columns: minmax(0, 1fr);
-  }
-}
-
-/* «Нові, коли є розмови» (19.10): налаштування лідгена поруч із роллю. */
-.team-who { flex: 1 1 220px; min-width: 0; }
-.team-policy { display: grid; gap: 2px; flex: 0 1 auto; }
-.team-row .team-policy > span:first-child { font-size: 11px; }
-.team-row .team-policy-row { display: flex; gap: 6px; align-items: center; color: inherit; font-size: inherit; }
-.team-policy input[type="number"] { width: 64px; }
-
-/* ChatGPT як помічник у LinkedIn (27.11): кроки, адреса з ключем, список ключів. */
-.chatgpt-steps {
-  margin: 0 0 10px;
-  padding-left: 20px;
-  display: grid;
-  gap: 4px;
-  font-size: 13.5px;
-}
 .chatgpt-fresh {
   display: grid;
   gap: 6px;
-  margin: 10px 0;
-  padding: 10px 12px;
-  border: 1px solid var(--teal);
-  border-radius: 10px;
-  background: var(--teal-weak);
-  font-size: 13px;
+  width: 100%;
 }
+
 .chatgpt-copy {
   display: flex;
   gap: 8px;
+  width: 100%;
 }
+
 .chatgpt-copy input {
   flex: 1;
   min-width: 0;
   font-family: ui-monospace, monospace;
   font-size: 12px;
 }
-.chatgpt-actions {
-  margin: 10px 0;
-}
+
 .chatgpt-tokens {
   display: grid;
-  gap: 6px;
+  gap: 4px;
+  width: 100%;
   margin: 0;
   padding: 0;
   list-style: none;
-  font-size: 13px;
   color: var(--muted);
+  font-size: 13px;
 }
+
 .chatgpt-tokens li {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 10px;
 }
-.chatgpt-tokens b {
-  color: var(--ink);
-}
+
 .chatgpt-error {
+  margin: 0;
   color: var(--red, #c24135);
   font-size: 13px;
+}
+
+/* ── Вузько ──────────────────────────────────────────────────────────────── */
+
+@media (max-width: 1100px) {
+  .team-head {
+    display: none;
+  }
+
+  .team-row {
+    grid-template-columns: 1fr 1fr;
+    gap: 10px 14px;
+  }
+
+  .team-who {
+    grid-column: 1 / -1;
+  }
+
+  .team-cell[data-label]::before {
+    content: attr(data-label);
+    display: block;
+    margin-bottom: 4px;
+    color: var(--muted);
+    font-size: 11.5px;
+  }
+
+  .team-policy {
+    flex-wrap: wrap;
+  }
+
+  .team-policy::before {
+    flex-basis: 100%;
+    margin-bottom: 0;
+  }
+
+  .team-remove {
+    grid-column: 1 / -1;
+    justify-self: start;
+  }
+}
+
+@media (max-width: 720px) {
+  .settings-page {
+    grid-template-columns: 1fr;
+  }
+
+  .team-row {
+    grid-template-columns: 1fr;
+  }
 }

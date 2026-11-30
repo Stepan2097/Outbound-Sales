@@ -1941,7 +1941,8 @@ async function handleApi(request, response, url) {
       sendJson(response, 403, { error: "Список команди бачить лише адміністратор робочого простору." });
       return;
     }
-    sendJson(response, 200, await workspaceDirectory());
+    // Між запитами — у пам'яті (state/answer-cache.mjs): зміна ролі чи акаунта тут же робить свіжий.
+    sendJson(response, 200, await cachedAnswer("account/directory", () => workspaceDirectory(), { ttlMs: 60_000 }));
     return;
   }
 

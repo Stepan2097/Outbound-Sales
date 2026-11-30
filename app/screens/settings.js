@@ -72,62 +72,43 @@ export function renderAccount() {
   emailLine.textContent = displayName ? user.email || "" : "";
   emailLine.hidden = !emailLine.textContent;
   setText("accountRolePill", ROLE_LABEL[user.role] || user.role || "seller");
+  const initials = (displayName || user.email || "?").split(/[\s@._-]+/).filter(Boolean).slice(0, 2).map((part) => part[0].toUpperCase()).join("");
+  setText("profileInitials", initials);
   document.getElementById("teamPanel").hidden = user.role !== "admin";
+}
+
+/** Двоє-троє варіантів кнопками в рядок — замість випадного списку (власник 30.11). */
+function segmentedHtml(options, current, data, { disabled = false } = {}) {
+  return `<span class="segmented"${disabled ? ' aria-disabled="true"' : ""}>${options.map(([value, label]) =>
+    `<button type="button" class="${value === current ? "is-on" : ""}" ${data}="${escapeAttr(value)}"${disabled ? " disabled" : ""}>${escapeHtml(label)}</button>`).join("")}</span>`;
 }
 
 function teamRowHtml(person, selfEmail) {
   const self = person.email === selfEmail;
+  const key = String(person.email || "").toLowerCase();
   const name = personDisplayName(person.name, person.email);
-  const facts = [
-    person.blocked,
-    (person.aliases || []).length ? `та сама пошта, що ${person.aliases.join(", ")}` : "",
-    person.crmRole ? `у CRM ${person.crmRole}` : "",
-    person.signedInHere ? "" : "тут ще не заходив",
-    // Остання робота — у CRM чи тут (23.10): вхід паролем буває раз на тиждень, робота — щодня.
-    person.lastActiveAt ? `активність ${relativeTime(person.lastActiveAt)}` : person.lastSignInAt ? `вхід ${relativeTime(person.lastSignInAt)}` : "жодного входу"
-  ].filter(Boolean).join(" · ");
-  const options = ["admin", "seller"].map((value) =>
-    `<option value="${value}"${value === person.role ? " selected" : ""}>${ROLE_LABEL[value]}</option>`
-  ).join("");
-  return `<article class="team-row${person.blocked ? " team-row-outside" : ""}">
-    <div class="team-who">
-      <strong>${escapeHtml(name || person.email)}${self ? " · це ти" : ""}</strong>
-      ${name ? `<span>${escapeHtml(person.email)}</span>` : ""}
-      ${facts ? `<span>${escapeHtml(facts)}</span>` : ""}
-    </div>
-    ${policyHtml(person.email)}
-    ${capacityHtml(person.email)}
-    <select class="team-access" data-email="${escapeAttr(person.email)}"${self ? " disabled title=\"Свою роль змінює інший адміністратор\"" : ""}>${options}</select>
-    ${self
-      ? ""
-      : `<button class="icon-button danger-button" type="button" data-remove-user="${escapeAttr(person.id || "")}" data-remove-email="${escapeAttr(person.email)}" title="Прибрати акаунт назовсім" aria-label="Прибрати акаунт ${escapeAttr(person.email)}"><i data-lucide="trash-2"></i></button>`}
-  </article>`;
-}
-
-function policyHtml(email) {
-  const key = String(email || "").toLowerCase();
+  // Один рядок про людину: чому не може увійти, або коли востаннє працювала.
+  const fact = person.blocked
+    || (person.lastActiveAt ? `активність ${relativeTime(person.lastActiveAt)}` : person.lastSignInAt ? `вхід ${relativeTime(person.lastSignInAt)}` : "ще не заходив");
   const rule = contactPolicies[key] || { mode: "gate" };
-  return `<label class="team-policy" title="Нові контакти з конвеєра (Workspace → «Нові»), поки в людини є відповіді чи прострочені пінги">
-    <span>Нові, коли є розмови</span>
-    <span class="team-policy-row">
-      <select data-policy-email="${escapeAttr(key)}">${Object.entries(POLICY_LABEL).map(([mode, label]) => `<option value="${mode}"${mode === rule.mode ? " selected" : ""}>${label}</option>`).join("")}</select>
+  const capacity = pingCapacity.capacity?.[key] ?? pingCapacity.defaultCapacity ?? 30;
+  const hold = Boolean(pingCapacity.replyHold?.[key]);
+  return `<article class="team-row${person.blocked ? " team-row-outside" : ""}" data-row-email="${escapeAttr(key)}">
+    <div class="team-who">
+      <strong>${escapeHtml(name || person.email)}${self ? " <em>· ви</em>" : ""}</strong>
+      <span>${escapeHtml(name ? `${person.email} · ${fact}` : fact)}</span>
+    </div>
+    <div class="team-cell" data-label="Роль">${segmentedHtml([["seller", "Продавець"], ["admin", "Адмін"]], person.role, "data-role", { disabled: self })}</div>
+    <div class="team-cell" data-label="Пінгів на день"><input type="number" min="5" max="200" step="1" value="${escapeAttr(capacity)}" data-capacity-email="${escapeAttr(key)}" aria-label="Пінгів на день"></div>
+    <div class="team-cell team-policy" data-label="Нові, коли є розмови">
+      ${segmentedHtml([["gate", "Ні"], ["limit", "До N"], ["open", "Так"]], rule.mode, "data-policy")}
       ${rule.mode === "limit" ? `<input type="number" min="1" max="100" step="1" value="${escapeAttr(rule.limit || 5)}" data-policy-limit="${escapeAttr(key)}" aria-label="Скільки нових на день">` : ""}
-    </span>
-  </label>`;
-}
-
-/** Денна ємність лідгена (таск cdfe0440): без запису — за замовчуванням (30). */
-function capacityHtml(email) {
-  const key = String(email || "").toLowerCase();
-  const value = pingCapacity.capacity?.[key] ?? pingCapacity.defaultCapacity ?? 30;
-  return `<label class="team-policy" title="Скільки пінгів лідген встигає за робочий день. «Перші повідомлення» й нагадування понад це переходять на наступні робочі дні; відповіді й дзвінки — ні.">
-    <span>Пінгів на день</span>
-    <span class="team-policy-row"><input type="number" min="5" max="200" step="1" value="${escapeAttr(value)}" data-capacity-email="${escapeAttr(key)}" aria-label="Пінгів на день"></span>
-  </label>
-  <label class="team-policy team-hold" title="Відповідь, яку лідген ще не розібрав, займає місце в його дні, доки не розбере: відповісти, «Не лід» чи перенести. Вмикати після разового розбору старих відповідей, інакше нагадування стануть на кілька днів.">
-    <span>Відповіді займають місце</span>
-    <span class="team-policy-row"><input type="checkbox" data-hold-email="${escapeAttr(key)}"${pingCapacity.replyHold?.[key] ? " checked" : ""} aria-label="Нерозібрані відповіді займають місце в дні"></span>
-  </label>`;
+    </div>
+    <div class="team-cell" data-label="Відповіді в дні">
+      <button type="button" class="settings-toggle ${hold ? "is-on" : ""}" role="switch" aria-checked="${hold}" data-hold="${hold ? "0" : "1"}" title="Нерозібрана відповідь займає місце в дні лідгена, доки її не розберуть" aria-label="Відповіді займають місце в дні"><span></span></button>
+    </div>
+    <div class="team-cell team-remove">${self ? "" : `<button class="icon-button" type="button" data-remove-user="${escapeAttr(person.id || "")}" data-remove-email="${escapeAttr(person.email)}" title="Прибрати акаунт назовсім" aria-label="Прибрати акаунт ${escapeAttr(person.email)}"><i data-lucide="trash-2"></i></button>`}</div>
+  </article>`;
 }
 
 async function saveReplyHold(email, replyHold) {
@@ -180,11 +161,7 @@ function renderTeamDirectory(directory, selfEmail) {
   setHtml("teamUserList", directory.people.map((person) => teamRowHtml(person, selfEmail)).join(""));
   const total = directory.people.length;
   const blocked = total - directory.canSignIn;
-  setText("teamUserNote", [
-    `${total} ${uaPlural(total, "користувач", "користувачі", "користувачів")}`,
-    blocked ? `${directory.canSignIn} ${uaPlural(directory.canSignIn, "може", "можуть", "можуть")} увійти, решту тримає CRM` : "усі можуть увійти",
-    directory.adminApi ? "" : "список із бази CRM: акаунтів Supabase без профілю в CRM тут не видно (потрібен сервісний ключ)"
-  ].filter(Boolean).join(" · "));
+  setText("teamUserNote", `${total} ${uaPlural(total, "людина", "людини", "людей")}${blocked ? ` · ${blocked} ${uaPlural(blocked, "не може", "не можуть", "не можуть")} увійти` : ""}`);
   refreshIcons();
 }
 
@@ -216,18 +193,9 @@ async function loadTeamDirectory() {
 
 export async function loadSettingsScreen() {
   renderAccount();
-  await loadTeamDirectory();
+  renderChatgpt();
+  await Promise.all([loadTeamDirectory(), loadChatgpt()]);
 }
-
-document.getElementById("teamUserList")?.addEventListener("click", (event) => {
-  // Єдина незворотна кнопка в цьому списку, тож вона питає — і питає адресою,
-  // а не «ви впевнені?»: підтверджувати треба те, що саме зникне.
-  const remove = event.target.closest("[data-remove-user]");
-  if (!remove) return;
-  const email = remove.dataset.removeEmail || "цей акаунт";
-  if (!window.confirm(`Прибрати акаунт ${email} назовсім? Це не відкотити.`)) return;
-  void removeTeamUser(remove);
-});
 
 async function removeTeamUser(button) {
   button.disabled = true;
@@ -251,32 +219,41 @@ async function removeTeamUser(button) {
   refreshIcons();
 }
 
-document.getElementById("teamUserList")?.addEventListener("change", async (event) => {
+document.getElementById("teamUserList")?.addEventListener("change", (event) => {
   const capacity = event.target.closest("[data-capacity-email]");
   if (capacity?.dataset?.capacityEmail) return void saveCapacity(capacity.dataset.capacityEmail, Number(capacity.value));
-  const hold = event.target.closest("[data-hold-email]");
-  if (hold?.dataset?.holdEmail) return void saveReplyHold(hold.dataset.holdEmail, hold.checked);
-  const policy = event.target.closest("[data-policy-email]");
   const limit = event.target.closest("[data-policy-limit]");
-  const email = policy?.dataset?.policyEmail || limit?.dataset?.policyLimit;
-  if (email) {
-    const mode = policy?.dataset?.policyEmail ? policy.value : "limit";
-    const value = limit?.dataset?.policyLimit ? Number(limit.value) : Number(contactPolicies[email]?.limit) || 5;
-    return void savePolicy(email, mode, value);
+  if (limit?.dataset?.policyLimit) return void savePolicy(limit.dataset.policyLimit, "limit", Number(limit.value));
+});
+
+// Роль, «нові, коли є розмови» й «відповіді в дні» — кнопками, без випадних списків (30.11).
+document.getElementById("teamUserList")?.addEventListener("click", async (event) => {
+  // Єдина незворотна кнопка в цьому списку, тож вона питає — і питає адресою,
+  // а не «ви впевнені?»: підтверджувати треба те, що саме зникне.
+  const remove = event.target.closest("[data-remove-user]");
+  if (remove) {
+    const email = remove.dataset.removeEmail || "цей акаунт";
+    if (!window.confirm(`Прибрати акаунт ${email} назовсім? Це не відкотити.`)) return;
+    return void removeTeamUser(remove);
   }
-  const select = event.target.closest(".team-access");
-  if (!select) return;
-  select.disabled = true;
+  const row = event.target.closest("[data-row-email]");
+  if (!row) return;
+  const email = row.dataset.rowEmail;
+  const policy = event.target.closest("[data-policy]");
+  if (policy) return void savePolicy(email, policy.dataset.policy, Number(contactPolicies[email]?.limit) || 5);
+  const hold = event.target.closest("[data-hold]");
+  if (hold) return void saveReplyHold(email, hold.dataset.hold === "1");
+  const role = event.target.closest("[data-role]");
+  if (!role || role.classList.contains("is-on")) return;
+  for (const button of row.querySelectorAll("[data-role]")) button.disabled = true;
   try {
-    await api("/api/account/role", {
-      method: "POST",
-      body: JSON.stringify({ email: select.dataset.email, role: select.value })
-    });
+    await api("/api/account/role", { method: "POST", body: JSON.stringify({ email, role: role.dataset.role }) });
   } catch (error) {
     setText("teamUserNote", error.message);
   }
   await loadTeamDirectory();
 });
+
 
 document.getElementById("accountPasswordForm").addEventListener("submit", async (event) => {
   event.preventDefault();
@@ -341,23 +318,16 @@ function renderChatgpt() {
   const body = document.getElementById("chatgptBody");
   if (!body) return;
   const tokens = chatgpt.tokens || [];
-  const when = (iso) => (iso ? new Date(iso).toLocaleString("uk-UA", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" }) : "ще не користувались");
+  const when = (iso) => new Date(iso).toLocaleString("uk-UA", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" });
   body.innerHTML = `
-    <ol class="chatgpt-steps">
-      <li>Створіть ключ кнопкою нижче й скопіюйте адресу — вона показується один раз.</li>
-      <li>У ChatGPT: <b>Налаштування → Додатки й конектори → Розширені → Режим розробника</b>, потім <b>Створити</b> конектор.</li>
-      <li>Назва — Outbound, адреса — скопійована, автентифікація — <b>без автентифікації</b> (ключ уже в адресі). Збережіть.</li>
-      <li>У новому чаті виберіть конектор Outbound і пишіть, наприклад: «покажи, кому треба відповісти сьогодні» чи «напиши Івану, що дзвінок переносимо на п'ятницю».</li>
-    </ol>
-    <p class="profile-chart-note">ChatGPT бачить ваші розмови LinkedIn і пише лише з акаунтів, які ви ведете. Повідомлення стає в чергу акаунта, і агент надсилає його сам, з тими самими лімітами, що й відповідь із Workspace.</p>
+    <p class="settings-note">Пише людям у LinkedIn з ваших акаунтів — через чергу агента, з тими самими лімітами.</p>
     ${chatgpt.fresh ? `<div class="chatgpt-fresh">
-      <label>Адреса для ChatGPT — скопіюйте зараз, вдруге її не покажемо:</label>
-      <div class="chatgpt-copy"><input type="text" readonly value="${escapeHtml(chatgptUrl(chatgpt.fresh))}" id="chatgptUrlInput" /><button type="button" class="primary-button" data-chatgpt="copy"><i data-lucide="copy"></i><span>Копіювати</span></button></div>
+      <div class="chatgpt-copy"><input type="text" readonly value="${escapeHtml(chatgptUrl(chatgpt.fresh))}" id="chatgptUrlInput" aria-label="Адреса для ChatGPT" /><button type="button" class="primary-button" data-chatgpt="copy">Копіювати</button></div>
+      <p class="settings-note">У ChatGPT: Налаштування → Конектори → Створити, вставте адресу, автентифікація — «Немає». Адресу показано один раз.</p>
     </div>` : ""}
     ${chatgpt.error ? `<p class="chatgpt-error">${escapeHtml(chatgpt.error)}</p>` : ""}
-    <div class="chatgpt-actions"><button type="button" class="primary-button" data-chatgpt="create" ${chatgpt.busy ? "disabled" : ""}><i data-lucide="plug"></i><span>${tokens.length ? "Створити ще один ключ" : "Створити ключ для ChatGPT"}</span></button></div>
-    ${tokens.length ? `<ul class="chatgpt-tokens">${tokens.map((token) => `<li><span><b>${escapeHtml(token.label)}</b> · створено ${escapeHtml(when(token.createdAt))} · ${token.lastUsedAt ? `останнє використання ${escapeHtml(when(token.lastUsedAt))}` : "ще не користувались"}</span><button type="button" class="text-button" data-chatgpt="revoke" data-id="${escapeHtml(token.id)}"><i data-lucide="x"></i><span>Відкликати</span></button></li>`).join("")}</ul>` : ""}`;
-  refreshIcons(body);
+    ${tokens.length ? `<ul class="chatgpt-tokens">${tokens.map((token) => `<li><span>Підключено ${escapeHtml(when(token.createdAt))}${token.lastUsedAt ? ` · працював ${escapeHtml(relativeTime(token.lastUsedAt))}` : ""}</span><button type="button" class="text-button" data-chatgpt="revoke" data-id="${escapeHtml(token.id)}">Відкликати</button></li>`).join("")}</ul>` : ""}
+    ${chatgpt.fresh ? "" : `<button type="button" class="${tokens.length ? "text-button" : "primary-button"}" data-chatgpt="create" ${chatgpt.busy || !chatgpt.loaded ? "disabled" : ""}>${tokens.length ? "Нова адреса" : "Підключити ChatGPT"}</button>`}`;
 }
 
 async function loadChatgpt() {
@@ -371,10 +341,6 @@ async function loadChatgpt() {
   renderChatgpt();
 }
 
-document.getElementById("chatgptDetails")?.addEventListener("toggle", (event) => {
-  if (event.target.open && !chatgpt.loaded) void loadChatgpt();
-  else renderChatgpt();
-});
 
 document.getElementById("chatgptBody")?.addEventListener("click", async (event) => {
   const button = event.target.closest("[data-chatgpt]");
@@ -383,7 +349,7 @@ document.getElementById("chatgptBody")?.addEventListener("click", async (event) 
   if (act === "copy") {
     const input = document.getElementById("chatgptUrlInput");
     try { await navigator.clipboard.writeText(input.value); } catch { input.select(); document.execCommand?.("copy"); }
-    button.querySelector("span").textContent = "Скопійовано";
+    button.textContent = "Скопійовано";
     return;
   }
   chatgpt.busy = true;

@@ -20,9 +20,11 @@ const NAMES = [
   "ROLE_LABEL", "personDisplayName", "renderAccount", "teamRowHtml", "renderTeamDirectory", "loadTeamDirectory",
   "loadSettingsScreen", "removeTeamUser",
   // «Нові, коли є розмови» (19.10): налаштування лідгена в рядку команди.
-  "POLICY_LABEL", "contactPolicies", "policyHtml", "savePolicy",
+  "POLICY_LABEL", "contactPolicies", "segmentedHtml", "savePolicy",
   // «Пінгів на день» (таск cdfe0440): денна ємність лідгена в тому самому рядку.
-  "pingCapacity", "capacityHtml", "saveCapacity"
+  "pingCapacity", "saveCapacity", "saveReplyHold",
+  // ChatGPT (27.11) вантажиться разом з екраном (30.11).
+  "chatgpt", "chatgptUrl", "renderChatgpt", "loadChatgpt"
 ];
 
 const LISTENERS = [
@@ -124,7 +126,8 @@ test("адмін бачить команду, продавець — лише с
 test("продавець не питає в сервера список команди", async () => {
   const seller = screen({ user: { id: "u-3", email: "ira@example.com", role: "seller" }, api: async () => { throw new Error("мав не питати"); } });
   await seller.get("loadSettingsScreen")();
-  assert.deepEqual(seller.calls, []);
+  // Свої ключі ChatGPT продавець бачить (30.11); команду — ні.
+  assert.deepEqual(seller.calls.map((call) => call.path), ["/api/account/tokens"]);
 });
 
 test("рядок команди: своєї ролі й свого акаунта не зачепити, чужі — змінити й прибрати", () => {
@@ -132,12 +135,14 @@ test("рядок команди: своєї ролі й свого акаунт�
   const html = (person) => get("teamRowHtml")(person, "stepan@example.com");
 
   const self = html(PEOPLE[0]);
-  assert.match(self, /це ти/);
-  assert.match(self, /<select class="team-access"[^>]*disabled/);
+  assert.match(self, /· ви/);
+  // Роль — кнопками (власник 30.11: «дропдауни там непотрібні»); свою не змінити.
+  assert.match(self, /<button type="button" class="[^"]*" data-role="admin" disabled>/);
+  assert.doesNotMatch(self, /<select/);
   assert.doesNotMatch(self, /data-remove-user/, "себе прибрати не можна");
 
   const other = html(PEOPLE[1]);
-  assert.doesNotMatch(other, /disabled/);
+  assert.doesNotMatch(other, /disabled|<select/);
   assert.match(other, /data-remove-user="u-2"/);
   assert.match(other, /Ira Koval/);
   assert.match(other, /ira@example\.com/);
@@ -151,7 +156,7 @@ test("команда: список і підсумок з тим, скільки
   const { ids, get } = screen({ api: async () => directory([...PEOPLE, { id: "u-4", email: "outside@example.com", name: "", role: "seller", blocked: "CRM не пускає" }]) });
   await get("loadTeamDirectory")();
   assert.equal((ids.teamUserList.innerHTML.match(/<article/g) || []).length, 3);
-  assert.match(ids.teamUserNote.textContent, /3 користувачі · 2 можуть увійти, решту тримає CRM/);
+  assert.match(ids.teamUserNote.textContent, /^3 людини · 1 не може увійти$/);
   assert.doesNotMatch(ids.teamUserNote.textContent, /кредити/);
 });
 
@@ -251,8 +256,10 @@ test("роль міняється запитом, кошик питає адре
       return { email: "ira@example.com", crmProfileRemains: true };
     }
   });
-  const select = { closest: () => select, dataset: { email: "ira@example.com" }, value: "admin", disabled: false };
-  await s.handlers["teamUserList:change"]({ target: select });
+  // Роль — кнопкою в рядку людини (30.11).
+  const row = { dataset: { rowEmail: "ira@example.com" }, querySelectorAll: () => [] };
+  const roleButton = { dataset: { role: "admin" }, classList: { contains: () => false } };
+  await s.handlers["teamUserList:click"]({ target: { closest: (selector) => (selector === "[data-row-email]" ? row : selector === "[data-role]" ? roleButton : null) } });
   assert.deepEqual(s.calls.find((call) => call.path === "/api/account/role").body, { email: "ira@example.com", role: "admin" });
 
   const button = { dataset: { removeUser: "u-2", removeEmail: "ira@example.com" }, disabled: false };

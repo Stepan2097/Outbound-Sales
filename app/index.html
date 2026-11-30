@@ -133,61 +133,51 @@
         </section>
 
         <section class="view" id="view-account">
-          <div class="account-layout">
-            <section class="panel blk-ref profile-identity span-2">
-              <div class="panel-heading">
-                <div>
-                  <h2 id="profileName">Профіль</h2>
-                  <p id="profileEmail">—</p>
-                </div>
-                <span class="pill" id="accountRolePill">seller</span>
+          <!-- Налаштування (власник 30.11: кольори в одному ключі, без розкривних блоків, менше тексту). -->
+          <div class="settings-page">
+            <section class="panel blk-settings settings-card settings-me">
+              <span class="settings-avatar" id="profileInitials" aria-hidden="true"></span>
+              <div class="settings-me-who">
+                <h2 id="profileName">Профіль</h2>
+                <p id="profileEmail">—</p>
               </div>
+              <span class="pill" id="accountRolePill">seller</span>
             </section>
 
-            <section class="panel blk-list users-panel span-2" id="teamPanel" hidden>
-              <div class="panel-heading">
-                <div>
-                  <h2>Команда</h2>
-                  <p id="teamUserNote">База користувачів одна — та, що в CRM.</p>
-                </div>
+            <section class="panel blk-settings settings-card" id="accountSelfPanel">
+              <h2>Пароль</h2>
+              <form class="settings-inline" id="accountPasswordForm">
+                <input id="accountPasswordInput" type="password" autocomplete="new-password" minlength="10" placeholder="Новий пароль" required />
+                <input id="accountPasswordConfirmInput" type="password" autocomplete="new-password" minlength="10" placeholder="Ще раз" required />
+                <button type="submit" class="primary-button">Змінити</button>
+              </form>
+            </section>
+
+            <!-- ChatGPT пише людям у LinkedIn (27.11): особистий ключ і адреса конектора MCP. -->
+            <section class="panel blk-settings settings-card" id="chatgptPanel">
+              <h2>ChatGPT</h2>
+              <div id="chatgptBody"></div>
+            </section>
+
+            <section class="panel blk-settings settings-card settings-wide" id="teamPanel" hidden>
+              <div class="settings-card-head">
+                <h2>Команда</h2>
+                <p id="teamUserNote"></p>
               </div>
-              <div class="team-list" id="teamUserList"></div>
-              <details class="profile-details" id="teamCreatePanel">
-                <summary><span>Створити новий акаунт</span><i data-lucide="chevron-down"></i></summary>
-                <div class="profile-details-body">
-                  <p class="profile-chart-note">Потрібно лише тому, кого ще немає в CRM — решта входить своїм акаунтом CRM.</p>
-                  <form class="integration-form" id="teamUserForm">
-                    <input id="teamUserNameInput" type="text" placeholder="Ім'я продавця" required />
-                    <input id="teamUserEmailInput" type="email" placeholder="Робоча пошта" required />
-                    <input id="teamUserPasswordInput" type="password" minlength="10" placeholder="Тимчасовий пароль" required />
-                    <select id="teamUserRoleInput"><option value="seller">Продавець</option><option value="admin">Адміністратор</option></select>
-                    <button type="submit"><i data-lucide="user-plus"></i><span>Створити користувача</span></button>
-                  </form>
+              <div class="team-table">
+                <div class="team-head" aria-hidden="true">
+                  <span>Людина</span><span>Роль</span><span title="Скільки пінгів лідген встигає за робочий день; решта переходить на наступні дні">Пінгів на день</span><span title="Нові контакти з конвеєра, поки в людини є відповіді чи прострочені пінги">Нові, коли є розмови</span><span title="Нерозібрана відповідь займає місце в дні лідгена">Відповіді в дні</span><span></span>
                 </div>
-              </details>
+                <div class="team-list" id="teamUserList"></div>
+              </div>
+              <form class="settings-inline team-add" id="teamUserForm" title="Лише для того, кого немає в CRM — решта входить своїм акаунтом CRM">
+                <input id="teamUserNameInput" type="text" placeholder="Ім'я" required />
+                <input id="teamUserEmailInput" type="email" placeholder="Пошта" required />
+                <input id="teamUserPasswordInput" type="password" minlength="10" placeholder="Тимчасовий пароль" required />
+                <select id="teamUserRoleInput" hidden><option value="seller" selected>Продавець</option><option value="admin">Адміністратор</option></select>
+                <button type="submit" class="text-button"><i data-lucide="user-plus"></i><span>Додати людину поза CRM</span></button>
+              </form>
             </section>
-
-            <section class="panel blk-settings profile-admin span-2" id="accountSelfPanel">
-              <details class="profile-details">
-                <summary><span>Свій пароль</span><i data-lucide="chevron-down"></i></summary>
-                <div class="profile-details-body">
-                  <form class="integration-form" id="accountPasswordForm">
-                    <input id="accountPasswordInput" type="password" autocomplete="new-password" minlength="10" placeholder="Новий пароль" required />
-                    <input id="accountPasswordConfirmInput" type="password" autocomplete="new-password" minlength="10" placeholder="Підтвердь новий пароль" required />
-                    <button type="submit"><i data-lucide="key-round"></i><span>Змінити пароль</span></button>
-                  </form>
-                </div>
-              </details>
-            </section>
-
-            <!-- ChatGPT як помічник у LinkedIn (власник 27.11): особистий ключ і адреса конектора MCP. -->
-            <section class="panel blk-settings profile-admin span-2" id="chatgptPanel">
-              <details class="profile-details" id="chatgptDetails">
-                <summary><span>ChatGPT — писати людям у LinkedIn</span><i data-lucide="chevron-down"></i></summary>
-                <div class="profile-details-body" id="chatgptBody"></div>
-              </details>
-            </section>
-
           </div>
         </section>
 
