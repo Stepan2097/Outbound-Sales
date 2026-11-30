@@ -6,7 +6,7 @@
 import { api, authState, escapeAttr, escapeHtml, onScreen, refreshIcons } from "../core.js";
 
 const PERIODS = [["this_week", "Цей тиждень"], ["prev_week", "Минулий тиждень"], ["this_month", "Цей місяць"], ["prev_month", "Минулий місяць"]];
-const STEP_COLOR = { invited: "#64748b", accepted: "#8b5cf6", wrote: "#0a66c2", replied: "#10b981", qualified: "#14b8a6", booked_call: "#f59e0b", deal: "#ec4899" };
+const STEP_COLOR = { wrote_first: "#0a66c2", wrote_again: "#8b5cf6", replied: "#10b981", booked_call: "#f59e0b", deal: "#ec4899" };
 const CHANNELS = [["email", "Email", "emails_count", "emails_replied"], ["linkedin", "LinkedIn", "linkedin_count", "linkedin_replied"], ["whatsapp", "WhatsApp", "whatsapp_count", "whatsapp_replied"]];
 
 const stats = { preset: "this_week", from: "", to: "", user: "all", data: null, error: "", loading: false, open: null };
@@ -60,10 +60,9 @@ function kpisHtml(kpis) {
 }
 
 /**
- * Воронка роботи за період (власник 30.10: «дуже дивні цифри … бо в одного
- * богдана сотні»): не контакти, створені в ці дні, як у CRM, а що з людьми
- * зроблено в ці дні (triage/crm-stats.mjs, workFunnel). Відсоток — від
- * попереднього кроку, де він не більший.
+ * Воронка роботи за період — та сама, що в CRM (власник 30.11: «той самий код»):
+ * її рахує функція бази get_work_funnel (triage/crm-stats.mjs, workFunnel).
+ * Відсоток — від попереднього кроку, де він не більший.
  */
 function funnelHtml(steps, people) {
   const top = Math.max(...steps.map((step) => step.count), 1);

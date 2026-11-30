@@ -12,6 +12,7 @@ import { handleKnowledgeLibraryApi } from "./knowledge/api.mjs";
 import { handlePitchApi } from "./knowledge/pitch-api.mjs";
 import { handleTodayApi, todayList, reconcileSoon, setCapacityStore, setReplyHoldStore, setInboxLabelReader, setLeadgenStore, setNewContactPolicyStore, setPingStepsStore, startPingReconciler } from "./triage/today.mjs";
 import { setActivityAuthor } from "./warmup/activities.mjs";
+import { invitedOwnerId } from "./warmup/invite-owner.mjs";
 import { campaignsByContact, handleLeadCampaignApi, leadCampaigns, setCampaignSkipStore, setLeadCampaignStore } from "./triage/lead-campaigns.mjs";
 import { handleCampaignReportApi, setReportStores, startReplyLabeler } from "./triage/campaign-report.mjs";
 import { handleScenarioApi, scenarioForPrompt } from "./warmup/scenarios.mjs";
@@ -936,7 +937,9 @@ server.listen(port, listenHost, () => {
     }
   });
   // Автор наших повідомлень у CRM — лідген акаунта (20.10).
-  setActivityAuthor(async (accountId) => (accountId && state.accountLeadgens?.[accountId]) || null);
+  // Акаунт без лідгена (власний акаунт Богдана — 30.11: 673 повідомлення листопада без автора)
+  // пише на того, на кого стають запрошені контакти (warmup/invite-owner.mjs; власник: «записати всі без автора на богдана»).
+  setActivityAuthor(async (accountId) => (accountId && state.accountLeadgens?.[accountId]) || (await invitedOwnerId().catch(() => null)) || null);
   setContactOwnerOf(async (accountId) => (accountId && state.accountLeadgens?.[accountId]) || null);
   setInboxLabelReader((accountId, threadKey) => inboxLabels.labelOf(accountId, threadKey));
   setPingStepsStore({

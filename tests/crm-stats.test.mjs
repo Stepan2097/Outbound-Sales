@@ -57,42 +57,11 @@ function fakeDb(tables) {
   };
 }
 
-test("воронка роботи (30.10): що зроблено за період — люди на кожному кроці, відсоток лише де крок не більший", async () => {
-  const start = "2026-10-26T00:00:00Z";
-  const end = "2026-11-01T23:59:59Z";
-  const at = "2026-10-28T12:00:00Z";
-  const before = "2026-10-20T12:00:00Z";
-  const anty = fakeDb({ wl_events: [
-    { id: 1, account_id: "acc-b", type: "invite.sent", meta: { crmContactId: "c1" }, created_at: at },
-    { id: 2, account_id: "acc-b", type: "invite.sent", meta: { crmContactId: "c2" }, created_at: at },
-    { id: 3, account_id: "acc-x", type: "invite.sent", meta: { crmContactId: "c3" }, created_at: at },
-    { id: 4, account_id: "acc-b", type: "invite.accepted", meta: { crmContactId: "c1" }, created_at: at },
-    { id: 5, account_id: "acc-b", type: "invite.sent", meta: { crmContactId: "c9" }, created_at: before }
-  ] });
-  const crm = fakeDb({
-    activities: [
-      ...["p1", "p2", "p3", "p4"].map((contact_id, index) => ({ id: index, contact_id, user_id: "bohdan", type: "linkedin", direction: "outgoing", created_at: at })),
-      { id: 10, contact_id: "p1", user_id: "bohdan", type: "linkedin", direction: "outgoing", created_at: at },
-      { id: 11, contact_id: "p5", user_id: null, type: "linkedin", direction: "outgoing", created_at: at },
-      { id: 12, contact_id: "p1", user_id: null, type: "linkedin", direction: "incoming", created_at: at },
-      { id: 13, contact_id: "p1", user_id: null, type: "linkedin", direction: "incoming", created_at: at },
-      { id: 14, contact_id: "p6", user_id: null, type: "linkedin", direction: "incoming", created_at: at },
-      { id: 15, contact_id: "p7", user_id: "lilia", type: "note", direction: "outgoing", created_at: at }
-    ],
-    contacts: [{ id: "p1", owner_id: "owner" }, { id: "p6", owner_id: "bohdan" }],
-    contact_status_history: [{ id: 1, contact_id: "p1", new_status: "booked_call", changed_by: "bohdan", changed_at: at }],
-    deals: [{ id: "d1", owner_id: "bohdan", created_at: at }, { id: "d2", owner_id: "lilia", created_at: before }]
-  });
-  const inboxLabels = {
-    "acc-b|t1": { label: "qualified", by: "ai", basis: `2|${at}`, at },
-    "acc-b|t2": { label: "qualified", by: "ai", basis: `1|${before}`, at },
-    "acc-x|t3": { label: "refusal", by: "ai", basis: `1|${at}`, at }
-  };
-  const counts = (steps) => Object.fromEntries(steps.map((step) => [step.key, step.count]));
-  const all = await workFunnel({ crm, anty, start, end, accountLeadgens: { "acc-b": "bohdan" }, inboxLabels });
-  assert.deepEqual(counts(all), { invited: 3, accepted: 1, wrote: 5, replied: 2, qualified: 1, booked_call: 1, deal: 1 });
-  assert.deepEqual(all.map((step) => step.rate), [null, 33, null, 40, 50, 100, 100], "«Написали» більше за «Прийняли» — без відсотка");
-  const bohdan = await workFunnel({ crm, anty, start, end, who: "bohdan", accountLeadgens: { "acc-b": "bohdan" }, inboxLabels });
-  assert.deepEqual(counts(bohdan), { invited: 2, accepted: 1, wrote: 4, replied: 2, qualified: 1, booked_call: 1, deal: 1 }, "відповідь — того, хто писав, інакше власника контакту");
-  assert.equal(workFunnelFrom({}).length, 7);
+test("воронка роботи (30.11): одна функція бази для CRM і Outbound — вперше, повторно, відповіли, дзвінок, угода", async () => {
+  const asked = [];
+  const crm = { rpc: (name, args) => ({ rows: async () => { asked.push([name, args]); return [{ wrote_first: 234, wrote_again: 421, replied: 226, booked_call: 0, deals: 5, won: 0, lost: 0 }]; } }) };
+  const steps = await workFunnel({ crm, start: "2026-10-31T23:00:00Z", end: "2026-11-30T22:59:59Z", who: "bohdan" });
+  assert.deepEqual(asked, [["get_work_funnel", { p_start: "2026-10-31T23:00:00Z", p_end: "2026-11-30T22:59:59Z", p_user: "bohdan" }]]);
+  assert.deepEqual(steps.map((step) => [step.key, step.count, step.rate]), [["wrote_first", 234, null], ["wrote_again", 421, null], ["replied", 226, 54], ["booked_call", 0, 0], ["deal", 5, null]]);
+  assert.deepEqual(workFunnelFrom({}).map((step) => step.label), ["Написали вперше", "Написали повторно", "Відповіли", "Дзвінок", "Угода"]);
 });
