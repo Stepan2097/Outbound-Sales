@@ -24,7 +24,7 @@ const NAMES = [
   // «Пінгів на день» (таск cdfe0440): денна ємність лідгена в тому самому рядку.
   "pingCapacity", "saveCapacity", "saveReplyHold",
   // ChatGPT (27.11) вантажиться разом з екраном (30.11).
-  "chatgpt", "CLIENT_HINT", "chatgptUrl", "renderChatgpt", "loadChatgpt", "MCP_TOOL_UA", "loadMcpLog"
+  "chatgpt", "MCP_HINT", "chatgptUrl", "renderChatgpt", "loadChatgpt", "MCP_TOOL_UA", "loadMcpLog"
 ];
 
 const LISTENERS = [

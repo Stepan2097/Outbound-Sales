@@ -1895,8 +1895,8 @@ async function handleApi(request, response, url) {
   // Ключ самим ключем нового не створює: інакше витеклий ключ сам себе продовжував би.
   // Постійні адреси людини для ChatGPT і Claude (власник 30.11: «хай лінка вже буде створена і завжди
   // показується, окрема для кожної особи», «і ще окремо лінку для клода»). Ключем самим ключів не видати.
-  const ownLinks = (profile) => (state.apiTokens || []).filter((row) => row.userId === profile?.id && row.cipher)
-    .map((row) => ({ ...publicToken(row), key: decryptSecret(row.cipher) }))
+  const ownLinks = (profile) => (state.apiTokens || []).filter((row) => row.userId === profile?.id && row.cipher && CLIENTS[row.client || "chatgpt"])
+    .map((row) => ({ ...publicToken(row), label: CLIENTS[row.client || "chatgpt"], key: decryptSecret(row.cipher) }))
     .sort((left, right) => Object.keys(CLIENTS).indexOf(left.client) - Object.keys(CLIENTS).indexOf(right.client));
   if (url.pathname === "/api/account/tokens" && request.auth?.accessToken === "personal-key") {
     return sendJson(response, 403, { error: "Адресами керують у порталі, не через ключ." });

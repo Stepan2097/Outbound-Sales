@@ -83,7 +83,7 @@ test("MCP: знайомство, інструменти, лідген бачит
   assert.equal((await handle(rpc(9, "tools/call", { name: "nope" }))).error.code, -32602);
 });
 
-test("сервер: постійні адреси ChatGPT і Claude пускають у /mcp як цю людину, дії — в журнал; нова адреса гасить стару", async () => {
+test("сервер: постійна адреса MCP пускає в /mcp як цю людину, дії — в журнал; нова адреса гасить стару", async () => {
   const directory = await mkdtemp(join(tmpdir(), "outbound-mcp-test-"));
   const statePath = join(directory, "state.json");
   await writeFile(statePath, JSON.stringify({ version: 1 }), "utf8");
@@ -102,30 +102,29 @@ test("сервер: постійні адреси ChatGPT і Claude пускаю
     // Власник 30.11: адреса вже створена й завжди видна — своя для ChatGPT і своя для Claude.
     const first = await json("/api/account/tokens");
     assert.equal(first.status, 200);
-    assert.deepEqual(first.body.links.map((link) => link.client), ["chatgpt", "claude"]);
+    // …а потім: «воно ж однакове — просто MCP»: одна адреса.
+    assert.deepEqual(first.body.links.map((link) => link.label), ["MCP"]);
     const again = await json("/api/account/tokens");
     assert.deepEqual(again.body.links.map((link) => link.key), first.body.links.map((link) => link.key), "та сама адреса щоразу");
     const key = first.body.links[0].key;
-    const claudeKey = first.body.links[1].key;
     assert.ok(key.startsWith(TOKEN_PREFIX));
-    assert.notEqual(key, claudeKey);
 
     assert.equal((await json("/mcp", { method: "POST", body: JSON.stringify(rpc(1, "tools/list")) })).status, 401, "без ключа");
     const viaUrl = await json(`/mcp?key=${key}`, { method: "POST", body: JSON.stringify(rpc(1, "tools/list")) });
     assert.equal(viaUrl.status, 200);
     assert.ok(viaUrl.body.result.tools.length >= 5);
-    const viaHeader = await json("/mcp", { method: "POST", headers: { authorization: `Bearer ${claudeKey}` }, body: JSON.stringify(rpc(2, "initialize", { protocolVersion: "2025-03-26" })) });
+    const viaHeader = await json("/mcp", { method: "POST", headers: { authorization: `Bearer ${key}` }, body: JSON.stringify(rpc(2, "initialize", { protocolVersion: "2025-03-26" })) });
     assert.equal(viaHeader.body.result.serverInfo.name, "outbound");
     assert.equal((await json(`/mcp?key=${key}`, { method: "POST", body: JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" }) })).status, 202);
     assert.equal((await fetch(`${origin}/mcp?key=${key}`)).status, 405);
 
-    // Кожен виклик інструмента — у журналі: хто й через що (30.11: «по логах глянути, хто накосячив»).
-    await json(`/mcp?key=${claudeKey}`, { method: "POST", body: JSON.stringify(rpc(3, "tools/call", { name: "send_message", arguments: { account_id: "nobody", thread_key: "t", text: "Привіт" } })) });
+    // Кожен виклик інструмента — у журналі: хто, що й з чим (30.11: «по логах глянути, хто накосячив»).
+    await json(`/mcp?key=${key}`, { method: "POST", body: JSON.stringify(rpc(3, "tools/call", { name: "send_message", arguments: { account_id: "nobody", thread_key: "t", text: "Привіт" } })) });
     await new Promise((resolve) => setTimeout(resolve, 100));
     const log = await json("/api/account/mcp-log");
     assert.equal(log.status, 200);
     assert.equal(log.body.entries[0].tool, "send_message");
-    assert.equal(log.body.entries[0].client, "claude");
+    assert.equal(log.body.entries[0].email, "developer@localhost");
     assert.equal(log.body.entries[0].text, "Привіт");
     assert.equal(log.body.entries[0].ok, false);
 
@@ -133,12 +132,13 @@ test("сервер: постійні адреси ChatGPT і Claude пускаю
     assert.equal((await json("/api/account/tokens", { headers: { authorization: `Bearer ${key}` } })).status, 403);
     assert.equal((await json("/api/account/tokens", { method: "POST", headers: { authorization: `Bearer ${key}` }, body: "{}" })).status, 403);
 
-    // «Нова адреса» для ChatGPT: стара не працює, Claude — як був.
+    // «Нова адреса»: стара не працює, нова — так.
     const rotated = await json("/api/account/tokens", { method: "POST", body: JSON.stringify({ client: "chatgpt" }) });
-    assert.notEqual(rotated.body.links[0].key, key);
-    assert.equal(rotated.body.links[1].key, claudeKey);
+    const fresh = rotated.body.links[0].key;
+    assert.notEqual(fresh, key);
+    assert.equal(rotated.body.links.length, 1);
     assert.equal((await json(`/mcp?key=${key}`, { method: "POST", body: JSON.stringify(rpc(4, "tools/list")) })).status, 401, "стара адреса");
-    assert.equal((await json(`/mcp?key=${claudeKey}`, { method: "POST", body: JSON.stringify(rpc(5, "tools/list")) })).status, 200);
+    assert.equal((await json(`/mcp?key=${fresh}`, { method: "POST", body: JSON.stringify(rpc(5, "tools/list")) })).status, 200);
   } finally {
     if (child.exitCode === null) child.kill("SIGTERM");
     await Promise.race([exited, new Promise((resolve) => setTimeout(resolve, 2000))]);

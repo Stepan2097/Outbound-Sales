@@ -12,8 +12,11 @@ const MAX_TOKENS_PER_USER = 10;
 
 const hashOf = (token) => createHash("sha256").update(String(token)).digest("hex");
 
-/** Клієнти, для яких у кожної людини є своя постійна адреса (власник 30.11). */
-export const CLIENTS = { chatgpt: "ChatGPT", claude: "Claude" };
+/**
+ * Одна постійна адреса MCP на людину (власник 30.11: «воно ж однакове — не уточнюй, чат гпт чи клод,
+ * а просто що це MCP»). Внутрішня назва клієнта лишилась «chatgpt», щоб видані адреси працювали далі.
+ */
+export const CLIENTS = { chatgpt: "MCP" };
 
 /**
  * A new key for this person. `encrypt` keeps the key itself (sealed with the

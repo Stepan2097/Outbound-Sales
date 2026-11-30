@@ -300,10 +300,8 @@ document.getElementById("teamUserForm").addEventListener("submit", async (event)
 /* ── ChatGPT і Claude (власник 27.11, 30.11): у кожної людини — своя постійна адреса для кожного,
    завжди видно; «Нова адреса» — старий ключ перестає працювати. Повідомлення йдуть через чергу агента. */
 const chatgpt = { links: [], error: "", busy: "", loaded: false };
-const CLIENT_HINT = {
-  chatgpt: "ChatGPT: Налаштування → Конектори → Створити, вставте адресу, автентифікація «Немає».",
-  claude: "Claude: Налаштування → Конектори → Додати власний конектор, вставте адресу."
-};
+// Два речення, що з адресою робити (власник 30.11).
+const MCP_HINT = "Додайте цю адресу як власний конектор (MCP) у ChatGPT чи Claude — без автентифікації, ключ уже в адресі. Після цього в чаті можна попросити показати розмови LinkedIn і написати людям: повідомлення стане в чергу акаунта, і агент надішле його сам.";
 
 function chatgptUrl(key) {
   return `${window.location.origin}/mcp?key=${key}`;
@@ -313,16 +311,17 @@ function renderChatgpt() {
   const body = document.getElementById("chatgptBody");
   if (!body) return;
   if (!chatgpt.loaded) {
-    body.innerHTML = '<div class="settings-row"><span class="settings-label">ChatGPT і Claude</span><span class="settings-note">Завантажую адреси…</span></div>';
+    body.innerHTML = '<div class="settings-row"><span class="settings-label">MCP</span><span class="settings-note">Завантажую адресу…</span></div>';
     return;
   }
   body.innerHTML = chatgpt.links.map((link) => `<div class="settings-row">
-      <span class="settings-label" title="${escapeAttr(CLIENT_HINT[link.client] || "")}">${escapeHtml(link.label)}</span>
+      <span class="settings-label">${escapeHtml(link.label)}</span>
       <div class="chatgpt-link">
-        <input type="text" readonly value="${escapeAttr(chatgptUrl(link.key))}" data-link-input="${escapeAttr(link.client)}" aria-label="Адреса для ${escapeAttr(link.label)}" title="${escapeAttr(CLIENT_HINT[link.client] || "")}" />
+        <input type="text" readonly value="${escapeAttr(chatgptUrl(link.key))}" data-link-input="${escapeAttr(link.client)}" aria-label="Адреса MCP" />
         <button type="button" class="primary-button" data-chatgpt="copy" data-client="${escapeAttr(link.client)}">Копіювати</button>
         <button type="button" class="text-button" data-chatgpt="rotate" data-client="${escapeAttr(link.client)}" ${chatgpt.busy === link.client ? "disabled" : ""} title="Нова адреса — стара перестане працювати">Нова адреса</button>
         ${link.lastUsedAt ? `<span class="settings-note">працював ${escapeHtml(relativeTime(link.lastUsedAt))}</span>` : ""}
+        <p class="settings-note chatgpt-hint">${escapeHtml(MCP_HINT)}</p>
       </div>
     </div>`).join("") + (chatgpt.error ? `<p class="chatgpt-error">${escapeHtml(chatgpt.error)}</p>` : "");
 }
@@ -348,7 +347,7 @@ document.getElementById("chatgptBody")?.addEventListener("click", async (event) 
     button.textContent = "Скопійовано";
     return;
   }
-  if (!window.confirm("Створити нову адресу? Стара одразу перестане працювати — у ChatGPT чи Claude її треба буде замінити.")) return;
+  if (!window.confirm("Створити нову адресу? Стара одразу перестане працювати — у конекторі її треба буде замінити.")) return;
   chatgpt.busy = client;
   renderChatgpt();
   try {
@@ -388,7 +387,7 @@ async function loadMcpLog() {
   const when = (iso) => new Date(iso).toLocaleString("uk-UA", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" });
   setHtml("mcpLogList", entries.slice(0, 100).map((entry) => `<div class="mcp-log-row${entry.ok ? "" : " is-bad"}">
     <span class="mcp-log-when">${escapeHtml(when(entry.at))}</span>
-    <span class="mcp-log-who">${escapeHtml(entry.name || entry.email || "")} <em>· ${escapeHtml(entry.client === "claude" ? "Claude" : "ChatGPT")}</em></span>
+    <span class="mcp-log-who">${escapeHtml(entry.name || entry.email || "")}</span>
     <span class="mcp-log-what">${escapeHtml(MCP_TOOL_UA[entry.tool] || entry.tool)}${entry.text ? `: «${escapeHtml(entry.text)}»` : ""}${entry.ok ? "" : ` — ${escapeHtml(entry.note || "не вдалося")}`}</span>
   </div>`).join(""));
 }
