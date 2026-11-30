@@ -280,19 +280,10 @@ test("роль міняється запитом, кошик питає адре
   assert.match(s.ids.teamUserNote.textContent, /Акаунт ira@example\.com прибрано\. Рядок у CRM лишився/);
 });
 
-test("«Пінгів на день» (таск cdfe0440): поле в рядку лідгена, зміна йде на /api/today/capacity", async () => {
-  const s = screen({
-    api: async (path) => {
-      if (path === "/api/account/directory") return directory(PEOPLE);
-      if (path === "/api/today/capacity") return { capacity: { "ira@example.com": 25 }, defaultCapacity: 30 };
-      return { policies: {} };
-    }
-  });
+// Власник 30.11: «ці стовпчики мені не потрібні — Пінгів на день, Нові, коли є розмови, Відповіді в дні».
+test("у рядку команди лише людина, роль і кошик — без пінгів на день, нових і відповідей у дні", async () => {
+  const s = screen({ api: async (path) => (path === "/api/account/directory" ? directory(PEOPLE) : {}) });
   await s.get("loadTeamDirectory")();
-  assert.match(s.ids.teamUserList.innerHTML, /data-capacity-email="ira@example\.com"/);
-  assert.match(s.ids.teamUserList.innerHTML, /value="25" data-capacity-email="ira@example\.com"/);
-  const input = { closest: (selector) => (selector === "[data-capacity-email]" ? input : null), dataset: { capacityEmail: "ira@example.com" }, value: "40" };
-  await s.handlers["teamUserList:change"]({ target: input });
-  await new Promise((resolve) => setImmediate(resolve));
-  assert.deepEqual(s.calls.find((call) => call.path === "/api/today/capacity" && call.method === "POST").body, { email: "ira@example.com", capacity: 40 });
+  assert.doesNotMatch(s.ids.teamUserList.innerHTML, /data-capacity-email|data-policy|data-hold/);
+  assert.match(s.ids.teamUserList.innerHTML, /data-role="admin"/);
 });

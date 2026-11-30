@@ -99,14 +99,6 @@ function teamRowHtml(person, selfEmail) {
       <span>${escapeHtml(name ? `${person.email} · ${fact}` : fact)}</span>
     </div>
     <div class="team-cell" data-label="Роль">${segmentedHtml([["seller", "Продавець"], ["admin", "Адмін"]], person.role, "data-role", { disabled: self })}</div>
-    <div class="team-cell" data-label="Пінгів на день"><input type="number" min="5" max="200" step="1" value="${escapeAttr(capacity)}" data-capacity-email="${escapeAttr(key)}" aria-label="Пінгів на день"></div>
-    <div class="team-cell team-policy" data-label="Нові, коли є розмови">
-      ${segmentedHtml([["gate", "Ні"], ["limit", "До N"], ["open", "Так"]], rule.mode, "data-policy")}
-      ${rule.mode === "limit" ? `<input type="number" min="1" max="100" step="1" value="${escapeAttr(rule.limit || 5)}" data-policy-limit="${escapeAttr(key)}" aria-label="Скільки нових на день">` : ""}
-    </div>
-    <div class="team-cell" data-label="Відповіді в дні">
-      <button type="button" class="settings-toggle ${hold ? "is-on" : ""}" role="switch" aria-checked="${hold}" data-hold="${hold ? "0" : "1"}" title="Нерозібрана відповідь займає місце в дні лідгена, доки її не розберуть" aria-label="Відповіді займають місце в дні"><span></span></button>
-    </div>
     <div class="team-cell team-remove">${self ? "" : `<button class="icon-button" type="button" data-remove-user="${escapeAttr(person.id || "")}" data-remove-email="${escapeAttr(person.email)}" title="Прибрати акаунт назовсім" aria-label="Прибрати акаунт ${escapeAttr(person.email)}"><i data-lucide="trash-2"></i></button>`}</div>
   </article>`;
 }
@@ -320,14 +312,15 @@ function renderChatgpt() {
   const tokens = chatgpt.tokens || [];
   const when = (iso) => new Date(iso).toLocaleString("uk-UA", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" });
   body.innerHTML = `
-    <p class="settings-note">Пише людям у LinkedIn з ваших акаунтів — через чергу агента, з тими самими лімітами.</p>
     ${chatgpt.fresh ? `<div class="chatgpt-fresh">
       <div class="chatgpt-copy"><input type="text" readonly value="${escapeHtml(chatgptUrl(chatgpt.fresh))}" id="chatgptUrlInput" aria-label="Адреса для ChatGPT" /><button type="button" class="primary-button" data-chatgpt="copy">Копіювати</button></div>
       <p class="settings-note">У ChatGPT: Налаштування → Конектори → Створити, вставте адресу, автентифікація — «Немає». Адресу показано один раз.</p>
     </div>` : ""}
     ${chatgpt.error ? `<p class="chatgpt-error">${escapeHtml(chatgpt.error)}</p>` : ""}
-    ${tokens.length ? `<ul class="chatgpt-tokens">${tokens.map((token) => `<li><span>Підключено ${escapeHtml(when(token.createdAt))}${token.lastUsedAt ? ` · працював ${escapeHtml(relativeTime(token.lastUsedAt))}` : ""}</span><button type="button" class="text-button" data-chatgpt="revoke" data-id="${escapeHtml(token.id)}">Відкликати</button></li>`).join("")}</ul>` : ""}
-    ${chatgpt.fresh ? "" : `<button type="button" class="${tokens.length ? "text-button" : "primary-button"}" data-chatgpt="create" ${chatgpt.busy || !chatgpt.loaded ? "disabled" : ""}>${tokens.length ? "Нова адреса" : "Підключити ChatGPT"}</button>`}`;
+    <div class="chatgpt-line">
+      ${tokens.map((token) => `<span>Підключено ${escapeHtml(when(token.createdAt))}${token.lastUsedAt ? ` · працював ${escapeHtml(relativeTime(token.lastUsedAt))}` : ""}</span><button type="button" class="text-button" data-chatgpt="revoke" data-id="${escapeHtml(token.id)}">Відкликати</button>`).join("")}
+      ${chatgpt.fresh ? "" : `<button type="button" class="${tokens.length ? "text-button" : "primary-button"}" data-chatgpt="create" ${chatgpt.busy || !chatgpt.loaded ? "disabled" : ""}>${tokens.length ? "Нова адреса" : "Підключити"}</button>`}
+    </div>`;
 }
 
 async function loadChatgpt() {

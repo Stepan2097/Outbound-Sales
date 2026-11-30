@@ -98,7 +98,7 @@
 .team-head,
 .team-row {
   display: grid;
-  grid-template-columns: minmax(200px, 1fr) 190px 110px 230px 110px 40px;
+  grid-template-columns: minmax(200px, 1fr) 200px 40px;
   align-items: center;
   gap: 12px;
   padding: 10px 4px;
@@ -344,4 +344,57 @@
   .team-row {
     grid-template-columns: 1fr;
   }
+}
+
+/* ── Мій акаунт одним блоком: шапка, далі рядки «підпис — дія» (30.11) ─────────── */
+.settings-account {
+  gap: 0;
+}
+.settings-account .settings-me {
+  padding-bottom: 14px;
+}
+.settings-row {
+  display: grid;
+  grid-template-columns: 120px minmax(0, 1fr);
+  align-items: center;
+  gap: 12px;
+  padding: 12px 0;
+  border-top: 1px solid var(--line);
+}
+.settings-label {
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 600;
+}
+.settings-row .settings-inline {
+  max-width: 560px;
+}
+.settings-row #chatgptBody {
+  justify-items: stretch;
+}
+.settings-row .chatgpt-tokens,
+.settings-row .chatgpt-fresh {
+  max-width: 560px;
+}
+.settings-row #chatgptBody > button {
+  justify-self: start;
+}
+@media (max-width: 720px) {
+  .settings-row {
+    grid-template-columns: 1fr;
+    gap: 6px;
+  }
+}
+
+.chatgpt-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 14px;
+  color: var(--muted);
+  font-size: 13px;
+}
+.chatgpt-line .text-button {
+  min-height: 0;
+  padding: 0;
 }

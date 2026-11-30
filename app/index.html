@@ -135,28 +135,28 @@
         <section class="view" id="view-account">
           <!-- Налаштування (власник 30.11: кольори в одному ключі, без розкривних блоків, менше тексту). -->
           <div class="settings-page">
-            <section class="panel blk-settings settings-card settings-me">
-              <span class="settings-avatar" id="profileInitials" aria-hidden="true"></span>
-              <div class="settings-me-who">
-                <h2 id="profileName">Профіль</h2>
-                <p id="profileEmail">—</p>
+            <!-- Мій акаунт одним блоком (власник 30.11: перші три блоки «розкидані й безтолкові»). -->
+            <section class="panel blk-settings settings-card settings-wide settings-account">
+              <div class="settings-me">
+                <span class="settings-avatar" id="profileInitials" aria-hidden="true"></span>
+                <div class="settings-me-who">
+                  <h2 id="profileName">Профіль</h2>
+                  <p id="profileEmail">—</p>
+                </div>
+                <span class="pill" id="accountRolePill">seller</span>
               </div>
-              <span class="pill" id="accountRolePill">seller</span>
-            </section>
-
-            <section class="panel blk-settings settings-card" id="accountSelfPanel">
-              <h2>Пароль</h2>
-              <form class="settings-inline" id="accountPasswordForm">
-                <input id="accountPasswordInput" type="password" autocomplete="new-password" minlength="10" placeholder="Новий пароль" required />
-                <input id="accountPasswordConfirmInput" type="password" autocomplete="new-password" minlength="10" placeholder="Ще раз" required />
-                <button type="submit" class="primary-button">Змінити</button>
-              </form>
-            </section>
-
-            <!-- ChatGPT пише людям у LinkedIn (27.11): особистий ключ і адреса конектора MCP. -->
-            <section class="panel blk-settings settings-card" id="chatgptPanel">
-              <h2>ChatGPT</h2>
-              <div id="chatgptBody"></div>
+              <div class="settings-row" id="accountSelfPanel">
+                <span class="settings-label">Пароль</span>
+                <form class="settings-inline" id="accountPasswordForm">
+                  <input id="accountPasswordInput" type="password" autocomplete="new-password" minlength="10" placeholder="Новий пароль" required />
+                  <input id="accountPasswordConfirmInput" type="password" autocomplete="new-password" minlength="10" placeholder="Ще раз" required />
+                  <button type="submit" class="primary-button">Змінити</button>
+                </form>
+              </div>
+              <div class="settings-row" id="chatgptPanel">
+                <span class="settings-label" title="ChatGPT пише людям у LinkedIn з ваших акаунтів — через чергу агента, з тими самими лімітами">ChatGPT</span>
+                <div id="chatgptBody"></div>
+              </div>
             </section>
 
             <section class="panel blk-settings settings-card settings-wide" id="teamPanel" hidden>
@@ -166,7 +166,7 @@
               </div>
               <div class="team-table">
                 <div class="team-head" aria-hidden="true">
-                  <span>Людина</span><span>Роль</span><span title="Скільки пінгів лідген встигає за робочий день; решта переходить на наступні дні">Пінгів на день</span><span title="Нові контакти з конвеєра, поки в людини є відповіді чи прострочені пінги">Нові, коли є розмови</span><span title="Нерозібрана відповідь займає місце в дні лідгена">Відповіді в дні</span><span></span>
+                  <span>Людина</span><span>Роль</span><span></span>
                 </div>
                 <div class="team-list" id="teamUserList"></div>
               </div>
