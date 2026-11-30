@@ -153,10 +153,14 @@
                   <button type="submit" class="primary-button">Змінити</button>
                 </form>
               </div>
-              <div class="settings-row" id="chatgptPanel">
-                <span class="settings-label" title="ChatGPT пише людям у LinkedIn з ваших акаунтів — через чергу агента, з тими самими лімітами">ChatGPT</span>
-                <div id="chatgptBody"></div>
-              </div>
+              <!-- Постійні адреси для ChatGPT і Claude — окремі для кожної людини (30.11). -->
+              <div id="chatgptBody"></div>
+            </section>
+
+            <!-- Що робили ChatGPT і Claude від імені людей — адміну (30.11: «по логах глянути, хто накосячив»). -->
+            <section class="panel blk-settings settings-card settings-wide" id="mcpLogPanel" hidden>
+              <div class="settings-card-head"><h2>Журнал ChatGPT і Claude</h2><p id="mcpLogNote"></p></div>
+              <div class="mcp-log" id="mcpLogList"></div>
             </section>
 
             <section class="panel blk-settings settings-card settings-wide" id="teamPanel" hidden>

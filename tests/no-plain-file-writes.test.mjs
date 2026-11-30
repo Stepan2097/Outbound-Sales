@@ -21,7 +21,8 @@ const WRITE = /\b(?:writeFile|writeFileSync|appendFile|appendFileSync|createWrit
 /** Місця, де прямий запис залишено свідомо, і чому. */
 const ALLOWED = {
   "agent/run-account.mjs": "result.json — звіт одного запуску, його перезаписує наступний, читача в коді немає",
-  "agent/launchagent.mjs": "plist для launchd — одноразова команда, яку можна просто запустити ще раз"
+  "agent/launchagent.mjs": "plist для launchd — одноразова команда, яку можна просто запустити ще раз",
+  "state/mcp-log.mjs": "журнал дій ChatGPT і Claude лише дописується рядками; обірваний останній рядок читання пропускає, решта цілі"
 };
 
 function sources() {

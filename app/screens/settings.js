@@ -186,7 +186,7 @@ async function loadTeamDirectory() {
 export async function loadSettingsScreen() {
   renderAccount();
   renderChatgpt();
-  await Promise.all([loadTeamDirectory(), loadChatgpt()]);
+  await Promise.all([loadTeamDirectory(), loadChatgpt(), loadMcpLog()]);
 }
 
 async function removeTeamUser(button) {
@@ -297,10 +297,13 @@ document.getElementById("teamUserForm").addEventListener("submit", async (event)
   }
 });
 
-/* ── ChatGPT (власник 27.11: «щоб чат гпт підключався до оутбаун і мав можливість писати листи
-   людям через лінкедин … дати таку можливість Богдану»). Особистий ключ — це сама людина: ChatGPT
-   бачить її розмови LinkedIn і пише з акаунтів, які вона веде; повідомлення йдуть через чергу агента. */
-const chatgpt = { tokens: null, fresh: "", error: "", busy: false, loaded: false };
+/* ── ChatGPT і Claude (власник 27.11, 30.11): у кожної людини — своя постійна адреса для кожного,
+   завжди видно; «Нова адреса» — старий ключ перестає працювати. Повідомлення йдуть через чергу агента. */
+const chatgpt = { links: [], error: "", busy: "", loaded: false };
+const CLIENT_HINT = {
+  chatgpt: "ChatGPT: Налаштування → Конектори → Створити, вставте адресу, автентифікація «Немає».",
+  claude: "Claude: Налаштування → Конектори → Додати власний конектор, вставте адресу."
+};
 
 function chatgptUrl(key) {
   return `${window.location.origin}/mcp?key=${key}`;
@@ -309,59 +312,83 @@ function chatgptUrl(key) {
 function renderChatgpt() {
   const body = document.getElementById("chatgptBody");
   if (!body) return;
-  const tokens = chatgpt.tokens || [];
-  const when = (iso) => new Date(iso).toLocaleString("uk-UA", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" });
-  body.innerHTML = `
-    ${chatgpt.fresh ? `<div class="chatgpt-fresh">
-      <div class="chatgpt-copy"><input type="text" readonly value="${escapeHtml(chatgptUrl(chatgpt.fresh))}" id="chatgptUrlInput" aria-label="Адреса для ChatGPT" /><button type="button" class="primary-button" data-chatgpt="copy">Копіювати</button></div>
-      <p class="settings-note">У ChatGPT: Налаштування → Конектори → Створити, вставте адресу, автентифікація — «Немає». Адресу показано один раз.</p>
-    </div>` : ""}
-    ${chatgpt.error ? `<p class="chatgpt-error">${escapeHtml(chatgpt.error)}</p>` : ""}
-    <div class="chatgpt-line">
-      ${tokens.map((token) => `<span>Підключено ${escapeHtml(when(token.createdAt))}${token.lastUsedAt ? ` · працював ${escapeHtml(relativeTime(token.lastUsedAt))}` : ""}</span><button type="button" class="text-button" data-chatgpt="revoke" data-id="${escapeHtml(token.id)}">Відкликати</button>`).join("")}
-      ${chatgpt.fresh ? "" : `<button type="button" class="${tokens.length ? "text-button" : "primary-button"}" data-chatgpt="create" ${chatgpt.busy || !chatgpt.loaded ? "disabled" : ""}>${tokens.length ? "Нова адреса" : "Підключити"}</button>`}
-    </div>`;
+  if (!chatgpt.loaded) {
+    body.innerHTML = '<div class="settings-row"><span class="settings-label">ChatGPT і Claude</span><span class="settings-note">Завантажую адреси…</span></div>';
+    return;
+  }
+  body.innerHTML = chatgpt.links.map((link) => `<div class="settings-row">
+      <span class="settings-label" title="${escapeAttr(CLIENT_HINT[link.client] || "")}">${escapeHtml(link.label)}</span>
+      <div class="chatgpt-link">
+        <input type="text" readonly value="${escapeAttr(chatgptUrl(link.key))}" data-link-input="${escapeAttr(link.client)}" aria-label="Адреса для ${escapeAttr(link.label)}" title="${escapeAttr(CLIENT_HINT[link.client] || "")}" />
+        <button type="button" class="primary-button" data-chatgpt="copy" data-client="${escapeAttr(link.client)}">Копіювати</button>
+        <button type="button" class="text-button" data-chatgpt="rotate" data-client="${escapeAttr(link.client)}" ${chatgpt.busy === link.client ? "disabled" : ""} title="Нова адреса — стара перестане працювати">Нова адреса</button>
+        ${link.lastUsedAt ? `<span class="settings-note">працював ${escapeHtml(relativeTime(link.lastUsedAt))}</span>` : ""}
+      </div>
+    </div>`).join("") + (chatgpt.error ? `<p class="chatgpt-error">${escapeHtml(chatgpt.error)}</p>` : "");
 }
 
 async function loadChatgpt() {
   try {
-    chatgpt.tokens = (await api("/api/account/tokens")).tokens || [];
+    chatgpt.links = (await api("/api/account/tokens")).links || [];
     chatgpt.error = "";
   } catch (error) {
-    chatgpt.error = error?.message || "Ключі не вдалося прочитати.";
+    chatgpt.error = error?.message || "Адреси не вдалося прочитати.";
   }
   chatgpt.loaded = true;
   renderChatgpt();
 }
 
-
 document.getElementById("chatgptBody")?.addEventListener("click", async (event) => {
   const button = event.target.closest("[data-chatgpt]");
   if (!button) return;
-  const act = button.dataset.chatgpt;
-  if (act === "copy") {
-    const input = document.getElementById("chatgptUrlInput");
+  const client = button.dataset.client;
+  if (button.dataset.chatgpt === "copy") {
+    const input = document.querySelector(`[data-link-input="${client}"]`);
     try { await navigator.clipboard.writeText(input.value); } catch { input.select(); document.execCommand?.("copy"); }
     button.textContent = "Скопійовано";
     return;
   }
-  chatgpt.busy = true;
-  chatgpt.error = "";
+  if (!window.confirm("Створити нову адресу? Стара одразу перестане працювати — у ChatGPT чи Claude її треба буде замінити.")) return;
+  chatgpt.busy = client;
   renderChatgpt();
   try {
-    if (act === "create") {
-      const answer = await api("/api/account/tokens", { method: "POST", body: JSON.stringify({ label: "ChatGPT" }) });
-      chatgpt.fresh = answer.token;
-      chatgpt.tokens = answer.tokens || [];
-    } else if (act === "revoke") {
-      if (!window.confirm("Відкликати ключ? ChatGPT, підключений із ним, одразу втратить доступ.")) return;
-      chatgpt.tokens = (await api(`/api/account/tokens?id=${encodeURIComponent(button.dataset.id)}`, { method: "DELETE" })).tokens || [];
-      chatgpt.fresh = "";
-    }
+    chatgpt.links = (await api("/api/account/tokens", { method: "POST", body: JSON.stringify({ client }) })).links || [];
+    chatgpt.error = "";
   } catch (error) {
     chatgpt.error = error?.message || "Не вийшло.";
   } finally {
-    chatgpt.busy = false;
+    chatgpt.busy = "";
     renderChatgpt();
   }
 });
+
+/* Журнал дій ChatGPT і Claude — адміну (30.11). */
+const MCP_TOOL_UA = {
+  list_conversations: "переглянув розмови",
+  read_conversation: "прочитав розмову",
+  send_message: "написав у розмову",
+  todays_work: "переглянув чергу",
+  send_first_message: "написав перше повідомлення"
+};
+
+async function loadMcpLog() {
+  const panel = document.getElementById("mcpLogPanel");
+  if (!panel) return;
+  panel.hidden = authState?.user?.role !== "admin";
+  if (panel.hidden) return;
+  let entries = [];
+  try {
+    entries = (await api("/api/account/mcp-log")).entries || [];
+  } catch (error) {
+    setText("mcpLogNote", error.message || "Журнал не вдалося прочитати.");
+    return;
+  }
+  const writes = entries.filter((entry) => entry.tool === "send_message" || entry.tool === "send_first_message");
+  setText("mcpLogNote", entries.length ? `${entries.length} дій, з них ${writes.length} повідомлень` : "ще нічого не робили");
+  const when = (iso) => new Date(iso).toLocaleString("uk-UA", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" });
+  setHtml("mcpLogList", entries.slice(0, 100).map((entry) => `<div class="mcp-log-row${entry.ok ? "" : " is-bad"}">
+    <span class="mcp-log-when">${escapeHtml(when(entry.at))}</span>
+    <span class="mcp-log-who">${escapeHtml(entry.name || entry.email || "")} <em>· ${escapeHtml(entry.client === "claude" ? "Claude" : "ChatGPT")}</em></span>
+    <span class="mcp-log-what">${escapeHtml(MCP_TOOL_UA[entry.tool] || entry.tool)}${entry.text ? `: «${escapeHtml(entry.text)}»` : ""}${entry.ok ? "" : ` — ${escapeHtml(entry.note || "не вдалося")}`}</span>
+  </div>`).join(""));
+}

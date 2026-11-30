@@ -67,7 +67,8 @@ import { createFileOnceSync, writeFileAtomic } from "./state/atomic-write.mjs";
 import { startScheduler } from "./warmup/scheduler.mjs";
 import { serveStaticFile } from "./state/static-files.mjs";
 import { cachedAnswer, noteWrite } from "./state/answer-cache.mjs";
-import { TOKEN_PREFIX, issueToken, publicToken, revokeToken, tokenRow } from "./state/access-tokens.mjs";
+import { CLIENTS, TOKEN_PREFIX, ensureClientTokens, issueToken, publicToken, revokeToken, rotateClientToken, tokenRow } from "./state/access-tokens.mjs";
+import { logMcp, readMcpLog, useMcpLog } from "./state/mcp-log.mjs";
 import { mcpServer } from "./state/mcp.mjs";
 import { sendJsonResponse } from "./state/json-response.mjs";
 import { shouldInvalidateContactReads } from "./contacts/invalidation.mjs";
@@ -79,6 +80,8 @@ const stateFilePath = process.env.STATE_FILE_PATH || join(root, ".data", "outbou
 useJournal(process.env.ESP_JOURNAL_PATH || join(dirname(stateFilePath), "esp-journal.jsonl"));
 // Who did what, by day (triage/work-log.mjs) — beside the state too.
 useWorkLog(process.env.WORK_LOG_PATH || join(dirname(stateFilePath), "work-log.jsonl"));
+// Що робили ChatGPT і Claude від імені людей (30.11) — теж поруч зі станом.
+useMcpLog(process.env.MCP_LOG_PATH || join(dirname(stateFilePath), "mcp-log.jsonl"));
 // Усі друзі LinkedIn по акаунтах (14.10) — знімок, який агент читає раз на кілька днів.
 const linkedinNetwork = networkStore(process.env.LINKEDIN_NETWORK_PATH || join(dirname(stateFilePath), "linkedin-network.json"));
 // «Вхідні» LinkedIn, розібрані AI (20.10): мітка кожної розмови — у стані робочого простору.
@@ -811,6 +814,22 @@ const server = createServer(async (request, response) => {
         }
       });
       const answer = await handle(body);
+      // Кожен виклик інструмента — у журнал: хто, через що, що, з чим і чи вдалося (30.11).
+      const asked = Array.isArray(body) ? body : [body];
+      const answered = Array.isArray(answer) ? answer : [answer];
+      for (const message of asked.filter((item) => item?.method === "tools/call")) {
+        const reply = answered.find((item) => item && item.id === message.id);
+        const args = message.params?.arguments || {};
+        void logMcp({
+          email: auth.profile.email, name: auth.profile.name || "", client: auth.tokenClient,
+          tool: message.params?.name || "",
+          accountId: args.account_id || null, threadKey: args.thread_key || null, outreachId: args.outreach_id || null,
+          ...(args.text ? { text: String(args.text).slice(0, 1000) } : {}),
+          ...(args.search ? { search: String(args.search).slice(0, 100) } : {}),
+          ok: Boolean(reply?.result) && !reply.result.isError,
+          note: String(reply?.result?.content?.[0]?.text || reply?.error?.message || "").split("\n")[0].slice(0, 200)
+        });
+      }
       if (answer === null) {
         response.writeHead(202);
         response.end();
@@ -1874,28 +1893,45 @@ async function handleApi(request, response, url) {
   // without one; an admin may make the choice for anybody in the directory.
   // Особисті ключі для ChatGPT (27.11): людина створює собі ключ, бачить лише свої, відкликає свої.
   // Ключ самим ключем нового не створює: інакше витеклий ключ сам себе продовжував би.
-  const ownTokens = (profile) => (state.apiTokens || []).filter((row) => row.userId === profile?.id).map(publicToken);
-  if (request.method === "GET" && url.pathname === "/api/account/tokens") {
-    if (!request.auth?.profile?.id) return sendJson(response, 401, { error: "Увійди, щоб керувати ключами." });
-    return sendJson(response, 200, { tokens: ownTokens(request.auth.profile), mcpPath: "/mcp" });
+  // Постійні адреси людини для ChatGPT і Claude (власник 30.11: «хай лінка вже буде створена і завжди
+  // показується, окрема для кожної особи», «і ще окремо лінку для клода»). Ключем самим ключів не видати.
+  const ownLinks = (profile) => (state.apiTokens || []).filter((row) => row.userId === profile?.id && row.cipher)
+    .map((row) => ({ ...publicToken(row), key: decryptSecret(row.cipher) }))
+    .sort((left, right) => Object.keys(CLIENTS).indexOf(left.client) - Object.keys(CLIENTS).indexOf(right.client));
+  if (url.pathname === "/api/account/tokens" && request.auth?.accessToken === "personal-key") {
+    return sendJson(response, 403, { error: "Адресами керують у порталі, не через ключ." });
   }
+  if (request.method === "GET" && url.pathname === "/api/account/tokens") {
+    const profile = request.auth?.profile;
+    if (!profile?.id) return sendJson(response, 401, { error: "Увійди, щоб бачити свої адреси." });
+    const made = ensureClientTokens(state.apiTokens, { userId: profile.id, email: profile.email, encrypt: encryptSecret });
+    if (made.changed) {
+      state.apiTokens = made.list;
+      await writePersistentWorkspaceState();
+    }
+    return sendJson(response, 200, { links: ownLinks(profile), mcpPath: "/mcp" });
+  }
+  // «Нова адреса»: старий ключ цього клієнта перестає працювати одразу.
   if (request.method === "POST" && url.pathname === "/api/account/tokens") {
     const profile = request.auth?.profile;
-    if (!profile?.id) return sendJson(response, 401, { error: "Увійди, щоб керувати ключами." });
-    if (request.auth.accessToken === "personal-key") return sendJson(response, 403, { error: "Ключами керують у порталі, не через ключ." });
+    if (!profile?.id) return sendJson(response, 401, { error: "Увійди, щоб керувати адресами." });
     const body = await readJson(request);
-    const made = issueToken(state.apiTokens, { userId: profile.id, email: profile.email, label: body?.label });
-    state.apiTokens = made.list;
+    const client = CLIENTS[body?.client] ? body.client : "chatgpt";
+    state.apiTokens = rotateClientToken(state.apiTokens, { userId: profile.id, email: profile.email, client, encrypt: encryptSecret }).list;
     await writePersistentWorkspaceState();
-    return sendJson(response, 201, { token: made.plain, created: publicToken(made.row), tokens: ownTokens(profile), mcpPath: "/mcp" });
+    return sendJson(response, 201, { links: ownLinks(profile), mcpPath: "/mcp" });
   }
   if (request.method === "DELETE" && url.pathname === "/api/account/tokens") {
     const profile = request.auth?.profile;
-    if (!profile?.id) return sendJson(response, 401, { error: "Увійди, щоб керувати ключами." });
-    if (request.auth.accessToken === "personal-key") return sendJson(response, 403, { error: "Ключами керують у порталі, не через ключ." });
+    if (!profile?.id) return sendJson(response, 401, { error: "Увійди, щоб керувати адресами." });
     state.apiTokens = revokeToken(state.apiTokens, { id: cleanText(url.searchParams.get("id") || ""), userId: profile.id });
     await writePersistentWorkspaceState();
-    return sendJson(response, 200, { tokens: ownTokens(profile) });
+    return sendJson(response, 200, { links: ownLinks(profile) });
+  }
+  // Журнал дій ChatGPT і Claude — адміну (30.11: «по логах глянути, хто накосячив»).
+  if (request.method === "GET" && url.pathname === "/api/account/mcp-log") {
+    if (request.auth?.profile?.role !== "admin") return sendJson(response, 403, { error: "Журнал бачить лише адміністратор." });
+    return sendJson(response, 200, { entries: await readMcpLog({ limit: 300 }) });
   }
 
   if (request.method === "POST" && url.pathname === "/api/account/model") {
@@ -4629,7 +4665,7 @@ function tokenAuth(presented) {
     row.lastUsedAt = new Date(now).toISOString();
     persistWorkspaceState();
   }
-  return { user: { id: profile.id, email: profile.email }, profile, accessToken: "personal-key" };
+  return { user: { id: profile.id, email: profile.email }, profile, accessToken: "personal-key", tokenClient: row.client || "chatgpt" };
 }
 
 function presentedToken(request) {

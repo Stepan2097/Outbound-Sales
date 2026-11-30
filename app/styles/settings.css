@@ -398,3 +398,56 @@
   min-height: 0;
   padding: 0;
 }
+
+/* Постійна адреса ChatGPT / Claude: поле, «Копіювати», «Нова адреса» (30.11). */
+.chatgpt-link {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+}
+.chatgpt-link input {
+  flex: 1 1 320px;
+  min-width: 0;
+  max-width: 560px;
+  font-family: ui-monospace, monospace;
+  font-size: 12px;
+}
+.chatgpt-link .text-button {
+  min-height: 0;
+  padding: 0;
+}
+
+/* Журнал дій ChatGPT і Claude. */
+.mcp-log {
+  display: grid;
+  max-height: 420px;
+  overflow-y: auto;
+}
+.mcp-log-row {
+  display: grid;
+  grid-template-columns: 110px 220px minmax(0, 1fr);
+  gap: 12px;
+  padding: 8px 4px;
+  font-size: 13px;
+}
+.mcp-log-row + .mcp-log-row {
+  border-top: 1px solid var(--line);
+}
+.mcp-log-when,
+.mcp-log-who em {
+  color: var(--muted);
+  font-style: normal;
+}
+.mcp-log-what {
+  overflow-wrap: anywhere;
+}
+.mcp-log-row.is-bad .mcp-log-what {
+  color: var(--red, #c24135);
+}
+@media (max-width: 720px) {
+  .mcp-log-row {
+    grid-template-columns: 1fr;
+    gap: 2px;
+  }
+}
