@@ -159,6 +159,20 @@ test("сервер: постійна адреса MCP пускає в /mcp як 
     assert.equal(after.body.history[0].channel, "linkedin");
     const logged = await json("/api/account/mcp-log");
     assert.ok(logged.body.entries.some((entry) => entry.tool === "save_writing_rules" && entry.ok));
+
+    // Засвічена адреса людини (02.12): адмін замінює її сам; стара гасне одразу, заміна в журналі.
+    assert.equal((await json("/api/account/tokens?user=dev-user", { method: "POST", headers: { authorization: `Bearer ${fresh}` }, body: "{}" })).status, 403, "ключем чужу адресу не замінити");
+    const replaced = await json("/api/account/tokens?user=dev-user", { method: "POST", body: "{}" });
+    assert.equal(replaced.status, 201);
+    const newest = replaced.body.links[0].key;
+    assert.notEqual(newest, fresh);
+    assert.equal((await json(`/mcp?key=${fresh}`, { method: "POST", body: JSON.stringify(rpc(7, "tools/list")) })).status, 401, "засвічена адреса більше не працює");
+    assert.equal((await json(`/mcp?key=${newest}`, { method: "POST", body: JSON.stringify(rpc(8, "tools/list")) })).status, 200);
+    assert.equal((await json("/api/account/tokens?user=nobody", { method: "POST", body: "{}" })).status, 404);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    const rotatedLog = (await json("/api/account/mcp-log")).body.entries[0];
+    assert.equal(rotatedLog.tool, "rotated_key");
+    assert.equal(JSON.stringify(rotatedLog).includes(newest), false, "сама адреса в журнал не пишеться");
   } finally {
     if (child.exitCode === null) child.kill("SIGTERM");
     await Promise.race([exited, new Promise((resolve) => setTimeout(resolve, 2000))]);
