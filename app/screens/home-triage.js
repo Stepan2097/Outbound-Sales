@@ -20,6 +20,8 @@ import { dropdownHtml } from "../dropdown.js";
 const FOLDER_KEY = "outbound.triage.folder";
 const TACTIC_KEY = "outbound.triage.tactic";
 const EVENT_KEY = "outbound.triage.event";
+const PRODUCT_KEY = "outbound.triage.product";
+const LANGUAGE_KEY = "outbound.triage.language";
 const PREP_POLL_MS = 2000;
 // Тактики листа (triage/tactics.mjs): поки сервер не сказав, які можливі для людини, видно всі.
 const TACTIC_LIST = [
@@ -39,7 +41,8 @@ const triage = {
   enrich: null, enriching: false, enrichingSince: 0, drafting: false, sending: "",
   // The addresses ticked for the letter, and which contacts already had texts written automatically.
   selected: new Set(), autoDrafted: new Set(),
-  productId: "", language: "en",
+  // Продукт і мова пам'ятаються між перезавантаженнями (власник 30.11); продукт, якого вже нема в каталозі, відсіюється в openTriage.
+  productId: readSaved(PRODUCT_KEY), language: LANGUAGES.some(([code]) => code === readSaved(LANGUAGE_KEY)) ? readSaved(LANGUAGE_KEY) : "en",
   inviteAccounts: null, mailboxes: null, liveSend: false, mailbox: "", inviteAccount: "",
   // Підготовка наперед (15.10): що сервер уже зібрав про людину і чи написав лист.
   prep: null, prepTimer: null, tactic: readSaved(TACTIC_KEY) || "auto", event: readSaved(EVENT_KEY),
@@ -67,6 +70,10 @@ function readSavedFolder() {
 
 export async function openTriage() {
   await loadPitchProducts();
+  if (triage.productId && pitchProducts().length && !pitchProducts().some((product) => String(product.id) === String(triage.productId))) {
+    triage.productId = "";
+    save(PRODUCT_KEY, "");
+  }
   if (!triage.folders) {
     try {
       const payload = await api("/api/contacts/folders");
@@ -942,8 +949,8 @@ root?.addEventListener("change", (event) => {
   } else if (field === "product" || field === "language") {
     // Людина вже на екрані — її текст переписується під новий продукт чи мову (19.10);
     // без людини вибір просто запам'ятовується для наступної.
-    if (field === "product") triage.productId = event.target.value;
-    else triage.language = event.target.value;
+    if (field === "product") { triage.productId = event.target.value; save(PRODUCT_KEY, triage.productId); }
+    else { triage.language = event.target.value; save(LANGUAGE_KEY, triage.language); }
     if (triage.item?.contact) {
       say(field === "product" ? "Пишу текст під новий продукт — з'явиться в полях нижче за кілька секунд." : "Пишу текст іншою мовою — з'явиться в полях нижче за кілька секунд.");
       void draftTexts();
