@@ -99,7 +99,7 @@ function teamRowHtml(person, selfEmail) {
       <span>${escapeHtml(name ? `${person.email} · ${fact}` : fact)}</span>
     </div>
     <div class="team-cell" data-label="Роль">${segmentedHtml([["seller", "Продавець"], ["admin", "Адмін"]], person.role, "data-role", { disabled: self })}</div>
-    <div class="team-cell team-remove">${person.id && person.signedInHere !== false ? `<button class="icon-button" type="button" data-copy-mcp="${escapeAttr(person.id)}" title="Скопіювати адресу MCP цієї людини" aria-label="Скопіювати адресу MCP ${escapeAttr(person.email)}"><i data-lucide="link"></i></button><button class="icon-button" type="button" data-rotate-mcp="${escapeAttr(person.id)}" data-rotate-email="${escapeAttr(person.email)}" title="Нова адреса MCP: стара перестане працювати" aria-label="Нова адреса MCP ${escapeAttr(person.email)}"><i data-lucide="refresh-cw"></i></button>` : ""}${self ? "" : `<button class="icon-button" type="button" data-remove-user="${escapeAttr(person.id || "")}" data-remove-email="${escapeAttr(person.email)}" title="Прибрати акаунт назовсім" aria-label="Прибрати акаунт ${escapeAttr(person.email)}"><i data-lucide="trash-2"></i></button>`}</div>
+    <div class="team-cell team-remove">${person.id && person.signedInHere !== false ? `<button class="icon-button" type="button" data-copy-mcp="${escapeAttr(person.id)}" title="Скопіювати адресу MCP цієї людини" aria-label="Скопіювати адресу MCP ${escapeAttr(person.email)}"><i data-lucide="link"></i></button>` : ""}${self ? "" : `<button class="icon-button" type="button" data-remove-user="${escapeAttr(person.id || "")}" data-remove-email="${escapeAttr(person.email)}" title="Прибрати акаунт назовсім" aria-label="Прибрати акаунт ${escapeAttr(person.email)}"><i data-lucide="trash-2"></i></button>`}</div>
   </article>`;
 }
 
@@ -232,21 +232,6 @@ document.getElementById("teamUserList")?.addEventListener("click", async (event)
       setText("teamUserNote", `Адресу MCP ${person} скопійовано. Дії з нею журнал запише на ${person}.`);
     } catch (error) {
       setText("teamUserNote", error.message || "Не вдалося скопіювати.");
-    }
-    return;
-  }
-  // Засвічену адресу (передали в чат) адмін замінює сам: стара гасне, нова лише в буфері (02.12).
-  const rotate = event.target.closest("[data-rotate-mcp]");
-  if (rotate?.dataset?.rotateMcp) {
-    const email = rotate.dataset.rotateEmail || "цієї людини";
-    if (!window.confirm(`Нова адреса MCP для ${email}? Стара перестане працювати одразу, і ChatGPT чи Claude з нею треба буде підключити заново.`)) return;
-    try {
-      const { links, person } = await api(`/api/account/tokens?user=${encodeURIComponent(rotate.dataset.rotateMcp)}`, { method: "POST", body: JSON.stringify({}) });
-      const url = links?.[0]?.key ? chatgptUrl(links[0].key) : "";
-      if (url) { try { await navigator.clipboard.writeText(url); } catch { window.prompt("Нова адреса MCP", url); } }
-      setText("teamUserNote", `Адресу MCP ${person} замінено: стара вже не працює${url ? ", нову скопійовано" : ""}.`);
-    } catch (error) {
-      setText("teamUserNote", error.message || "Не вдалося замінити адресу.");
     }
     return;
   }
@@ -397,8 +382,7 @@ const MCP_TOOL_UA = {
   create_draft: "зберіг чернетку (не надіслано)",
   todays_work: "переглянув чергу",
   send_first_message: "написав перше повідомлення",
-  copied_key: "скопіював",
-  rotated_key: "замінив"
+  copied_key: "скопіював"
 };
 
 async function loadMcpLog() {
@@ -419,6 +403,6 @@ async function loadMcpLog() {
   setHtml("mcpLogList", entries.slice(0, 100).map((entry) => `<div class="mcp-log-row${entry.ok ? "" : " is-bad"}">
     <span class="mcp-log-when">${escapeHtml(when(entry.at))}</span>
     <span class="mcp-log-who">${escapeHtml(entry.name || entry.email || "")}</span>
-    <span class="mcp-log-what">${escapeHtml(MCP_TOOL_UA[entry.tool] || entry.tool)}${entry.text ? `: «${escapeHtml(entry.text)}»` : ""}${entry.tool === "copied_key" || entry.tool === "rotated_key" ? ` ${escapeHtml(entry.note || "")}` : ""}${entry.ok ? "" : ` — ${escapeHtml(entry.note || "не вдалося")}`}</span>
+    <span class="mcp-log-what">${escapeHtml(MCP_TOOL_UA[entry.tool] || entry.tool)}${entry.text ? `: «${escapeHtml(entry.text)}»` : ""}${entry.tool === "copied_key" ? ` ${escapeHtml(entry.note || "")}` : ""}${entry.ok ? "" : ` — ${escapeHtml(entry.note || "не вдалося")}`}</span>
   </div>`).join(""));
 }

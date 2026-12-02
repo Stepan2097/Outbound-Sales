@@ -1976,19 +1976,6 @@ async function handleApi(request, response, url) {
     }
     return sendJson(response, 200, { links: ownLinks(profile), mcpPath: "/mcp" });
   }
-  // Адмін замінює адресу MCP людини (02.12, таск 4d27919c): адресу передали в чат, і вона засвітилась.
-  // Стара перестає працювати одразу; нова лише в інтерфейсі, заміна пишеться в журнал MCP.
-  if (request.method === "POST" && url.pathname === "/api/account/tokens" && url.searchParams.get("user")) {
-    if (request.auth?.profile?.role !== "admin") return sendJson(response, 403, { error: "Чужі адреси замінює лише адміністратор." });
-    const person = state.users.find((user) => user.id === cleanText(url.searchParams.get("user")));
-    if (!person) return sendJson(response, 404, { error: "Такої людини в робочому просторі немає: вона ще не заходила сюди." });
-    let list = state.apiTokens;
-    for (const client of Object.keys(CLIENTS)) list = rotateClientToken(list, { userId: person.id, email: person.email, client, encrypt: encryptSecret }).list;
-    state.apiTokens = list;
-    await writePersistentWorkspaceState();
-    void logMcp({ email: request.auth.profile.email, name: request.auth.profile.name || "", tool: "rotated_key", note: `адресу MCP людини ${person.email}: стара більше не працює`, ok: true });
-    return sendJson(response, 201, { links: ownLinks(person), person: person.email });
-  }
   // «Нова адреса»: старий ключ цього клієнта перестає працювати одразу.
   if (request.method === "POST" && url.pathname === "/api/account/tokens") {
     const profile = request.auth?.profile;
