@@ -3839,7 +3839,9 @@ function prepareTriageContact(contactId, options = {}, { redraft = false, cacheS
       const data = tacticData({ contact, research, product, event: wanted.event });
       job.tactics = tacticOptions(data);
       const tactic = tacticForPrompt(wanted.tactic, data);
-      const drafts = await generateContactDrafts(contact, product, { language: wanted.language, research, tactic });
+      // Лист пишемо, лише коли є куди: після пошуку адрес (крок «enrich») порожньо — значить, листа не буде.
+      const channelsOpen = { email: contactEmails(contact).length > 0, telegram: Boolean(String(contact.telegram || "").trim()) };
+      const drafts = await generateContactDrafts(contact, product, { language: wanted.language, research, tactic, channels: channelsOpen });
       state.contactDrafts[contactId] = { ...drafts, tactic: wanted.tactic, event: wanted.event, research: Object.keys(research), tacticUsed: drafts.tacticUsed || (tactic.id !== AUTO_TACTIC ? tactic.id : null) };
       return { note: `тактика: ${tacticLabel(state.contactDrafts[contactId].tacticUsed || wanted.tactic) || "сама вибере"}` };
     });
@@ -15918,9 +15920,12 @@ function productForPrompt(product, context = "") {
  * from the brief. A page that offers nothing when OpenRouter is off would send
  * somebody back to a blank message box, which is where they started.
  */
-async function generateContactDrafts(contact, product, { language = "en", instruction = "", research = null, tactic = null } = {}) {
+async function generateContactDrafts(contact, product, { language = "en", instruction = "", research = null, tactic = null, channels = {} } = {}) {
   const code = normalizeLanguage(language);
   const fallback = buildFallbackDrafts({ contact, product, language: code });
+  // Адреси немає — листа не пишемо (власник 30.11), тож і з запасної чернетки його прибираємо.
+  if (channels.email === false) fallback.email = null;
+  if (channels.telegram === false) fallback.telegram = null;
   const base = {
     contactId: contact.id,
     contactName: contact.name || "",
@@ -15963,12 +15968,13 @@ async function generateContactDrafts(contact, product, { language = "en", instru
             language: code,
             instruction,
             research: research && Object.keys(research).length ? research : null,
-            tactic
+            tactic,
+            channels
           }))
         }
       ]
     });
-    return { ...base, ...normalizeDrafts(data, fallback), modelUsed: run.modelUsed, provider: run.provider };
+    return { ...base, ...normalizeDrafts(data, fallback, channels), modelUsed: run.modelUsed, provider: run.provider };
   } catch (error) {
     // The drafts still arrive, and they say why they are the plain ones.
     return {

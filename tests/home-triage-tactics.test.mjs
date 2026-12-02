@@ -74,3 +74,25 @@ test("проводка: сервер готує наперед і пише ли�
   assert.match(page, /function watchPrep/);
   assert.doesNotMatch(page, /async function afterOpen/);
 });
+
+// Власник 30.11 (Daniel Ugalde, BAI Capital): адреси немає, «Збагатити» нічого не знайшло — а лист написано.
+test("канал без адреси не пишеться: ні в запиті до моделі, ні в запасній чернетці", () => {
+  const payload = draftsPromptPayload({ contact: { name: "Daniel" }, product: {}, language: "en", channels: { email: false, telegram: false } });
+  assert.deepEqual(Object.keys(payload.requiredJsonShape).filter((key) => ["email", "telegram", "linkedin"].includes(key)), ["linkedin"]);
+  assert.deepEqual(Object.keys(payload.channelRules), ["linkedin"]);
+  assert.match(payload.instruction, /no email address/);
+  const fallback = buildFallbackDrafts({ contact: { name: "Daniel" }, product: {}, language: "en" });
+  const drafts = normalizeDrafts({ email: { subject: "x", body: "y" }, linkedin: { body: "Hi" } }, fallback, { email: false, telegram: false });
+  assert.equal(drafts.email, null);
+  assert.equal(drafts.telegram, null);
+  assert.equal(drafts.linkedin.body, "Hi");
+  // З адресою — як було.
+  assert.equal(normalizeDrafts({ email: { subject: "x", body: "y" } }, fallback).email.subject, "x");
+});
+
+test("перше LinkedIn-повідомлення: до 55 слів, без назви компанії продавця й без «може бути нерелевантно»", () => {
+  const rules = draftsPromptPayload({ contact: {}, product: {}, language: "en" }).channelRules.linkedin.join(" ");
+  assert.match(rules, /at most 55 words/);
+  assert.match(rules, /do not name the seller's company/);
+  assert.match(rules, /may not be relevant/);
+});

@@ -43,8 +43,10 @@ export const CHANNEL_RULES = {
   ],
   linkedin: [
     "invite: under 300 characters, a reason to connect and nothing that sells. No question, no meeting, no pitch.",
-    "body: the first message after the invitation is accepted, 40-90 words, one question at the end.",
-    "Both mention something true about this person or company, or say plainly that it is a guess."
+    // The owner's own first messages that got answered: median 32 words (Advantage), 3-4 sentences, never over ~55.
+    "body: the first message after the invitation is accepted, 2-4 sentences and at most 55 words, one open question at the end about their work.",
+    "Name the person's own game, product or event; do not name the seller's company and do not pitch in this message.",
+    "Both mention something true about this person or company, or say plainly that it is a guess. Never tell the reader the message may not be relevant to them."
   ]
 };
 
@@ -76,10 +78,15 @@ export function contactForPrompt(contact = {}) {
  * contact record and the product are the only facts, and a guess has to be
  * written as a guess rather than as something we know about their company.
  */
-export function draftsPromptPayload({ contact, product, language, instruction = "", research = null, tactic = null }) {
+export function draftsPromptPayload({ contact, product, language, instruction = "", research = null, tactic = null, channels = {} }) {
+  const wanted = { email: channels.email !== false, telegram: channels.telegram !== false };
+  const names = [wanted.email ? "an email" : "", wanted.telegram ? "a Telegram message" : "", "LinkedIn (an invitation note plus the first message after it is accepted)"].filter(Boolean);
   return {
     instruction: [
-      "Write three first-touch drafts for this one contact: an email, a Telegram message, and LinkedIn (an invitation note plus the first message after it is accepted).",
+      `Write ${names.length === 1 ? "a first-touch draft" : `${names.length === 2 ? "two" : "three"} first-touch drafts`} for this one contact: ${names.join(", ")}.`,
+      // Власник 30.11: чернетка не пише канал, до якого немає адреси.
+      !wanted.email ? "The contact has no email address, so do not write an email." : "",
+      !wanted.telegram ? "The contact has no Telegram, so do not write a Telegram message." : "",
       research
         ? "Use only the contact record, the research and the product below. The research was gathered for this person before writing (the company, its news, products and apps, where we stand with them on LinkedIn) — use the most specific true fact it holds. Never invent a company fact, a metric, a mutual connection, a recent event, or anything the sources do not state."
         : "Use only the contact record and the product below. Never invent a company fact, a metric, a mutual connection, a recent event, or anything the sources do not state.",
@@ -90,10 +97,10 @@ export function draftsPromptPayload({ contact, product, language, instruction = 
       LANGUAGES[normalizeLanguage(language)].instruction,
       instruction ? `Extra instruction from the seller: ${instruction}` : ""
     ].filter(Boolean).join(" "),
-    channelRules: CHANNEL_RULES,
+    channelRules: Object.fromEntries(Object.entries(CHANNEL_RULES).filter(([channel]) => channel === "linkedin" || wanted[channel])),
     requiredJsonShape: {
-      email: { subject: "string", body: "string" },
-      telegram: { body: "string" },
+      ...(wanted.email ? { email: { subject: "string", body: "string" } } : {}),
+      ...(wanted.telegram ? { telegram: { body: "string" } } : {}),
       linkedin: { invite: "string", body: "string" },
       // What the drafts lean on, and what a human should check before sending.
       grounding: ["the exact fact from the contact record, the research or the product each draft used"],
@@ -201,17 +208,18 @@ function stringList(value, limit = 6) {
  * cut to the 300 characters LinkedIn actually allows, and anything missing
  * filled from the fallback rather than rendered as an empty card.
  */
-export function normalizeDrafts(data, fallback) {
+export function normalizeDrafts(data, fallback, channels = {}) {
   const source = data && typeof data === "object" ? data : {};
   const email = source.email && typeof source.email === "object" ? source.email : {};
   const telegram = source.telegram && typeof source.telegram === "object" ? source.telegram : {};
   const linkedin = source.linkedin && typeof source.linkedin === "object" ? source.linkedin : {};
   return {
-    email: {
+    // A channel the contact has no address for is not written, and is not filled from the fallback either.
+    email: channels.email === false ? null : {
       subject: cleanDraftText(email.subject, 160) || fallback.email.subject,
       body: cleanDraftText(email.body) || fallback.email.body
     },
-    telegram: { body: cleanDraftText(telegram.body) || fallback.telegram.body },
+    telegram: channels.telegram === false ? null : { body: cleanDraftText(telegram.body) || fallback.telegram.body },
     linkedin: {
       invite: cleanDraftText(linkedin.invite || linkedin.note, 300) || fallback.linkedin.invite,
       body: cleanDraftText(linkedin.body || linkedin.message) || fallback.linkedin.body

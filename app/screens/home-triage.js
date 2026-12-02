@@ -594,6 +594,14 @@ function emailHtml(item) {
   const chosen = list.filter((row) => triage.selected.has(row.address));
   const locked = !triage.liveSend;
   const label = chosen.length > 1 ? `Надіслати ${chosen.length} листи з ${triage.mailbox || "пошти"}` : `Надіслати з ${triage.mailbox || "пошти"}`;
+  // Адреси немає — листа ні пишемо, ні показуємо (власник 30.11: «чому писати, якщо збагачення нічого не знайшло»).
+  // Знайшлась після «Збагатити» — лист пишеться сам (див. enrich → draftTexts).
+  if (!list.length) {
+    return `<section class="triage-channel">
+    <header><i data-lucide="mail"></i><h3>Пошта</h3></header>
+    <ul class="triage-status"><li><i data-lucide="mail-x"></i> ${triage.enrich && !triage.enrich.error && !(triage.enrich.added || []).length ? "Адреси не знайшлось — листа не пишемо, лише LinkedIn" : "Адреси в базі немає — «Збагатити» може знайти й перевірити; лист напишеться, коли вона з'явиться"}</li></ul>
+  </section>`;
+  }
   return `<section class="triage-channel">
     <header><i data-lucide="mail"></i><h3>Пошта</h3></header>
     ${list.length
