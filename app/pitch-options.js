@@ -14,3 +14,15 @@ export function pitchProductOptions(products, selectedId, escapeAttr, escapeHtml
   }
   return options.join("");
 }
+
+/** Ті самі варіанти для власного випадного списку (app/dropdown.js): [{ value, label }]. */
+export function pitchProductChoices(products, selectedId, { emptyLabel = NO_PRODUCT_LABEL } = {}) {
+  const choices = [{ value: "", label: emptyLabel }];
+  for (const product of products || []) {
+    choices.push({ value: product.id, label: product.name + (product.badgeLabel ? ` · ${product.badgeLabel.toLowerCase()}` : "") });
+  }
+  if (selectedId && !(products || []).some((product) => product.id === selectedId)) {
+    choices.push({ value: selectedId, label: `${selectedId} · немає в «Смислах»` });
+  }
+  return choices;
+}

@@ -11,7 +11,8 @@
 import { api, escapeAttr, escapeHtml, refreshIcons } from "../core.js";
 // Продукт для текстів — картки «Смислів» (16.10), як і в кампаніях.
 import { loadPitchProducts, pitchProducts } from "../pitch-products.js";
-import { pitchProductOptions } from "../pitch-options.js";
+import { pitchProductChoices } from "../pitch-options.js";
+import { dropdownHtml } from "../dropdown.js";
 
 // Відкриває її «Сьогодні» (app/screens/today.js) — лише коли відповіді й
 // прострочені пінги розібрано (етап 1/6, 16.10): нові контакти не йдуть поперед живих діалогів.
@@ -266,11 +267,11 @@ function tacticHtml() {
   const options = TACTIC_LIST.map(([id, label]) => {
     const row = known.get(id);
     const off = row && !row.available && id !== "conference";
-    return `<option value="${id}" ${id === triage.tactic ? "selected" : ""} ${off ? "disabled" : ""}>${escapeHtml(label)}${off ? ` — ${escapeHtml(row.why)}` : ""}</option>`;
-  }).join("");
+    return { value: id, label, disabled: Boolean(off), hint: off ? row.why : "" };
+  });
   const hint = known.get(triage.tactic)?.hint || "";
   return `<div class="triage-tactic">
-    <label class="triage-field"><span>Тактика листа</span><select data-triage="tactic" ${triage.drafting ? "disabled" : ""}>${options}</select></label>
+    <div class="triage-field"><span>Тактика листа</span>${dropdownHtml({ id: "triage-tactic", field: "tactic", value: triage.tactic, options, disabled: triage.drafting })}</div>
     ${triage.tactic === "conference" ? `<label class="triage-field"><span>Конференція</span><input data-triage="event" placeholder="напр. SiGMA World, Рим, 2–5 листопада" value="${escapeAttr(triage.event)}" /></label>` : ""}
     <p class="triage-muted">${hint ? `${escapeHtml(hint)}. ` : ""}${used && triage.tactic === "auto" ? `Модель вибрала: <b>${escapeHtml(TACTIC_LIST.find(([id]) => id === used)?.[1] || used)}</b>.` : ""}</p>
   </div>`;
@@ -375,19 +376,18 @@ function folderName() {
 function foldersHtml() {
   const folders = triage.folders || [];
   return `<div class="triage-toolbar">
-    <label class="triage-field"><span>Папка бази</span>
-      <select data-triage="folder">
-        <option value="">Оберіть папку…</option>
-        <option value="all" ${triage.folderId === "all" ? "selected" : ""}>Усі контакти бази</option>
-        ${folders.map((folder) => `<option value="${escapeAttr(folder.id)}" ${folder.id === triage.folderId ? "selected" : ""}>${escapeHtml(folder.name || "без назви")}${Number.isFinite(folder.contactCount) ? ` · ${folder.contactCount}` : ""}</option>`).join("")}
-      </select>
-    </label>
-    <label class="triage-field"><span>Продукт для текстів</span>
-      <select data-triage="product">${pitchProductOptions(pitchProducts(), triage.productId, escapeAttr, escapeHtml)}</select>
-    </label>
-    <label class="triage-field is-narrow"><span>Мова</span>
-      <select data-triage="language">${LANGUAGES.map(([code, label]) => `<option value="${code}" ${code === triage.language ? "selected" : ""}>${label}</option>`).join("")}</select>
-    </label>
+    <div class="triage-field"><span>Папка бази</span>
+      ${dropdownHtml({ id: "triage-folder", field: "folder", value: triage.folderId, placeholder: "Оберіть папку…", options: [
+        { value: "all", label: "Усі контакти бази" },
+        ...folders.map((folder) => ({ value: folder.id, label: `${folder.name || "без назви"}${Number.isFinite(folder.contactCount) ? ` · ${folder.contactCount}` : ""}` }))
+      ] })}
+    </div>
+    <div class="triage-field"><span>Продукт для текстів</span>
+      ${dropdownHtml({ id: "triage-product", field: "product", value: triage.productId || "", options: pitchProductChoices(pitchProducts(), triage.productId) })}
+    </div>
+    <div class="triage-field is-narrow"><span>Мова</span>
+      ${dropdownHtml({ id: "triage-language", field: "language", value: triage.language, options: LANGUAGES.map(([code, label]) => ({ value: code, label })) })}
+    </div>
   </div>
   ${triage.foldersError ? `<p class="esp-notice is-bad">${escapeHtml(triage.foldersError)}</p>` : ""}`;
 }
@@ -525,9 +525,9 @@ function inviteHtml(accounts) {
   return `<div class="triage-invite">
     <p class="triage-muted">Написати в LinkedIn можна лише другові — спершу запит у друзі. Коли людина прийме його, вона повернеться сюди першою.</p>
     <div class="triage-invite-row">
-      <label class="triage-inline"><span>З акаунта</span>
-        <select data-triage="invite-account">${accounts.map((account) => `<option value="${escapeAttr(account.id)}" ${account.id === chosen.id ? "selected" : ""}>${escapeHtml(account.label)} · ${escapeHtml(inviteRoom(account))}</option>`).join("")}</select>
-      </label>
+      <div class="triage-inline"><span>З акаунта</span>
+        ${dropdownHtml({ id: "triage-invite-account", field: "invite-account", value: chosen.id, options: accounts.map((account) => ({ value: account.id, label: `${account.label} · ${inviteRoom(account)}` })) })}
+      </div>
       <button type="button" data-triage="invite" ${triage.sending ? "disabled" : ""}><i data-lucide="user-plus"></i><span>${chosen.connectsLeft > 0 ? "Надіслати запит у друзі" : "Поставити запит на завтра"}</span></button>
     </div>
     <p class="triage-muted">${chosen.connectsLeft > 0 ? "Запит піде в найближчій сесії акаунта, у вікні прогріву." : `У ${escapeHtml(chosen.label)} денний ліміт запитів уже вичерпано — запит чекатиме в черзі й піде завтра.`}</p>

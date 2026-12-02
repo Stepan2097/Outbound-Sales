@@ -69,7 +69,9 @@ test("проводка: сервер готує наперед і пише ли�
   assert.ok(pipeline.indexOf('step("company"') < pipeline.indexOf('step("drafts"'));
   assert.ok(pipeline.indexOf('step("enrich"') < pipeline.indexOf('step("drafts"'));
   const page = await readFile(new URL("../app/screens/home-triage.js", import.meta.url), "utf8");
-  assert.match(page, /data-triage="tactic"/);
+  // Тактика — власний випадний список (30.11): приховане поле з тим самим data-triage слухає екран.
+  assert.match(page, /dropdownHtml\(\{ id: "triage-tactic", field: "tactic"/);
+  assert.doesNotMatch(page, /<select data-triage="(folder|product|language|tactic|invite-account)"/);
   assert.match(page, /Усі контакти бази/);
   assert.match(page, /function watchPrep/);
   assert.doesNotMatch(page, /async function afterOpen/);
@@ -95,4 +97,17 @@ test("перше LinkedIn-повідомлення: до 55 слів, без н�
   assert.match(rules, /at most 55 words/);
   assert.match(rules, /do not name the seller's company/);
   assert.match(rules, /may not be relevant/);
+});
+
+test("власний випадний список: html, вибраний пункт, вимкнені пункти з підказкою; без document — не падає", async () => {
+  const { dropdownHtml } = await import("../app/dropdown.js");
+  const html = dropdownHtml({ id: "x", field: "tactic", value: "news", options: [
+    { value: "auto", label: "Сама вибере" }, { value: "news", label: "Свіжа новина" }, { value: "conf", label: "Конференція", disabled: true, hint: "немає події" }
+  ] });
+  assert.match(html, /<input type="hidden" data-triage="tactic" value="news" \/>/);
+  assert.match(html, /<span class="dd-label">Свіжа новина<\/span>/);
+  assert.match(html, /data-dd-value="conf" disabled><span>Конференція<small>немає події<\/small>/);
+  assert.doesNotMatch(html, /is-open/);
+  assert.match(dropdownHtml({ id: "y", field: "folder", value: "", options: [] }), /dd-label is-placeholder">Оберіть…/);
+  assert.match(dropdownHtml({ id: "z", field: "a", dataAttr: "data-x", value: "1", options: [{ value: "1", label: "A" }], disabled: true }), /is-disabled/);
 });
