@@ -70,6 +70,8 @@ import { serveStaticFile } from "./state/static-files.mjs";
 import { cachedAnswer, noteWrite } from "./state/answer-cache.mjs";
 import { CLIENTS, TOKEN_PREFIX, ensureClientTokens, issueToken, publicToken, revokeToken, rotateClientToken, tokenRow } from "./state/access-tokens.mjs";
 import { logMcp, readMcpLog, useMcpLog } from "./state/mcp-log.mjs";
+import { CHANNELS as RULE_CHANNELS, effectiveRules, emptyRules, saveRules } from "./state/writing-rules.mjs";
+import { sentOpeners } from "./warmup/inbox.mjs";
 import { mcpServer } from "./state/mcp.mjs";
 import { sendJsonResponse } from "./state/json-response.mjs";
 import { shouldInvalidateContactReads } from "./contacts/invalidation.mjs";
@@ -325,6 +327,8 @@ const state = {
   accountLeadgens: {},
   // Особисті ключі для ChatGPT і інших клієнтів MCP (27.11): лише хеші — state/access-tokens.mjs.
   apiTokens: [],
+  // Правила, за якими модель пише перші повідомлення (30.11): state/writing-rules.mjs.
+  writingRules: emptyRules(),
   // Скільки нових контактів лідген бере, коли в нього є живі розмови (Марко 19.10):
   // { email: { mode: "gate" | "limit" | "open", limit } }. Немає запису — правило як було.
   newContactPolicy: {},
@@ -1944,6 +1948,32 @@ async function handleApi(request, response, url) {
     state.apiTokens = revokeToken(state.apiTokens, { id: cleanText(url.searchParams.get("id") || ""), userId: profile.id });
     await writePersistentWorkspaceState();
     return sendJson(response, 200, { links: ownLinks(profile) });
+  }
+  // Правила письма (30.11): бачать усі, міняє адмін — у порталі чи через MCP. Кожна зміна — в історії.
+  if (request.method === "GET" && url.pathname === "/api/writing-rules") {
+    const rules = effectiveRules(state.writingRules);
+    return sendJson(response, 200, { rules, history: request.auth?.profile?.role === "admin" ? (state.writingRules.history || []).slice(0, 15) : undefined, canEdit: request.auth?.profile?.role === "admin" });
+  }
+  if (request.method === "POST" && url.pathname === "/api/writing-rules") {
+    const profile = request.auth?.profile;
+    if (profile?.role !== "admin") return sendJson(response, 403, { error: "Правила письма міняє лише адміністратор." });
+    const body = await readJson(request);
+    try {
+      state.writingRules = saveRules(state.writingRules, { channel: cleanText(body?.channel || ""), text: String(body?.text ?? ""), mode: cleanText(body?.mode || "replace"), by: profile.email });
+    } catch (error) {
+      return sendJson(response, error.status || 400, { error: error.message });
+    }
+    await writePersistentWorkspaceState();
+    await logAdmin(request, "writing_rules_changed", { channel: body.channel, mode: body.mode || "replace" });
+    return sendJson(response, 200, { rules: effectiveRules(state.writingRules) });
+  }
+  // Перші повідомлення, що ми надсилали, і чи відповіли (30.11): лідген бачить свої акаунти, адмін усі.
+  if (request.method === "GET" && url.pathname === "/api/sent-openers") {
+    const profile = request.auth?.profile;
+    const admin = profile?.role === "admin";
+    const led = admin ? null : await accountsLedBy(String(profile?.email || "").toLowerCase(), profile?.id);
+    const rows = await sentOpeners({ accountIds: led, repliedOnly: url.searchParams.get("replied") === "1", limit: Number(url.searchParams.get("limit")) || 30 });
+    return sendJson(response, 200, { openers: rows });
   }
   // Журнал дій ChatGPT і Claude — адміну (30.11: «по логах глянути, хто накосячив»).
   if (request.method === "GET" && url.pathname === "/api/account/mcp-log") {
@@ -5832,6 +5862,9 @@ function applyPersistentWorkspaceState(saved = {}) {
   if (saved.accountLeadgens && typeof saved.accountLeadgens === "object" && !Array.isArray(saved.accountLeadgens)) {
     state.accountLeadgens = saved.accountLeadgens;
   }
+  if (saved.writingRules && typeof saved.writingRules === "object" && !Array.isArray(saved.writingRules)) {
+    state.writingRules = { ...emptyRules(), ...saved.writingRules, history: Array.isArray(saved.writingRules.history) ? saved.writingRules.history : [] };
+  }
   if (Array.isArray(saved.apiTokens)) {
     state.apiTokens = saved.apiTokens.filter((row) => row && typeof row.hash === "string" && typeof row.userId === "string");
   }
@@ -6139,6 +6172,7 @@ async function writeWorkspaceStateNow() {
       warmupCampaigns: state.warmupCampaigns,
       accountLeadgens: state.accountLeadgens,
       apiTokens: state.apiTokens,
+      writingRules: state.writingRules,
       newContactPolicy: state.newContactPolicy,
       pingCapacity: state.pingCapacity,
       pingReplyHold: state.pingReplyHold,
@@ -15969,7 +16003,8 @@ async function generateContactDrafts(contact, product, { language = "en", instru
             instruction,
             research: research && Object.keys(research).length ? research : null,
             tactic,
-            channels
+            channels,
+            sellerRules: Object.fromEntries(Object.entries(effectiveRules(state.writingRules)).map(([channel, rule]) => [channel, rule.text]))
           }))
         }
       ]

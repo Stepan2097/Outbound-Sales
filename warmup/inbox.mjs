@@ -1555,6 +1555,45 @@ export async function listThreads({ accountId = null, unreadOnly = false } = {})
   return unreadOnly ? threads.filter((thread) => thread.unread) : threads;
 }
 
+/**
+ * The first messages we sent and what came of them (власник 30.11: агент через MCP має бачити
+ * «попередні листи», щоб вчитися на тих, що спрацювали): for every conversation we started, the
+ * opening message, who it went to, and whether they ever wrote back. Newest first. Cached like the
+ * thread list: it reads the same events.
+ */
+export function sentOpeners({ accountIds = null, repliedOnly = false, limit = 30 } = {}) {
+  const key = `openers|${accountIds ? [...accountIds].sort().join(",") : "*"}`;
+  return cachedAnswer(key, async () => {
+    const events = await messageEvents({});
+    const groups = new Map();
+    for (const event of events) {
+      const threadKey = event.meta?.threadKey;
+      if (!threadKey || !event.account_id || (accountIds && !accountIds.has(event.account_id))) continue;
+      if (isServiceCard(event.meta?.body, event.meta?.participant)) continue;
+      const id = threadId(event.account_id, threadKey);
+      if (!groups.has(id)) groups.set(id, { accountId: event.account_id, threadKey, participant: null, messages: [] });
+      const group = groups.get(id);
+      group.messages.push(toMessage(event));
+      if (event.meta?.participant) group.participant = normalizeParticipant(event.meta.participant);
+    }
+    const rows = [];
+    for (const group of groups.values()) {
+      const ordered = withLinkedinTimes(threadOrder(group.messages));
+      const first = ordered[0];
+      if (!first || first.direction !== "out" || !first.body.trim()) continue;
+      rows.push({
+        accountId: group.accountId, threadKey: group.threadKey,
+        person: group.participant?.name || "", headline: group.participant?.headline || "",
+        text: first.body, sentAt: first.sentAt,
+        replied: ordered.some((message) => message.direction === "in"),
+        theirMessages: ordered.filter((message) => message.direction === "in").length,
+        ourMessages: ordered.filter((message) => message.direction === "out").length
+      });
+    }
+    return rows.sort((left, right) => String(right.sentAt).localeCompare(String(left.sentAt)));
+  }, { ttlMs: 120_000 }).then((rows) => rows.filter((row) => !repliedOnly || row.replied).slice(0, Math.min(100, Math.max(1, Number(limit) || 30))));
+}
+
 /** One conversation, oldest first — the shape the thread screen renders. */
 export async function readThread({ accountId, threadKey }) {
   const [events, { read, synced, contacts }] = await Promise.all([

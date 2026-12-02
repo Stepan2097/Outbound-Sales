@@ -15,7 +15,8 @@ const PROTOCOL_VERSIONS = ["2025-06-18", "2025-03-26", "2024-11-05"];
 const INSTRUCTIONS = `Outbound — робочий простір продажів у LinkedIn. Ти працюєш від імені людини, якій належить ключ: бачиш розмови LinkedIn з акаунтів, які вона веде, і можеш писати людям.
 Як писати: спершу прочитай розмову (read_conversation), потім надішли відповідь (send_message). Тим, хто прийняв запит у друзі й кому ще не писали, — send_first_message.
 Повідомлення не йде миттєво: воно стає в чергу акаунта, і агент надсилає його сам, з денними лімітами LinkedIn; відповідь інструмента каже, коли воно піде.
-Пиши мовою співрозмовника, коротко й по-людськи, без шаблонних фраз. Не надсилай нічого, про що людина не просила.`;
+Пиши мовою співрозмовника, коротко й по-людськи, без шаблонних фраз. Не надсилай нічого, про що людина не просила.
+Перед тим як писати першим, подивись get_writing_rules (правила команди) і sent_openers (які перші повідомлення вже надсилали й чи відповіли). Якщо побачив, що працює, а що ні, — запропонуй людині правку правил і запиши її save_writing_rules тільки після її згоди.`;
 
 const text = (value) => String(value ?? "").replace(/\s+/g, " ").trim();
 const clip = (value, size) => {
@@ -77,6 +78,43 @@ const TOOLS = [
     inputSchema: {
       type: "object",
       properties: { limit: { type: "integer", minimum: 1, maximum: 100, description: "Скільки пунктів (типово 30)" } },
+      additionalProperties: false
+    },
+    annotations: { readOnlyHint: true, openWorldHint: false }
+  },
+  {
+    name: "get_writing_rules",
+    title: "Правила письма",
+    description: "Правила, за якими команда пише перші повідомлення в LinkedIn і на пошту: чинний текст кожного каналу (типовий, поки його не змінили), хто й коли змінив, і останні зміни. Читай це перед тим, як писати людям.",
+    inputSchema: { type: "object", properties: {}, additionalProperties: false },
+    annotations: { readOnlyHint: true, openWorldHint: false }
+  },
+  {
+    name: "save_writing_rules",
+    title: "Записати правила письма",
+    description: "Змінити правила письма для каналу. Лише адміністратор. mode=append дописує абзац до чинних правил, mode=replace замінює весь текст, порожній replace повертає типові. Чернетки в порталі одразу пишуться за новими правилами; кожна зміна лишається в історії. Записуй лише те, що людина підтвердила.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        channel: { type: "string", enum: ["linkedin", "email"] },
+        text: { type: "string", description: "Правило (для append) або весь новий текст (для replace). Англійською або українською, коротко, по рядку на правило." },
+        mode: { type: "string", enum: ["append", "replace"], description: "За замовчуванням append" }
+      },
+      required: ["channel", "text"],
+      additionalProperties: false
+    },
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false }
+  },
+  {
+    name: "sent_openers",
+    title: "Надіслані перші повідомлення",
+    description: "Перші повідомлення в LinkedIn, які ми надсилали: кому, текст, коли і чи відповіла людина (скільки повідомлень). Найновіші першими. replied_only=true — лише ті, на які відповіли: з них видно, що працює.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        replied_only: { type: "boolean" },
+        limit: { type: "integer", minimum: 1, maximum: 100, description: "Скільки (типово 30)" }
+      },
       additionalProperties: false
     },
     annotations: { readOnlyHint: true, openWorldHint: false }
@@ -207,6 +245,33 @@ export function mcpServer({ call, allowed, version = "1" }) {
           due: item.dueDay || null
         }));
       return ok({ items }, items.length ? `${items.length} пунктів` : "На сьогодні нічого немає.");
+    },
+
+    async get_writing_rules() {
+      const answer = await call("/api/writing-rules");
+      if (answer.status >= 400) return fail(apiError(answer));
+      const rules = answer.data.rules || {};
+      const view = Object.fromEntries(Object.entries(rules).map(([channel, rule]) => [channel, { rules: rule.text, source: rule.isDefault ? "типові" : `змінено ${rule.by || ""} ${String(rule.at || "").slice(0, 10)}`.trim() }]));
+      return ok({ ...view, can_edit: Boolean(answer.data.canEdit), ...(answer.data.history ? { recent_changes: answer.data.history.slice(0, 8).map((row) => ({ channel: row.channel, mode: row.mode, by: row.by, at: row.at })) } : {}) });
+    },
+
+    async save_writing_rules(args) {
+      const channel = ["linkedin", "email"].includes(args.channel) ? args.channel : "";
+      if (!channel) return fail("channel — linkedin або email.");
+      const answer = await call("/api/writing-rules", { method: "POST", body: { channel, text: String(args.text ?? ""), mode: args.mode === "replace" ? "replace" : "append" } });
+      if (answer.status >= 400) return fail(apiError(answer));
+      return ok({ saved: true, channel, rules: answer.data.rules?.[channel]?.text || "" }, `Правила ${channel} записано. Нові чернетки пишуться за ними.`);
+    },
+
+    async sent_openers(args) {
+      const query = new URLSearchParams({ limit: String(Math.min(100, Math.max(1, Number(args.limit) || 30))), ...(args.replied_only ? { replied: "1" } : {}) });
+      const answer = await call(`/api/sent-openers?${query}`);
+      if (answer.status >= 400) return fail(apiError(answer));
+      const rows = (answer.data.openers || []).filter((row) => allowed(row.accountId)).map((row) => ({
+        to: row.person, headline: clip(row.headline, 100), sent_at: row.sentAt, text: clip(row.text, 600),
+        replied: row.replied, their_messages: row.theirMessages, our_messages: row.ourMessages, account_id: row.accountId
+      }));
+      return ok({ openers: rows }, rows.length ? `${rows.length} перших повідомлень, відповіли ${rows.filter((row) => row.replied).length}` : "Перших повідомлень немає.");
     },
 
     async send_first_message(args) {

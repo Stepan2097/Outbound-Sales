@@ -115,6 +115,7 @@ const SAVED_AS = {
   warmupCampaigns: "warmupCampaigns",
   accountLeadgens: "accountLeadgens",
   apiTokens: "apiTokens",
+  writingRules: "writingRules",
   newContactPolicy: "newContactPolicy",
   pingCapacity: "pingCapacity",
   pingReplyHold: "pingReplyHold",

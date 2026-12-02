@@ -497,10 +497,11 @@ function linkedinHtml(item) {
     <ul class="triage-status">${status}${pendingHtml}</ul>
     ${writable.length ? "" : '<p class="triage-muted">Чернетка першого повідомлення — надіслати її можна буде, коли людина стане другом одного з акаунтів.</p>'}
     <textarea data-triage-text="linkedin" rows="6" placeholder="Текст повідомлення в LinkedIn — «Згенерувати тексти» напише його.">${escapeHtml(triage.texts.linkedin)}</textarea>
-    ${writable.length ? `<div class="triage-actions">
+    <div class="triage-actions">
       ${writable.map((friend) => `<button type="button" class="primary-button" data-triage-send-linkedin="${escapeAttr(friend.outreachId)}" ${triage.sending ? "disabled" : ""}><i data-lucide="send"></i><span>Надіслати через ${escapeHtml(friend.accountName)}</span></button>`).join("")}
+      <button type="button" class="text-button" data-triage="draft" ${triage.drafting ? "disabled" : ""} title="Написати це повідомлення заново за правилами й даними про людину"><i data-lucide="refresh-cw"></i><span>${triage.drafting ? "Пишемо…" : "Переписати"}</span></button>
     </div>
-    <p class="triage-muted">Повідомлення стане в чергу акаунта й піде в його наступній сесії, у вікні прогріву.</p>` : ""}
+    ${writable.length ? '<p class="triage-muted">Повідомлення стане в чергу акаунта й піде в його наступній сесії, у вікні прогріву.</p>' : ""}
     ${!writable.length && friends.length ? '<p class="triage-muted">Через ці акаунти звідси не написати.</p>' : ""}
     ${canInvite ? inviteHtml(accounts) : ""}
     ${!friends.length && !pending.length && !item.contact.linkedin ? '<p class="triage-muted">У базі немає посилання на LinkedIn — запит у друзі нікуди надіслати. «Збагатити» може знайти профіль.</p>' : ""}
