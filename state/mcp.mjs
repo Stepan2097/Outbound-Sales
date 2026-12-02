@@ -14,6 +14,7 @@ const PROTOCOL_VERSIONS = ["2025-06-18", "2025-03-26", "2024-11-05"];
 
 const INSTRUCTIONS = `Outbound — робочий простір продажів у LinkedIn. Ти працюєш від імені людини, якій належить ключ: бачиш розмови LinkedIn з акаунтів, які вона веде, і можеш писати людям.
 Як писати: спершу прочитай розмову (read_conversation), потім надішли відповідь (send_message). Тим, хто прийняв запит у друзі й кому ще не писали, — send_first_message.
+Людина просить підготувати, зберегти чи показати чернетку, а не надіслати: create_draft. Він нічого не надсилає й у чергу не ставить, текст чекає в полі відповіді цієї розмови в порталі, і людина надсилає його сама.
 Повідомлення не йде миттєво: воно стає в чергу акаунта, і агент надсилає його сам, з денними лімітами LinkedIn; відповідь інструмента каже, коли воно піде.
 Пиши мовою співрозмовника, коротко й по-людськи, без шаблонних фраз. Не надсилай нічого, про що людина не просила.
 Про кожну людину, з якою працюєш (розмова, перше повідомлення, чернетка), активно запропонуй: «Знайти її профіль у Facebook?». Якщо людина згодна, виклич find_facebook_profile (ім'я й посилання LinkedIn беруться з розмови), через хвилину-дві перевір get_facebook_profile і скажи результат: знайдений профіль з тим, чим підтверджено, або що певно знайти не вдалося. Нічого не вигадуй: «збігається ім'я й місто» — це ще не підтверджено.
@@ -71,6 +72,22 @@ const TOOLS = [
       additionalProperties: false
     },
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true }
+  },
+  {
+    name: "create_draft",
+    title: "Зберегти чернетку в розмові",
+    description: "Зберегти текст відповіді як чернетку в наявній розмові LinkedIn, нічого не надсилаючи. Чернетка не стає в чергу акаунта й не йде в LinkedIn: людина бачить її в полі відповіді цієї розмови в порталі й сама вирішує, надсилати чи ні. Нова чернетка замінює попередню; порожній text її прибирає.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        account_id: { type: "string" },
+        thread_key: { type: "string" },
+        text: { type: "string", description: "Текст чернетки; порожній прибирає чернетку" }
+      },
+      required: ["account_id", "thread_key", "text"],
+      additionalProperties: false
+    },
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false }
   },
   {
     name: "todays_work",
@@ -252,8 +269,24 @@ export function mcpServer({ call, allowed, version = "1" }) {
         headline: thread.participant?.headline || "",
         ...(thread.participant?.slug ? { linkedin_url: `https://www.linkedin.com/in/${thread.participant.slug}` } : {}),
         messages,
-        ...(queued.length ? { queued } : {})
+        ...(queued.length ? { queued } : {}),
+        // Чернетка не в черзі: її бачить лише людина в полі відповіді порталу.
+        ...(answer.data.draft?.text ? { draft: { text: answer.data.draft.text, by: answer.data.draft.by || null, at: answer.data.draft.at || null, state: "чернетка, не надіслано" } } : {})
       });
+    },
+
+    async create_draft(args) {
+      if (!allowed(args.account_id)) return fail("Цей акаунт веде інша людина — чернетку в його розмові зберегти не можна.");
+      const answer = await call("/api/warmup/inbox/draft", {
+        method: "POST",
+        body: { accountId: String(args.account_id), threadKey: String(args.thread_key), text: String(args.text ?? ""), source: "mcp" }
+      });
+      if (answer.status >= 400) return fail(apiError(answer));
+      const draft = answer.data.draft || null;
+      return ok({ saved: Boolean(draft), sent: false, queued: false, draft },
+        draft
+          ? "Чернетку збережено: вона в полі відповіді цієї розмови в порталі. Нічого не надіслано й у чергу не поставлено."
+          : "Чернетку прибрано. Нічого не надіслано.");
     },
 
     async send_message(args) {

@@ -379,6 +379,7 @@ const MCP_TOOL_UA = {
   list_conversations: "переглянув розмови",
   read_conversation: "прочитав розмову",
   send_message: "написав у розмову",
+  create_draft: "зберіг чернетку (не надіслано)",
   todays_work: "переглянув чергу",
   send_first_message: "написав перше повідомлення",
   copied_key: "скопіював"

@@ -8,6 +8,7 @@ import {
   EXPIRES_AFTER_MS, REPLIES_PER_SESSION, REPLY_LIMIT, WAITING_PER_ACCOUNT, cleanReply, deriveReplies, repliesPerDay, visibleReplies
 } from "../warmup/outbox.mjs";
 import { DEFAULT_STRATEGY } from "../warmup/strategy.mjs";
+import { replyDraftStore } from "../warmup/reply-drafts.mjs";
 
 /**
  * Replies written on the Inbox screen, and what becomes of them.
@@ -26,6 +27,9 @@ const hits = {};
 let stub;
 let previousEnv;
 let nextId = 0;
+// Чернетки (02.12): той самий стан, що на сервері, але в пам'яті тесту.
+let draftState = {};
+const replyDrafts = replyDraftStore({ read: () => draftState, write: async (value) => { draftState = value; } });
 
 function columnValue(row, column) {
   if (!column.includes("->>")) return row[column];
@@ -126,7 +130,8 @@ async function call({ method, path, body = null }) {
     url: new URL(`http://127.0.0.1${path}`),
     sendJson: (_response, status, payload) => { captured = { status, payload }; },
     readJson: async () => body,
-    campaigns: { read: () => [], readTargeting: () => null, write: async () => {}, products: () => [] }
+    campaigns: { read: () => [], readTargeting: () => null, write: async () => {}, products: () => [] },
+    replyDrafts
   });
   return captured;
 }
@@ -191,6 +196,7 @@ test.after(async () => {
 
 
 test.beforeEach(() => {
+  draftState = {};
   for (const table of Object.keys(refuse)) delete refuse[table];
   for (const key of Object.keys(hits)) delete hits[key];
   delete process.env.INBOX_REPLIES_PER_DAY;
@@ -567,4 +573,40 @@ test("новіший вердикт переважує давніший", () => 
     { id: "v2", type: "outbox.cancelled", account_id: "a", created_at: "2026-10-10T10:00:00.000Z", meta: { replyId: "q" } }
   ];
   assert.equal(deriveReplies(rowsIn, { nowMs: Date.parse("2026-10-10T11:00:00Z") })[0].state, "cancelled");
+});
+
+test("чернетка (02.12): зберігається для розмови, у черзі її немає; розмова її показує; відповідь у розмову її прибирає", async () => {
+  await store([OURS, THEIRS]);
+  const saved = await ask("inbox/draft", { accountId: "acc-1", threadKey: "t-ivan", text: "  Дякую, Іване!  \n\n\n\nНабираю завтра.  ", source: "mcp" });
+  assert.equal(saved.status, 200);
+  assert.equal(saved.payload.queued, false);
+  assert.equal(saved.payload.draft.text, "Дякую, Іване!\n\nНабираю завтра.");
+  assert.equal(saved.payload.draft.by, "seller@example.com");
+  assert.equal(saved.payload.draft.source, "mcp");
+  assert.equal(events("outbox.queued").length, 0, "у черзі акаунта нічого");
+  assert.equal(rows.wl_events.filter((row) => row.type.startsWith("outbox")).length, 0);
+
+  const open = await openThread();
+  assert.equal(open.draft.text, "Дякую, Іване!\n\nНабираю завтра.");
+  assert.deepEqual(open.outbox, [], "чернетка не стає рядком «чекає»");
+  assert.equal((await plan()).replies?.length || 0, 0, "агент нічого не отримує");
+
+  assert.equal((await reply("Дякую, Іване!")).status, 201);
+  assert.equal((await openThread()).draft, null, "відправили: чернетка зникла");
+});
+
+test("чернетка: порожня прибирає, задовга, без акаунта чи розмови відхиляється; чужа розмова її не бачить", async () => {
+  await store([OURS, THEIRS]);
+  await store([{ externalId: "m-olena", direction: "in", body: "Добрий день", sentAt: "2026-09-21T10:00:00.000Z" }], { name: "Olena Bondar", slug: "olena-bondar", headline: "CMO" }, "t-olena");
+  await ask("inbox/draft", { accountId: "acc-1", threadKey: "t-ivan", text: "Перша" });
+  const olena = await openThread("t-olena");
+  assert.equal(olena.success, true, JSON.stringify(olena));
+  assert.equal(olena.draft, null);
+  assert.equal((await ask("inbox/draft", { accountId: "acc-1", threadKey: "t-ivan", text: "x".repeat(REPLY_LIMIT + 1) })).status, 400);
+  assert.equal((await ask("inbox/draft", { accountId: "acc-9", threadKey: "t-ivan", text: "Привіт" })).status, 404);
+  assert.equal((await ask("inbox/draft", { accountId: "acc-1", threadKey: "t-nope", text: "Привіт" })).status, 404);
+  assert.equal((await openThread()).draft.text, "Перша", "відмови нічого не зіпсували");
+  const cleared = await ask("inbox/draft", { accountId: "acc-1", threadKey: "t-ivan", text: "  " });
+  assert.equal(cleared.payload.draft, null);
+  assert.equal((await openThread()).draft, null);
 });

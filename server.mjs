@@ -33,6 +33,7 @@ import { handleWarmupApi } from "./warmup/api.mjs";
 import { networkStore } from "./warmup/network.mjs";
 import { adoptNetwork, networkFolderName } from "./warmup/network-contacts.mjs";
 import { inboxLabeler } from "./warmup/inbox-labels.mjs";
+import { replyDraftStore } from "./warmup/reply-drafts.mjs";
 import { adoptionFolderName, setContactOwnerOf } from "./warmup/people.mjs";
 import { forgetFolderRows, handleEspApi } from "./esp/api.mjs";
 import { connectorFromEnv } from "./esp/gmail.mjs";
@@ -102,7 +103,15 @@ const inboxLabels = inboxLabeler({
   listThreads,
   readThread: readInboxThread,
   classify: (input) => classifyReply(input)
+});// Чернетки відповідей з ChatGPT і Claude (02.12, таск 4d27919c): лише текст у полі відповіді розмови.
+const replyDrafts = replyDraftStore({
+  read: () => state.replyDrafts || {},
+  async write(value) {
+    state.replyDrafts = value;
+    await writePersistentWorkspaceState();
+  }
 });
+
 // The administrators' log (ESP 10) is the ESP journal: what an admin changes in
 // the workspace — roles, people, models, keys — is a line there, with who did it.
 // Never the key itself. A log that cannot be written costs the change nothing.
@@ -346,6 +355,7 @@ const state = {
   replyLabels: {},
   // «Вхідні» LinkedIn: мітка AI (чи людини) кожної розмови — warmup/inbox-labels.mjs (20.10).
   inboxLabels: {},
+  replyDrafts: {},
   // Кампанії лідгенів (WorkSpace, 16.10): папки CRM, продукт, сценарій, кроки — triage/lead-campaigns.mjs.
   leadCampaigns: [],
   // «Пропустити» кампанію в картці ліда (таск a0c0820f): { contactId: до коли }.
@@ -1294,6 +1304,7 @@ async function handleApi(request, response, url) {
       },
       network: linkedinNetwork,
       inboxLabels,
+      replyDrafts,
       onReply: announceReply,
       onTrouble: announceTrouble,
       onNetwork: async (account, people) => {
@@ -6015,6 +6026,9 @@ function applyPersistentWorkspaceState(saved = {}) {
   if (saved.inboxLabels && typeof saved.inboxLabels === "object" && !Array.isArray(saved.inboxLabels)) {
     state.inboxLabels = saved.inboxLabels;
   }
+  if (saved.replyDrafts && typeof saved.replyDrafts === "object" && !Array.isArray(saved.replyDrafts)) {
+    state.replyDrafts = saved.replyDrafts;
+  }
   if (saved.replyLabels && typeof saved.replyLabels === "object" && !Array.isArray(saved.replyLabels)) {
     state.replyLabels = saved.replyLabels;
   }
@@ -6311,6 +6325,7 @@ async function writeWorkspaceStateNow() {
       pingSteps: state.pingSteps,
       replyLabels: state.replyLabels,
       inboxLabels: state.inboxLabels,
+      replyDrafts: state.replyDrafts,
       campaignSpine: state.campaignSpine,
       leadCampaigns: state.leadCampaigns,
       campaignSkips: state.campaignSkips,

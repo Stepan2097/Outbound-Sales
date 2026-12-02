@@ -123,6 +123,7 @@ const SAVED_AS = {
   pingSteps: "pingSteps",
   replyLabels: "replyLabels",
   inboxLabels: "inboxLabels",
+  replyDrafts: "replyDrafts",
   campaignSpine: "campaignSpine",
   leadCampaigns: "leadCampaigns",
   campaignSkips: "campaignSkips",

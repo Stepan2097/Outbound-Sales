@@ -210,3 +210,38 @@ test("MCP: get_writing_rules, save_writing_rules, sent_openers — читає й
   assert.deepEqual(openers.result.structuredContent.openers.map((row) => row.to), ["Ivan"], "чужого акаунта не видно");
   assert.ok(calls.some((row) => row.path.includes("replied=1")));
 });
+
+test("MCP create_draft (02.12): чернетка йде лише в поле відповіді, нічого не ставиться в чергу; чужий акаунт відмова; read_conversation показує чернетку", async () => {
+  const calls = [];
+  let stored = null;
+  const call = async (path, { method = "GET", body } = {}) => {
+    calls.push({ path, method, body });
+    if (path === "/api/warmup/inbox/draft") {
+      stored = body.text ? { text: body.text, by: "bohdan@x.co", at: "2026-12-02T20:00:00Z" } : null;
+      return { status: 200, data: { success: true, draft: stored, queued: false } };
+    }
+    if (path.startsWith("/api/warmup/inbox/thread")) return { status: 200, data: { thread: { participant: { name: "Ivan" } }, messages: [{ direction: "in", body: "Hi" }], outbox: [], draft: stored } };
+    return { status: 404, data: { error: "?" } };
+  };
+  const handle = mcpServer({ call, allowed: (id) => id === "acc-bohdan" });
+  assert.ok(MCP_TOOL_NAMES.includes("create_draft"));
+
+  const foreign = await handle(rpc(1, "tools/call", { name: "create_draft", arguments: { account_id: "acc-chloe", thread_key: "t2", text: "hi" } }));
+  assert.equal(foreign.result.isError, true);
+  assert.equal(calls.length, 0, "з чужим акаунтом нікуди не ходили");
+
+  const saved = await handle(rpc(2, "tools/call", { name: "create_draft", arguments: { account_id: "acc-bohdan", thread_key: "t1", text: "Привіт, Іване!" } }));
+  assert.equal(saved.result.isError, undefined);
+  assert.match(saved.result.content[0].text, /Чернетку збережено.*Нічого не надіслано й у чергу не поставлено/);
+  assert.equal(saved.result.structuredContent.sent, false);
+  assert.equal(saved.result.structuredContent.queued, false);
+  assert.deepEqual(calls.map((row) => row.path), ["/api/warmup/inbox/draft"], "жодного /inbox/reply чи /first-messages/send");
+  assert.deepEqual(calls[0].body, { accountId: "acc-bohdan", threadKey: "t1", text: "Привіт, Іване!", source: "mcp" });
+
+  const read = await handle(rpc(3, "tools/call", { name: "read_conversation", arguments: { account_id: "acc-bohdan", thread_key: "t1" } }));
+  assert.equal(read.result.structuredContent.draft.text, "Привіт, Іване!");
+  assert.equal(read.result.structuredContent.queued, undefined, "чернетка не показується як така, що чекає відправки");
+
+  const cleared = await handle(rpc(4, "tools/call", { name: "create_draft", arguments: { account_id: "acc-bohdan", thread_key: "t1", text: "" } }));
+  assert.match(cleared.result.content[0].text, /Чернетку прибрано/);
+});

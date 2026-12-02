@@ -43,7 +43,7 @@ import {
   FIRST_AUDIT_HIDDEN, FIRST_LIMIT, acceptedRow, dismissFirst, firstMarks, firstMessageBoard, firstThreadKey, saveDraft
 } from "./first-messages.mjs";
 import {
-  REPLY_LIMIT, cancelReply, markReplyFailed, markReplySent, prepareReply, queueReply, repliesOf, repliesToSend, sameText, visibleReplies
+  REPLY_LIMIT, cancelReply, cleanReply, markReplyFailed, markReplySent, prepareReply, queueReply, repliesOf, repliesToSend, sameText, visibleReplies
 } from "./outbox.mjs";
 import { URGENT_POLL_SECONDS, activeLease, decideNext, finishRun, leaseAccount, leaseOf, upkeepFor, viewsHeldBackFor } from "./scheduler.mjs";
 import {
@@ -1329,7 +1329,7 @@ const RECHECK_REFUSALS = {
   expired: "Посилання застаріло — дочекайся наступного повідомлення в групі."
 };
 
-export async function handleWarmupApi({ request, response, url, sendJson, readJson, campaigns: campaignStore, writer = null, network = null, onReply = null, onNetwork = null, onTrouble = null, inboxLabels = null }) {
+export async function handleWarmupApi({ request, response, url, sendJson, readJson, campaigns: campaignStore, writer = null, network = null, onReply = null, onNetwork = null, onTrouble = null, inboxLabels = null, replyDrafts = null }) {
   const path = url.pathname.replace(/^\/api\/warmup/, "") || "/";
   const method = request.method;
 
@@ -3383,6 +3383,8 @@ export async function handleWarmupApi({ request, response, url, sendJson, readJs
         })]))[0],
         messages: found.messages,
         outbox: visibleReplies(own, found.messages),
+        // Чернетка з ChatGPT чи Claude (02.12): лише текст у полі відповіді, у черзі її немає.
+        draft: replyDrafts?.get(accountId, threadKey) || null,
         reply: {
           canWrite: door.open && answerable,
           reason: !door.open ? door.reason : (answerable ? null : "Тут ще ніхто не відповів — це не відповідь, а перше повідомлення, і воно йде через «Прогрів»."),
@@ -3434,6 +3436,8 @@ export async function handleWarmupApi({ request, response, url, sendJson, readJs
           todayIso: today()
         });
         if (!queued.ok) return fail(response, sendJson, queued.status, queued.error);
+        // Відповідь пішла в чергу: чернетка цієї розмови вже не потрібна.
+        await replyDrafts?.clear(accountId, threadKey);
         const goesOut = await replyGoesOut(account);
         sendJson(response, queued.duplicate ? 200 : 201, {
           success: true, reply: queued.reply, duplicate: queued.duplicate,
@@ -3442,6 +3446,29 @@ export async function handleWarmupApi({ request, response, url, sendJson, readJs
         });
         return true;
       });
+    }
+
+    // Чернетка відповіді (02.12, таск 4d27919c): ChatGPT чи Claude через MCP готують текст, а
+    // людина надсилає його сама з порталу. Тут нічого не стає в чергу і нічого не йде в LinkedIn;
+    // порожній текст прибирає чернетку.
+    if (method === "POST" && path === "/inbox/draft") {
+      if (!replyDrafts) return fail(response, sendJson, 501, "Чернетки тут не зберігаються");
+      const body = await readJson(request);
+      if (!body) return fail(response, sendJson, 400, "Некоректне тіло JSON");
+      const accountId = String(body.accountId || "");
+      const threadKey = String(body.threadKey || "");
+      if (!accountId || !threadKey) return fail(response, sendJson, 400, "Чернетці потрібні accountId і threadKey");
+      const text = cleanReply(body.text);
+      if (text.length > REPLY_LIMIT) return fail(response, sendJson, 400, `Чернетка задовга: ${text.length} знаків, можна до ${REPLY_LIMIT}`);
+      if (!await loadAccount(accountId)) return fail(response, sendJson, 404, "Акаунт не знайдено");
+      if (!await readThread({ accountId, threadKey })) return fail(response, sendJson, 404, "Тред не знайдено");
+      const draft = await replyDrafts.set(accountId, threadKey, {
+        text,
+        by: request.auth?.profile?.email || null,
+        source: body.source === "mcp" ? "mcp" : null
+      });
+      sendJson(response, 200, { success: true, draft, queued: false });
+      return true;
     }
 
     // Take a reply back before it is sent, or put away one that did not go.

@@ -1078,7 +1078,7 @@ function renderWarmupReply() {
   const reply = inbox.open.reply || null;
   const key = `${inbox.openAccountId}|${inbox.openThreadKey}`;
   if (key !== inboxReplyKey) {
-    area.value = inboxDrafts.get(key) || "";
+    area.value = inboxDrafts.get(key) || inbox.open.draft?.text || "";
     inboxReplyKey = key;
     inboxReplyError = "";
   }
@@ -1106,6 +1106,10 @@ function renderWarmupReply() {
     else {
       // Коротко (аудит 16.10, D8): коли піде і що до того можна скасувати.
       text = `Піде ${warmupGoesOutText(reply)} з ${account.name}${reply.window ? ` (вікно ${reply.window})` : ""}; до того — можна скасувати.`;
+      const draft = inbox.open.draft;
+      if (draft && area.value.trim() === draft.text.trim()) {
+        text = `Чернетка з ChatGPT чи Claude${draft.by ? ` (${draft.by})` : ""}, ще не надіслана: перевірте й натисніть «Надіслати». ${text}`;
+      }
     }
     hint.textContent = text;
     hint.className = `inbox-reply-hint${inboxReplyError ? " is-bad" : (can ? "" : " is-muted")}`;
@@ -1397,7 +1401,9 @@ async function openWarmupThread(accountId, threadKey, { refresh = false } = {}) 
       thread: payload.thread || {},
       messages: payload.messages || [],
       outbox: Array.isArray(payload.outbox) ? payload.outbox : [],
-      reply: payload.reply && typeof payload.reply === "object" ? payload.reply : null
+      reply: payload.reply && typeof payload.reply === "object" ? payload.reply : null,
+      // Чернетка з ChatGPT чи Claude (02.12): лише текст у полі, у черзі її немає.
+      draft: payload.draft?.text ? payload.draft : null
     };
     inbox.openError = "";
   } catch (error) {
@@ -1577,6 +1583,12 @@ document.getElementById("warmupInboxReplyText")?.addEventListener("input", (even
   const key = `${inbox.openAccountId}|${inbox.openThreadKey}`;
   if (event.target.value) inboxDrafts.set(key, event.target.value);
   else inboxDrafts.delete(key);
+  // Поле стерли: чернетка з ChatGPT чи Claude теж прибирається, інакше повернеться наступного разу.
+  if (!event.target.value && inbox.open?.draft) {
+    const { openAccountId: accountId, openThreadKey: threadKey } = inbox;
+    inbox.open.draft = null;
+    warmupApi("/inbox/draft", { method: "POST", body: JSON.stringify({ accountId, threadKey, text: "" }) }).catch(() => {});
+  }
   renderWarmupReply();
 });
 
