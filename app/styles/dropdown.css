@@ -146,3 +146,19 @@
   cursor: default;
   opacity: 0.7;
 }
+
+/* Підсилений рідний <select> (app/dropdown.js, enhanceSelects): компактніше, як звичайне поле. */
+.dd-enh {
+  display: inline-block;
+  vertical-align: middle;
+}
+
+.dd-enh .dd-button {
+  min-height: 34px;
+  padding: 5px 10px;
+  font-size: 13.5px;
+}
+
+.dd-enh .dd-menu {
+  max-width: min(420px, 90vw);
+}

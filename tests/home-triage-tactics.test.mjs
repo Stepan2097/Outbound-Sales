@@ -111,3 +111,10 @@ test("власний випадний список: html, вибраний пу�
   assert.match(dropdownHtml({ id: "y", field: "folder", value: "", options: [] }), /dd-label is-placeholder">Оберіть…/);
   assert.match(dropdownHtml({ id: "z", field: "a", dataAttr: "data-x", value: "1", options: [{ value: "1", label: "A" }], disabled: true }), /is-disabled/);
 });
+
+test("dropdown.js: кожен рідний <select> підсилюється власним списком", async () => {
+  const source = await (await import("node:fs/promises")).readFile(new URL("../app/dropdown.js", import.meta.url), "utf8");
+  assert.match(source, /export function enhanceSelects/);
+  assert.match(source, /new MutationObserver/);
+  assert.match(source, /dispatchEvent\(new Event\("change", \{ bubbles: true \}\)\)/);
+});
