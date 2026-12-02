@@ -16,6 +16,7 @@ const INSTRUCTIONS = `Outbound — робочий простір продажі�
 Як писати: спершу прочитай розмову (read_conversation), потім надішли відповідь (send_message). Тим, хто прийняв запит у друзі й кому ще не писали, — send_first_message.
 Повідомлення не йде миттєво: воно стає в чергу акаунта, і агент надсилає його сам, з денними лімітами LinkedIn; відповідь інструмента каже, коли воно піде.
 Пиши мовою співрозмовника, коротко й по-людськи, без шаблонних фраз. Не надсилай нічого, про що людина не просила.
+Про кожну людину, з якою працюєш (розмова, перше повідомлення, чернетка), активно запропонуй: «Знайти її профіль у Facebook?». Якщо людина згодна, виклич find_facebook_profile (ім'я й посилання LinkedIn беруться з розмови), через хвилину-дві перевір get_facebook_profile і скажи результат: знайдений профіль з тим, чим підтверджено, або що певно знайти не вдалося. Нічого не вигадуй: «збігається ім'я й місто» — це ще не підтверджено.
 Перед тим як писати першим, подивись get_writing_rules (правила команди) і sent_openers (які перші повідомлення вже надсилали й чи відповіли). Якщо побачив, що працює, а що ні, — запропонуй людині правку правил і запиши її save_writing_rules тільки після її згоди.`;
 
 const text = (value) => String(value ?? "").replace(/\s+/g, " ").trim();
@@ -120,6 +121,35 @@ const TOOLS = [
     annotations: { readOnlyHint: true, openWorldHint: false }
   },
   {
+    name: "find_facebook_profile",
+    title: "Знайти Facebook людини",
+    description: "Шукає профіль людини у Facebook за її LinkedIn: ставить пошук у чергу, наш агент відкриває Facebook-профіль в Anty, дивиться пошук людей і звіряє кандидатів з LinkedIn (ім'я має збігтися, далі фото, місто, освіта, робота, нік в адресі). Лише місто чи лише освіта не підтверджують. Пошук іде 1-5 хвилин: потім get_facebook_profile. Пропонуй це людині про кожного, з ким працює. Потрібен або contact_id з бази, або name разом із linkedin_url.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        contact_id: { type: "string", description: "id контакту в базі (якщо відомий)" },
+        name: { type: "string", description: "Ім'я та прізвище, як у LinkedIn" },
+        linkedin_url: { type: "string", description: "Посилання на профіль LinkedIn (https://www.linkedin.com/in/…)" },
+        company: { type: "string", description: "Компанія (необов'язково, але допомагає звірити)" },
+        city: { type: "string", description: "Місто (необов'язково)" },
+        force: { type: "boolean", description: "Шукати заново, навіть якщо вже шукали за останній тиждень" }
+      },
+      additionalProperties: false
+    },
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true }
+  },
+  {
+    name: "get_facebook_profile",
+    title: "Результат пошуку Facebook",
+    description: "Де зараз пошук профілю Facebook і що знайдено: профіль з посиланням і тим, чим підтверджено; або «можливі» (збіглося лише одне: цього мало, не видавай їх за знайдених); або що не знайдено і чому. Ті самі аргументи, що й у find_facebook_profile.",
+    inputSchema: {
+      type: "object",
+      properties: { contact_id: { type: "string" }, linkedin_url: { type: "string" } },
+      additionalProperties: false
+    },
+    annotations: { readOnlyHint: true, openWorldHint: false }
+  },
+  {
     name: "send_first_message",
     title: "Перше повідомлення",
     description: "Перше повідомлення людині, яка прийняла запит у друзі й якій ще не писали (outreach_id — з todays_work, блок «Перші повідомлення»). Стає в чергу акаунта, агент надсилає сам.",
@@ -135,6 +165,21 @@ const TOOLS = [
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true }
   }
 ];
+
+/** Результат пошуку Facebook для чату: що знайдено, чим підтверджено, що лише можливе. */
+function facebookView(lookup) {
+  if (!lookup) return { state: "not_searched" };
+  const state = { queued: "в черзі", running: "агент шукає", done: "готово", failed: "не вдалось" }[lookup.state] || lookup.state;
+  const out = { state: lookup.state, status: state };
+  if (lookup.error) out.error = lookup.error;
+  if (lookup.state === "done") {
+    out.found = lookup.found ? { name: lookup.found.name, url: lookup.found.url, confirmed_by: (lookup.found.factors || []).map((row) => row.text) } : null;
+    if (lookup.ambiguous) out.ambiguous = "Є кілька однаково схожих профілів, жодного не обрано.";
+    if (lookup.possible?.length) out.possible_not_confirmed = lookup.possible.map((row) => ({ name: row.name, url: row.url, why_not_enough: row.why, matched: (row.factors || []).map((f) => f.text) }));
+    if (lookup.note) out.note = lookup.note;
+  }
+  return out;
+}
 
 /** When a queued message goes out, in words — the same facts the Workspace screen shows. */
 function goesOut(answer) {
@@ -205,6 +250,7 @@ export function mcpServer({ call, allowed, version = "1" }) {
         thread_key: args.thread_key,
         person: thread.participant?.name || "",
         headline: thread.participant?.headline || "",
+        ...(thread.participant?.slug ? { linkedin_url: `https://www.linkedin.com/in/${thread.participant.slug}` } : {}),
         messages,
         ...(queued.length ? { queued } : {})
       });
@@ -272,6 +318,25 @@ export function mcpServer({ call, allowed, version = "1" }) {
         replied: row.replied, their_messages: row.theirMessages, our_messages: row.ourMessages, account_id: row.accountId
       }));
       return ok({ openers: rows }, rows.length ? `${rows.length} перших повідомлень, відповіли ${rows.filter((row) => row.replied).length}` : "Перших повідомлень немає.");
+    },
+
+    async find_facebook_profile(args) {
+      const body = { contactId: text(args.contact_id), name: text(args.name), linkedin: text(args.linkedin_url), company: text(args.company), city: text(args.city), force: Boolean(args.force) };
+      if (!body.contactId && !(body.name && body.linkedin)) return fail("Потрібен contact_id або name разом із linkedin_url.");
+      const answer = await call("/api/facebook/lookup", { method: "POST", body });
+      if (answer.status >= 400) return fail(apiError(answer));
+      if (answer.data.known) return ok({ facebook: answer.data.known, state: "known" }, `Facebook цієї людини вже відомий: ${answer.data.known}`);
+      return ok(facebookView(answer.data.lookup), answer.data.reused ? "Пошук уже є, дивись get_facebook_profile." : "Пошук поставлено в чергу: агент зробить його за 1-5 хвилин. Перевір get_facebook_profile.");
+    },
+
+    async get_facebook_profile(args) {
+      const query = new URLSearchParams({ ...(args.contact_id ? { contactId: text(args.contact_id) } : {}), ...(args.linkedin_url ? { linkedin: text(args.linkedin_url) } : {}) });
+      if (![...query.keys()].length) return fail("Потрібен contact_id або linkedin_url.");
+      const answer = await call(`/api/facebook/lookup?${query}`);
+      if (answer.status >= 400) return fail(apiError(answer));
+      if (answer.data.known) return ok({ facebook: answer.data.known, state: "known" }, `Facebook у базі: ${answer.data.known}`);
+      if (!answer.data.lookup) return ok({ state: "not_searched" }, "Ще не шукали. Запропонуй людині знайти профіль і виклич find_facebook_profile.");
+      return ok(facebookView(answer.data.lookup));
     },
 
     async send_first_message(args) {

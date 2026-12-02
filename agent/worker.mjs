@@ -191,6 +191,7 @@ function loadToken() {
 let stopping = false;
 let wake = null;
 let child = null;
+let fbChild = null;
 
 /**
  * Sleep, unless somebody asks us to stop.
@@ -217,6 +218,7 @@ for (const signal of ['SIGINT', 'SIGTERM']) {
     // the browser in its own `finally`, and killing it from outside without
     // letting it do that leaves an open session on the account's screen.
     child?.kill(signal);
+    fbChild?.kill(signal);
     wake?.();
   });
 }
@@ -499,6 +501,67 @@ async function syncProfiles() {
     }
   }
 }
+
+
+/**
+ * Пошук профілю Facebook за LinkedIn (власник 01.12): окремо від візитів LinkedIn, бо інші профілі й інша
+ * робота. Раз на пів хвилини питаємо портал, чи є пошук у черзі; є, то його робить `run-facebook.mjs`
+ * (дочірній процес, свій сторож). Не більше FB_DAY_CAP на добу, щоб не мучити Facebook-профілі.
+ */
+const FB_POLL_MS = 30_000;
+const FB_MAX_MS = 12 * 60_000;
+const FB_DAY_CAP = Number(process.env.WARMUP_FACEBOOK_DAILY_CAP || 40) || 40;
+const RUN_FACEBOOK = path.join(here, 'run-facebook.mjs');
+let fbBusy = false;
+let fbDay = { date: '', count: 0 };
+let fbLastError = '';
+
+async function closeFacebookLeftOpen() {
+  if (!process.env.WARMUP_ANTY_API) return;
+  const api = new AntyApi(process.env.WARMUP_ANTY_API);
+  for (const name of fs.readdirSync(RUNS_DIR).filter((file) => /^fb-open-\d+\.json$/.test(file))) {
+    const file = path.join(RUNS_DIR, name);
+    try {
+      const held = JSON.parse(fs.readFileSync(file, 'utf8'));
+      if (held?.profileId && held.ownerToken && await stopLeftOpen(api, held)) log(`🧹 ${held.account || held.profileId}: Facebook-браузер лишився відкритим — закрив`);
+      fs.rmSync(file, { force: true });
+    } catch (error) {
+      log(`⚠️ Facebook-браузер не закривається: ${error.message}`);
+    }
+  }
+}
+
+async function facebookTick() {
+  if (fbBusy || stopping || ONCE || !process.env.WARMUP_ANTY_API) return;
+  fbBusy = true;
+  let job = null;
+  try {
+    const day = new Date().toISOString().slice(0, 10);
+    if (fbDay.date !== day) fbDay = { date: day, count: 0 };
+    if (fbDay.count >= FB_DAY_CAP) return;
+    job = await portal.facebookNext();
+    if (!job) return;
+    fbDay.count += 1;
+    shout(`🔎 Facebook: шукаю ${job.person?.name || job.id}`);
+    const outcome = await new Promise((resolve) => {
+      const args = [RUN_FACEBOOK, '--portal', PORTAL, '--job', Buffer.from(JSON.stringify({ id: job.id, person: job.person })).toString('base64')];
+      let overdue = false;
+      fbChild = spawn(process.execPath, args, { cwd: repo, stdio: 'inherit' });
+      const dog = setTimeout(() => { overdue = true; fbChild?.kill('SIGTERM'); setTimeout(() => fbChild?.kill('SIGKILL'), 60_000).unref(); }, FB_MAX_MS);
+      fbChild.on('error', (error) => { clearTimeout(dog); resolve({ code: -1, note: error.message }); });
+      fbChild.on('close', (code) => { clearTimeout(dog); resolve({ code: overdue ? -1 : (code ?? -1), note: overdue ? `пошук Facebook довше ${FB_MAX_MS / 60000} хв` : null }); });
+    });
+    fbChild = null;
+    // Дочірній процес відповідає порталу сам; сюди дійде лише те, що він не встиг (сторож, збій запуску).
+    if (outcome.code !== 0 && outcome.note) await portal.facebookResult({ id: job.id, error: outcome.note }).catch(() => {});
+    await closeFacebookLeftOpen().catch((error) => log(`⚠️ ${error.message}`));
+  } catch (error) {
+    if (fbLastError !== error.message) { fbLastError = error.message; log(`⚠️ пошук Facebook: ${error.message}`); }
+  } finally {
+    fbBusy = false;
+  }
+}
+setInterval(() => { void facebookTick(); }, FB_POLL_MS).unref();
 
 do {
   await syncProfiles().catch((error) => log(`⚠️ перенесення профілів: ${error.message}`));

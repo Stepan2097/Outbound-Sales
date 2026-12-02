@@ -38,6 +38,8 @@ const triage = {
   item: null, loading: false, error: "", notice: "", tone: "", companyLoading: "", companyError: "",
   cursor: 0, skip: [],
   texts: { linkedin: "", subject: "", body: "" },
+  // Facebook людини за її LinkedIn (01.12): { known, lookup } — пошук робить агент, тут лише показ.
+  facebook: null, facebookTimer: null,
   enrich: null, enriching: false, enrichingSince: 0, drafting: false, sending: "",
   // The addresses ticked for the letter, and which contacts already had texts written automatically.
   selected: new Set(), autoDrafted: new Set(),
@@ -163,6 +165,7 @@ async function loadNext() {
     triage.cursor = item.cursor || triage.cursor;
     triage.dirty = new Set();
     triage.prep = item.prep || null;
+    triage.facebook = item.facebook || null;
     fillTexts(item);
     tickConfirmed(true);
   } catch (error) {
@@ -172,6 +175,7 @@ async function loadNext() {
   triage.loading = false;
   renderTriage();
   if (triage.item?.contact) watchPrep(triage.item.contact.id);
+  watchFacebook();
 }
 
 /**
@@ -468,6 +472,65 @@ function enrichSummaryHtml(enrich, others) {
   return `<p class="triage-enrich-result">Нічого нового${where.length ? `, шукали в: ${escapeHtml(where.join(", "))}` : ""}${enrich.hidden ? "; знайдені пошти не пройшли перевірку — нижче чому" : ""}.</p>`;
 }
 
+
+// ── Facebook за LinkedIn ───────────────────────────────────────────────────────
+
+const FACEBOOK_STATE = { queued: "у черзі до агента", running: "агент шукає у Facebook" };
+
+function facebookHtml() {
+  const info = triage.facebook;
+  const contact = triage.item?.contact;
+  if (!contact) return "";
+  const button = (label, force) => `<button type="button" class="text-button" data-triage="facebook" data-force="${force ? "1" : ""}"><i data-lucide="${force ? "refresh-cw" : "search"}"></i><span>${label}</span></button>`;
+  const head = '<i data-lucide="users"></i><b>Facebook</b>';
+  if (info?.known) return `<div class="triage-facebook">${head} <a href="${escapeAttr(info.known)}" target="_blank" rel="noreferrer noopener">${escapeHtml(info.known.replace(/^https?:\/\/(www\.)?/, ""))}</a> <span class="triage-muted">· вже в базі</span></div>`;
+  const lookup = info?.lookup;
+  if (!contact.linkedin) return `<div class="triage-facebook">${head} <span class="triage-muted">Без посилання на LinkedIn шукати Facebook нема від чого.</span></div>`;
+  if (!lookup) return `<div class="triage-facebook">${head} <span class="triage-muted">Ще не шукали. «Збагатити» шукає і Facebook; можна окремо:</span> ${button("Знайти Facebook", false)}</div>`;
+  if (FACEBOOK_STATE[lookup.state]) return `<div class="triage-facebook" role="status">${head} <span class="triage-muted">${FACEBOOK_STATE[lookup.state]}… зазвичай 1–5 хвилин</span></div>`;
+  if (lookup.state === "failed") return `<div class="triage-facebook">${head} <span class="esp-notice is-bad">Не вийшло: ${escapeHtml(lookup.error || "агент не відповів")}</span> ${button("Спробувати ще раз", true)}</div>`;
+  const factors = (rows) => (rows || []).map((row) => escapeHtml(row.text)).join("; ");
+  if (lookup.found) return `<div class="triage-facebook is-found">${head} <a href="${escapeAttr(lookup.found.url)}" target="_blank" rel="noreferrer noopener">${escapeHtml(lookup.found.name)}</a> <span class="pill tone-good">підтверджено</span><p class="triage-muted">${factors(lookup.found.factors)}. Записано в базу.</p></div>`;
+  const possible = (lookup.possible || []).map((row) => `<li><a href="${escapeAttr(row.url)}" target="_blank" rel="noreferrer noopener">${escapeHtml(row.name)}</a> <span class="triage-muted">— ${escapeHtml(row.why)}${row.factors?.length ? `: ${factors(row.factors)}` : ""}</span></li>`).join("");
+  return `<div class="triage-facebook">${head} <span class="triage-muted">Певно не знайшли.${lookup.ambiguous ? " Є кілька однаково схожих профілів." : ""} ${escapeHtml(lookup.note || "")}</span> ${button("Шукати ще раз", true)}${possible ? `<details class="triage-enrich-more"><summary>Можливі, але не підтверджені (${(lookup.possible || []).length})</summary><ul>${possible}</ul></details>` : ""}</div>`;
+}
+
+/** Поки агент шукає, раз на 8 секунд питаємо, як іде: без перемальовування всієї картки, коли нічого не змінилось. */
+function watchFacebook() {
+  clearInterval(triage.facebookTimer);
+  triage.facebookTimer = null;
+  const contactId = triage.item?.contact?.id;
+  const lookup = triage.facebook?.lookup;
+  if (!contactId || !lookup || !FACEBOOK_STATE[lookup.state]) return;
+  triage.facebookTimer = setInterval(async () => {
+    if (triage.item?.contact?.id !== contactId) return watchFacebook();
+    try {
+      const answer = await api(`/api/facebook/lookup?contactId=${encodeURIComponent(contactId)}`);
+      if (triage.item?.contact?.id !== contactId) return;
+      triage.facebook = { known: answer.known || null, lookup: answer.lookup || null };
+      if (!answer.known && FACEBOOK_STATE[answer.lookup?.state]) return;
+      if (answer.known && triage.item.contact) triage.item.contact.custom_fields = { ...(triage.item.contact.custom_fields || {}), facebook: answer.known };
+      readTexts();
+      renderTriage();
+      watchFacebook();
+    } catch { /* наступна спроба через 8 с */ }
+  }, 8000);
+}
+
+async function findFacebook(force) {
+  const contact = triage.item?.contact;
+  if (!contact) return;
+  try {
+    const answer = await api("/api/facebook/lookup", { method: "POST", body: JSON.stringify({ contactId: contact.id, force }) });
+    triage.facebook = { known: answer.known || null, lookup: answer.lookup || null };
+  } catch (error) {
+    triage.facebook = { known: null, lookup: { state: "failed", error: error.message } };
+  }
+  readTexts();
+  renderTriage();
+  watchFacebook();
+}
+
 function enrichHtml() {
   const enrich = triage.enrich;
   const seconds = triage.enrichingSince ? Math.max(0, Math.round((Date.now() - triage.enrichingSince) / 1000)) : 0;
@@ -644,6 +707,7 @@ function cardHtml(item) {
       ${companyHtml(item)}
       ${beforeCallHtml(item)}
       ${enrichHtml()}
+      ${facebookHtml()}
       <div class="triage-decide">
         <button type="button" data-triage="draft" ${triage.drafting ? "disabled" : ""}><i data-lucide="wand-sparkles"></i><span>${triage.drafting ? "Пишемо…" : item.drafts ? "Переписати лист" : "Написати лист"}</span></button>
         <div class="triage-decide-right">
@@ -829,6 +893,7 @@ async function enrich() {
       if (answer.contact) triage.item.contact = { ...triage.item.contact, ...answer.contact };
       mergeAddresses(answer.emails);
       tickConfirmed();
+      if (answer.facebook?.lookup || answer.facebook?.facebook) triage.facebook = { known: answer.facebook.facebook || null, lookup: answer.facebook.lookup || null };
     }
   } catch (error) {
     moved = triage.item?.contact?.id !== contact.id;
@@ -840,6 +905,7 @@ async function enrich() {
   triage.enrichingSince = 0;
   renderTriage();
   if (moved) return;
+  watchFacebook();
   // Something new went into the base: the letter is written again with it.
   if (triage.enrich?.added?.length && triage.item?.contact?.id === contact.id && !triage.dirty.has("body")) await draftTexts();
 }
@@ -997,6 +1063,7 @@ root?.addEventListener("click", (event) => {
     case "skip": return void skip();
     case "draft": return void draftTexts();
     case "enrich": return void enrich();
+    case "facebook": return void findFacebook(button.dataset.force === "1");
     case "company": return void loadCompany(triage.item.contact.id);
     case "company-refresh": return void loadCompany(triage.item.contact.id, { force: true });
     case "before-call": return void loadBeforeCall(triage.item.contact.id);

@@ -1,0 +1,122 @@
+/**
+ * Черга пошуків профілю Facebook (власник 01.12: «при збагаченні ти ще шукав і фейсбук акаунти,
+ * відштовхуючись від їх лінкедин акаунту»). Сервер сам у Facebook не ходить: пошук ставиться в чергу,
+ * агент (поруч із Anty) бере його, відкриває один із наших Facebook-профілів, дивиться пошук людей
+ * і повертає кандидатів; зводить їх із LinkedIn сервер (social/facebook-match.mjs).
+ *
+ * Тут лише черга й стан, без мережі: { items: [...] }, новіші першими, не більше LIMIT.
+ */
+import { facebookNick, linkedinSlug } from "./facebook-match.mjs";
+
+const LIMIT = 300;
+export const REUSE_MS = 7 * 24 * 60 * 60 * 1000;
+export const STALE_RUNNING_MS = 15 * 60 * 1000;
+export const MAX_ATTEMPTS = 2;
+
+export function emptyLookups() {
+  return { items: [] };
+}
+
+export function normalizeLookups(saved) {
+  const items = Array.isArray(saved?.items) ? saved.items.filter((row) => row && typeof row.id === "string" && typeof row.contactId === "string") : [];
+  return { items: items.slice(0, LIMIT) };
+}
+
+const clean = (value) => String(value ?? "").replace(/\s+/g, " ").trim();
+
+/** Що відомо про людину з CRM (і з LinkedIn, якщо вже читали): вхід пошуку й зведення. */
+export function personFromContact(contact = {}) {
+  const fields = contact.custom_fields && typeof contact.custom_fields === "object" && !Array.isArray(contact.custom_fields) ? contact.custom_fields : {};
+  const company = clean(contact.company);
+  return {
+    name: clean(contact.name),
+    linkedin: clean(contact.linkedin),
+    slug: linkedinSlug(contact.linkedin),
+    company,
+    position: clean(contact.position),
+    country: clean(contact.country),
+    city: clean(fields.city || fields.location || ""),
+    employers: company ? [company] : [],
+    schools: [],
+    headline: [clean(contact.position), company].filter(Boolean).join(" · ")
+  };
+}
+
+/** Facebook, який у CRM уже записаний: не шукаємо те, що знаємо. */
+export function knownFacebook(contact = {}) {
+  const fields = contact.custom_fields && typeof contact.custom_fields === "object" && !Array.isArray(contact.custom_fields) ? contact.custom_fields : {};
+  const url = clean(fields.facebook || contact.facebook || "");
+  return /facebook\.com\//i.test(url) ? url : "";
+}
+
+/**
+ * Поставити пошук. Той самий контакт повторно не ставимо: активний (у черзі чи в роботі) віддається як є,
+ * свіжий готовий (до тижня) теж, якщо не `force`.
+ */
+export function queueLookup(store, { contactId, person, by = "", force = false }, now = new Date()) {
+  const id = clean(contactId);
+  const existing = store.items.find((row) => row.contactId === id && (row.state === "queued" || row.state === "running"));
+  if (existing) return { item: existing, reused: true };
+  const fresh = store.items.find((row) => row.contactId === id && row.state === "done" && now - new Date(row.finishedAt) < REUSE_MS);
+  if (fresh && !force) return { item: fresh, reused: true };
+  const item = {
+    id: `fb_${now.getTime().toString(36)}${Math.random().toString(36).slice(2, 7)}`,
+    contactId: id, state: "queued", by, person, attempts: 0,
+    createdAt: now.toISOString(), claimedAt: null, finishedAt: null, profile: "", result: null, error: ""
+  };
+  store.items.unshift(item);
+  store.items.length = Math.min(store.items.length, LIMIT);
+  return { item, reused: false };
+}
+
+/** Найстаріший пошук у черзі; завислий без відповіді — вдруге, а далі «агент не відповів». */
+export function claimNext(store, now = new Date()) {
+  for (const row of store.items) {
+    if (row.state === "running" && now - new Date(row.claimedAt) > STALE_RUNNING_MS) {
+      if (row.attempts >= MAX_ATTEMPTS) { row.state = "failed"; row.finishedAt = now.toISOString(); row.error = "Агент не повернув результат."; }
+      else row.state = "queued";
+    }
+  }
+  const item = [...store.items].reverse().find((row) => row.state === "queued");
+  if (!item) return null;
+  item.state = "running";
+  item.attempts += 1;
+  item.claimedAt = now.toISOString();
+  return item;
+}
+
+export function findLookup(store, { id = "", contactId = "" } = {}) {
+  if (id) return store.items.find((row) => row.id === id) || null;
+  return store.items.find((row) => row.contactId === clean(contactId)) || null;
+}
+
+/** Агент закінчив: результат (після зведення) або причина, чому не вийшло. */
+export function finishLookup(store, id, { result = null, error = "", profile = "" }, now = new Date()) {
+  const item = findLookup(store, { id });
+  if (!item) return null;
+  item.finishedAt = now.toISOString();
+  item.profile = profile || item.profile;
+  if (error) { item.state = "failed"; item.error = clean(error).slice(0, 300); item.result = null; }
+  else { item.state = "done"; item.error = ""; item.result = result; }
+  return item;
+}
+
+/** Те, що бачить людина: без внутрішнього. */
+export function lookupView(item) {
+  if (!item) return null;
+  const result = item.result;
+  const found = result?.found || null;
+  return {
+    id: item.id, contactId: item.contactId, state: item.state, createdAt: item.createdAt, finishedAt: item.finishedAt,
+    ...(item.error ? { error: item.error } : {}),
+    ...(result ? {
+      found: found ? { name: found.name, url: found.url, factors: found.factors || [], livesIn: found.livesIn || "", works: found.works || [] } : null,
+      ambiguous: Boolean(result.ambiguous),
+      possible: (result.possible || []).map((row) => ({ name: row.name, url: row.url, why: row.why, factors: row.factors || [] })),
+      searched: result.searched || null,
+      note: result.note || ""
+    } : {})
+  };
+}
+
+export { facebookNick };

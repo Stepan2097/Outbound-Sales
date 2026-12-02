@@ -920,3 +920,34 @@
 .triage-pair-note.is-bad {
   color: var(--red, #c24135);
 }
+
+/* Facebook людини, знайдений за LinkedIn (01.12). */
+.triage-facebook {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  font-size: 13.5px;
+}
+
+.triage-facebook svg {
+  width: 16px;
+  height: 16px;
+  color: var(--muted);
+}
+
+.triage-facebook.is-found {
+  border-color: var(--teal);
+}
+
+.triage-facebook p {
+  flex-basis: 100%;
+  margin: 0;
+}
+
+.triage-facebook .triage-enrich-more {
+  flex-basis: 100%;
+}

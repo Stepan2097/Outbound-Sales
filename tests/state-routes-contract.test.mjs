@@ -116,6 +116,7 @@ const SAVED_AS = {
   accountLeadgens: "accountLeadgens",
   apiTokens: "apiTokens",
   writingRules: "writingRules",
+  facebookLookups: "facebookLookups",
   newContactPolicy: "newContactPolicy",
   pingCapacity: "pingCapacity",
   pingReplyHold: "pingReplyHold",

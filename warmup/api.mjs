@@ -3507,6 +3507,19 @@ export async function handleWarmupApi({ request, response, url, sendJson, readJs
       return true;
     }
 
+    /**
+     * Наші Facebook-профілі в Anty (власник 01.12: «ось тобі 3 профіля фейсбука в антіку»): агент шукає в них
+     * людей за LinkedIn. Лише id і назва; платформа — за тими самими правилами, що й у списку профілів.
+     */
+    if (method === "GET" && path === "/agent/facebook-profiles") {
+      const teamId = antyTeamId();
+      let query = anty.from("anty_browser_profiles").select("id,name,start_page,tags").eq("is_deleted", false);
+      if (teamId) query = query.eq("team_id", teamId);
+      const rows = await query.order("name").rows();
+      sendJson(response, 200, { success: true, profiles: rows.filter((row) => platformOf(row) === "facebook").map((row) => ({ id: row.id, name: row.name })) });
+      return true;
+    }
+
     if (method === "GET" && path === "/agent/accounts") {
       const rows = await anty.from("wl_accounts").select("id,label,login,profile_remote_id,status,health").rows();
       const agentOff = await agentOffSince(rows.map((row) => row.id)).catch(() => new Map());

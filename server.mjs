@@ -71,6 +71,9 @@ import { cachedAnswer, noteWrite } from "./state/answer-cache.mjs";
 import { CLIENTS, TOKEN_PREFIX, ensureClientTokens, issueToken, publicToken, revokeToken, rotateClientToken, tokenRow } from "./state/access-tokens.mjs";
 import { logMcp, readMcpLog, useMcpLog } from "./state/mcp-log.mjs";
 import { CHANNELS as RULE_CHANNELS, effectiveRules, emptyRules, saveRules } from "./state/writing-rules.mjs";
+import { claimNext as claimFacebookLookup, emptyLookups, findLookup as findFacebookLookup, finishLookup as finishFacebookLookup, knownFacebook, lookupView as facebookLookupView, normalizeLookups, personFromContact, queueLookup as queueFacebookLookup } from "./social/facebook-lookups.mjs";
+import { facebookNick, judgeCandidates as judgeFacebook, nameMatches as facebookNameMatches } from "./social/facebook-match.mjs";
+import { comparePhotos } from "./social/facebook-photos.mjs";
 import { sentOpeners } from "./warmup/inbox.mjs";
 import { mcpServer } from "./state/mcp.mjs";
 import { sendJsonResponse } from "./state/json-response.mjs";
@@ -329,6 +332,8 @@ const state = {
   apiTokens: [],
   // Правила, за якими модель пише перші повідомлення (30.11): state/writing-rules.mjs.
   writingRules: emptyRules(),
+  // Пошук профілів Facebook за LinkedIn (01.12): черга для агента й результати — social/facebook-lookups.mjs.
+  facebookLookups: emptyLookups(),
   // Скільки нових контактів лідген бере, коли в нього є живі розмови (Марко 19.10):
   // { email: { mode: "gate" | "limit" | "open", limit } }. Немає запису — правило як було.
   newContactPolicy: {},
@@ -1240,6 +1245,31 @@ async function handleApi(request, response, url) {
     setActingUserProfile(auth.profile);
   }
 
+  // Агент Facebook-пошуку (01.12): бере наступний пошук і повертає кандидатів. Під тим самим токеном агента.
+  if (url.pathname === "/api/warmup/agent/facebook/next" && request.method === "GET") {
+    const item = claimFacebookLookup(state.facebookLookups);
+    if (item) await writePersistentWorkspaceState();
+    sendJson(response, 200, { success: true, job: item ? { id: item.id, person: item.person } : null });
+    return;
+  }
+  if (url.pathname === "/api/warmup/agent/facebook/result" && request.method === "POST") {
+    const body = await readJson(request);
+    const item = findFacebookLookup(state.facebookLookups, { id: cleanText(body?.id || "") });
+    if (!item) { sendJson(response, 404, { success: false, error: "Такого пошуку немає." }); return; }
+    // Вже закінчений пошук не перезаписуємо (сторож воркера міг спізнитись із «не встиг»).
+    if (item.state !== "running") { sendJson(response, 200, { success: true, ignored: true }); return; }
+    if (body?.error) {
+      finishFacebookLookup(state.facebookLookups, item.id, { error: String(body.error), profile: cleanText(body.profile || "") });
+    } else {
+      const result = await processFacebookReport(item, body || {});
+      finishFacebookLookup(state.facebookLookups, item.id, { result, profile: cleanText(body.profile || "") });
+      if (result.found) await saveFacebookToCrm(item.contactId, result.found);
+    }
+    await writePersistentWorkspaceState();
+    sendJson(response, 200, { success: true });
+    return;
+  }
+
   // LinkedIn warm-up. Its own modules, its own Anty database, mounted behind
   // the workspace sign-in the rest of the app already enforces.
   if (url.pathname === "/api/warmup" || url.pathname.startsWith("/api/warmup/")) {
@@ -1618,7 +1648,8 @@ async function handleApi(request, response, url) {
           drafts: answer.contact ? state.contactDrafts[answer.contact.id] || null : null,
           company: answer.contact ? companyView(companyDossierForContact(answer.contact)) : null,
           beforeCall: answer.contact ? prospectForCrmContact(answer.contact.id)?.beforeCall || null : null,
-          prospectId: answer.contact ? prospectForCrmContact(answer.contact.id)?.id || null : null
+          prospectId: answer.contact ? prospectForCrmContact(answer.contact.id)?.id || null : null,
+          facebook: answer.contact ? { known: knownFacebook(answer.contact) || null, lookup: facebookLookupView(findFacebookLookup(state.facebookLookups, { contactId: String(answer.contact.id) })) } : null
         });
         return;
       }
@@ -1656,7 +1687,9 @@ async function handleApi(request, response, url) {
         await logWork(profile, { action: "enriched", contactId: contact.id, name: contact.name, detail: found.added.map((row) => `${row.field}: ${row.value}`).join("; ") || "нічого нового" });
         await writePersistentWorkspaceState();
         rememberPrepEnrich(contact.id, found);
-        sendJson(response, 200, { success: true, ...found });
+        const facebook = await requestFacebookLookup(contact, { by: profile.email }).catch((error) => ({ error: error.message }));
+        await writePersistentWorkspaceState();
+        sendJson(response, 200, { success: true, ...found, facebook });
         return;
       }
 
@@ -1950,6 +1983,37 @@ async function handleApi(request, response, url) {
     return sendJson(response, 200, { links: ownLinks(profile) });
   }
   // Правила письма (30.11): бачать усі, міняє адмін — у порталі чи через MCP. Кожна зміна — в історії.
+  // Профіль Facebook за LinkedIn (01.12): поставити пошук і подивитись, як він іде. Сам пошук робить агент.
+  const facebookSlug = (value) => String(value || "").match(/linkedin\.com\/in\/([^/?#]+)/i)?.[1] || "";
+  if (request.method === "POST" && url.pathname === "/api/facebook/lookup") {
+    const profile = request.auth?.profile;
+    const cacheScope = profile ? JSON.stringify([state.workspaceId, profile.id, profile.role, profile.status]) : "";
+    try {
+      const body = await readJson(request);
+      // Людина з бази — за id; або без бази — за ім'ям і посиланням LinkedIn (чат бачить їх у розмові).
+      let contact = body.contactId && contactsConfigured() ? await readContact(cleanText(body.contactId || ""), { cacheScope, fresh: true }) : null;
+      if (!contact && !body.contactId && cleanText(body.name || "") && facebookSlug(body.linkedin)) {
+        contact = { id: `li:${facebookSlug(body.linkedin).toLowerCase()}`, name: cleanText(body.name), linkedin: cleanText(body.linkedin), company: cleanText(body.company || ""), position: "", country: "", custom_fields: { city: cleanText(body.city || "") } };
+      }
+      if (!contact) return sendJson(response, body.contactId ? 404 : 400, { error: body.contactId ? "Контакт не знайдено в базі." : "Потрібен contactId, або ім'я разом із посиланням LinkedIn." });
+      const answer = await requestFacebookLookup(contact, { by: profile?.email || "", force: Boolean(body.force) });
+      if (answer.skipped === "no-linkedin") return sendJson(response, 400, { error: "У контакту немає посилання на LinkedIn: шукати Facebook нема від чого. «Збагатити» може знайти профіль." });
+      if (answer.skipped === "known") return sendJson(response, 200, { success: true, known: answer.facebook });
+      await writePersistentWorkspaceState();
+      return sendJson(response, 200, { success: true, ...answer });
+    } catch (error) {
+      return sendJson(response, Number(error?.statusCode) || 500, { error: error.message || "Не вдалося." });
+    }
+  }
+  if (request.method === "GET" && url.pathname === "/api/facebook/lookup") {
+    const profile = request.auth?.profile;
+    const cacheScope = profile ? JSON.stringify([state.workspaceId, profile.id, profile.role, profile.status]) : "";
+    const slug = facebookSlug(url.searchParams.get("linkedin"));
+    const contactId = cleanText(url.searchParams.get("contactId") || (slug ? `li:${slug.toLowerCase()}` : ""));
+    if (!contactId) return sendJson(response, 400, { error: "Кого?" });
+    const contact = contactId.startsWith("li:") || !contactsConfigured() ? null : await readContact(contactId, { cacheScope }).catch(() => null);
+    return sendJson(response, 200, { success: true, known: contact ? knownFacebook(contact) || null : null, lookup: facebookLookupView(findFacebookLookup(state.facebookLookups, { contactId })) });
+  }
   if (request.method === "GET" && url.pathname === "/api/writing-rules") {
     const rules = effectiveRules(state.writingRules);
     return sendJson(response, 200, { rules, history: request.auth?.profile?.role === "admin" ? (state.writingRules.history || []).slice(0, 15) : undefined, canEdit: request.auth?.profile?.role === "admin" });
@@ -3355,6 +3419,72 @@ async function emailedAddresses() {
 }
 
 // ── Головна: що збирається про людину і як (15.10) ─────────────────────────
+
+
+// ── Пошук профілю Facebook за LinkedIn (власник 01.12) ─────────────────────────
+
+const facebookList = (value) => (Array.isArray(value) ? value : []).map((row) => cleanText(row || "")).filter(Boolean).slice(0, 12);
+
+/** Агент приніс кандидатів: звести з LinkedIn, порівняти фото, записати знайдене в CRM. */
+async function processFacebookReport(item, report) {
+  const person = { ...item.person, employers: [...(item.person.employers || [])], schools: [...(item.person.schools || [])] };
+  const li = report.linkedin && typeof report.linkedin === "object" ? report.linkedin : null;
+  if (li) {
+    person.city = person.city || cleanText(li.city || "");
+    person.schools = [...new Set([...person.schools, ...facebookList(li.schools)])];
+    person.employers = [...new Set([...person.employers, ...facebookList(li.employers)])];
+    if (cleanText(li.headline || "")) person.headline = cleanText(li.headline);
+  }
+  const candidates = (Array.isArray(report.candidates) ? report.candidates : []).slice(0, 12).map((row) => ({
+    name: cleanText(row?.name || ""), url: cleanText(row?.url || ""), nick: facebookNick(row?.url) || cleanText(row?.nick || "") || null,
+    livesIn: cleanText(row?.livesIn || ""), from: cleanText(row?.from || ""), education: facebookList(row?.education), works: facebookList(row?.works),
+    about: cleanText(row?.about || "").slice(0, 300), avatar: typeof row?.avatar === "string" ? row.avatar : ""
+  })).filter((row) => row.name && /facebook\.com\//i.test(row.url));
+  // Фото порівнюємо лише там, де вже збіглося ім'я, і не більше чотирьох разів.
+  let compared = 0;
+  for (const candidate of candidates) {
+    if (compared >= 4 || !li?.photo || !candidate.avatar || !facebookNameMatches(person.name, candidate.name)) continue;
+    compared += 1;
+    candidate.photoSame = await comparePhotos({ linkedin: li.photo, facebook: candidate.avatar });
+  }
+  const verdict = judgeFacebook(person, candidates.map(({ avatar, ...rest }) => rest));
+  const slim = (row) => row && { name: row.name, url: row.url, factors: row.factors, why: row.why, livesIn: row.livesIn, works: row.works };
+  const notes = [];
+  if (!li) notes.push("Сторінку LinkedIn не вдалося прочитати без входу, тому звіряли лише з даними з бази.");
+  if (!candidates.length) notes.push("Facebook нічого не показав за цим іменем.");
+  else if (!verdict.found && verdict.ambiguous) notes.push("Є кілька однаково схожих профілів, тому жодного не обрано.");
+  else if (!verdict.found && !verdict.possible.length) notes.push("Збігів за іменем нема.");
+  return {
+    found: slim(verdict.found), ambiguous: verdict.ambiguous, possible: verdict.possible.map(slim),
+    searched: { profile: cleanText(report.profile || ""), candidates: candidates.length, linkedinRead: Boolean(li), photosCompared: compared },
+    note: notes.join(" ")
+  };
+}
+
+/** Знайдений профіль — у CRM (лише коли там ще порожньо): enrichment заповнює дірки, а не перезаписує. */
+async function saveFacebookToCrm(contactId, found) {
+  if (!found?.url || String(contactId).startsWith("li:")) return false;
+  try {
+    const contact = await readContact(contactId, { fresh: true });
+    if (!contact || knownFacebook(contact)) return false;
+    const fields = contact.custom_fields && typeof contact.custom_fields === "object" && !Array.isArray(contact.custom_fields) ? contact.custom_fields : {};
+    await writeContactPatch(contact, { custom_fields: { ...fields, facebook: found.url } });
+    return true;
+  } catch (error) {
+    console.warn(`[facebook] у CRM не записано: ${error.message}`);
+    return false;
+  }
+}
+
+/** Поставити пошук Facebook для контакту (збагачення й MCP). Без LinkedIn чи з уже відомим Facebook не шукаємо. */
+async function requestFacebookLookup(contact, { by = "", force = false } = {}) {
+  const known = knownFacebook(contact);
+  if (known) return { skipped: "known", facebook: known };
+  const person = personFromContact(contact);
+  if (!person.name || !person.slug) return { skipped: "no-linkedin" };
+  const { item, reused } = queueFacebookLookup(state.facebookLookups, { contactId: String(contact.id), person, by, force });
+  return { lookup: facebookLookupView(item), reused };
+}
 
 /**
  * «Збагатити»: the CRM contact taken in as a lead (the same one the Contacts
@@ -5865,6 +5995,7 @@ function applyPersistentWorkspaceState(saved = {}) {
   if (saved.writingRules && typeof saved.writingRules === "object" && !Array.isArray(saved.writingRules)) {
     state.writingRules = { ...emptyRules(), ...saved.writingRules, history: Array.isArray(saved.writingRules.history) ? saved.writingRules.history : [] };
   }
+  if (saved.facebookLookups && typeof saved.facebookLookups === "object") state.facebookLookups = normalizeLookups(saved.facebookLookups);
   if (Array.isArray(saved.apiTokens)) {
     state.apiTokens = saved.apiTokens.filter((row) => row && typeof row.hash === "string" && typeof row.userId === "string");
   }
@@ -6173,6 +6304,7 @@ async function writeWorkspaceStateNow() {
       accountLeadgens: state.accountLeadgens,
       apiTokens: state.apiTokens,
       writingRules: state.writingRules,
+      facebookLookups: state.facebookLookups,
       newContactPolicy: state.newContactPolicy,
       pingCapacity: state.pingCapacity,
       pingReplyHold: state.pingReplyHold,

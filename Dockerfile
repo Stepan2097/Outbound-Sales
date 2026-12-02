@@ -25,6 +25,7 @@ COPY contacts ./contacts
 COPY esp ./esp
 COPY triage ./triage
 COPY state ./state
+COPY social ./social
 COPY app ./app
 COPY README.md INTEGRATION_HANDOFF.md ./
 
