@@ -16004,7 +16004,8 @@ async function generateContactDrafts(contact, product, { language = "en", instru
             research: research && Object.keys(research).length ? research : null,
             tactic,
             channels,
-            sellerRules: Object.fromEntries(Object.entries(effectiveRules(state.writingRules)).map(([channel, rule]) => [channel, rule.text]))
+            sellerRules: Object.fromEntries(Object.entries(effectiveRules(state.writingRules)).map(([channel, rule]) => [channel, rule.text])),
+            winningOpeners: await winningOpeners()
           }))
         }
       ]
@@ -16097,6 +16098,23 @@ async function classifyReply({ person, messages = [] }) {
 }
 
 // Оголошена функція, а не const: маршрут /api/today може прийти раніше, ніж модуль дочитано до цього рядка.
+/**
+ * Живі приклади для моделі (власник 30.11: «підключи»): перші повідомлення, які наша команда надіслала
+ * в LinkedIn і на які відповіли: найновіші й короткі. Модель просять взяти лише голос і стислість, не слова
+ * й не факти. Дані ті самі, що віддає MCP sent_openers; без бази порожньо.
+ */
+async function winningOpeners(limit = 6) {
+  try {
+    const rows = await sentOpeners({ repliedOnly: true, limit: 60 });
+    return rows
+      .filter((row) => row.text && row.text.trim().split(/\s+/).length <= 70)
+      .slice(0, limit)
+      .map((row) => ({ text: String(row.text).trim().slice(0, 600), theyWroteBack: row.theirMessages }));
+  } catch {
+    return [];
+  }
+}
+
 async function writeTodayDraft({ contact, messages = [], kind = "reply", accountId = "" }) {
   if (!liveAiReady()) return { text: "", model: null };
   // Кампанія лідгена — за папкою CRM людини (WorkSpace, 16.10), а не за акаунтом прогріву.
@@ -16112,12 +16130,12 @@ async function writeTodayDraft({ contact, messages = [], kind = "reply", account
     messages: [
       {
         role: "system",
-        content: "You write the next LinkedIn message in an ongoing conversation for a lead-gen person at a team that runs and teaches iGaming media buying. Return only strict JSON {\"text\": \"...\"}. scenario holds the campaign's flow (steps with message templates, branches) and the spine every campaign shares (qualification ladder, where each lead goes, rules): follow scenario.howToUse. Write in the language of their last message (English if unclear). Plain, calm, one professional to another; no compliments, no 'hope you are well', no lists of adjectives. Never invent facts, prices, numbers or promises that are not in the product card (or, without one, the product catalog). When campaignApproach is given, write within that approach. `sellerRules` are the seller's own LinkedIn writing rules, edited by the team from what actually got replies: apply their voice and bans (length, no seller pitch, no links or emoji, no hedging, language of the person, never repeat, every follow-up adds something new, never 'just checking in') to this message; the first-message structure in them does not apply to a reply. kind=reply: answer what they actually said first, then at most one qualifying question; when they show interest, offer a short 15-minute call. 30–90 words. kind=follow-up: they have not answered our last message — 15–45 words, refer to what we said, ask one easy question or offer an easy way out; no guilt, no 'just following up'."
+        content: "You write the next LinkedIn message in an ongoing conversation for a lead-gen person at a team that runs and teaches iGaming media buying. Return only strict JSON {\"text\": \"...\"}. scenario holds the campaign's flow (steps with message templates, branches) and the spine every campaign shares (qualification ladder, where each lead goes, rules): follow scenario.howToUse. Write in the language of their last message (English if unclear). Plain, calm, one professional to another; no compliments, no 'hope you are well', no lists of adjectives. Never invent facts, prices, numbers or promises that are not in the product card (or, without one, the product catalog). When campaignApproach is given, write within that approach. `sellerRules` are the seller's own LinkedIn writing rules, edited by the team from what actually got replies: apply their voice and bans (length, no seller pitch, no links or emoji, no hedging, language of the person, never repeat, every follow-up adds something new, never 'just checking in') to this message; the first-message structure in them does not apply to a reply. `winningOpeners` are real first messages from our team that got an answer: take their voice and brevity, never their wording or facts. kind=reply: answer what they actually said first, then at most one qualifying question; when they show interest, offer a short 15-minute call. 30–90 words. kind=follow-up: they have not answered our last message — 15–45 words, refer to what we said, ask one easy question or offer an easy way out; no guilt, no 'just following up'."
       },
       {
         role: "user",
         // Підхід кампанії й номер нагадування (етап 3/6): з чим ми йдемо і котрий це дотик.
-        content: JSON.stringify({ kind, sellerRules: effectiveRules(state.writingRules).linkedin.text, scenario: scenarioForPrompt(campaign, state.campaignSpine), campaignApproach: campaign?.approach || null, followUpNumber: kind === "follow-up" ? conversation.reduce((count, message) => (message.from === "us" ? count + 1 : 0), 0) : null, contact: { name: contact?.name || "", position: contact?.position || "", company: contact?.company || "", country: contact?.country || "" }, product: productForPrompt(product, contact?.company || ""), conversation })
+        content: JSON.stringify({ kind, sellerRules: effectiveRules(state.writingRules).linkedin.text, winningOpeners: await winningOpeners(4), scenario: scenarioForPrompt(campaign, state.campaignSpine), campaignApproach: campaign?.approach || null, followUpNumber: kind === "follow-up" ? conversation.reduce((count, message) => (message.from === "us" ? count + 1 : 0), 0) : null, contact: { name: contact?.name || "", position: contact?.position || "", company: contact?.company || "", country: contact?.country || "" }, product: productForPrompt(product, contact?.company || ""), conversation })
       }
     ]
   });

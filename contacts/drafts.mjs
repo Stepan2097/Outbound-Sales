@@ -78,7 +78,7 @@ export function contactForPrompt(contact = {}) {
  * contact record and the product are the only facts, and a guess has to be
  * written as a guess rather than as something we know about their company.
  */
-export function draftsPromptPayload({ contact, product, language, instruction = "", research = null, tactic = null, channels = {}, sellerRules = null }) {
+export function draftsPromptPayload({ contact, product, language, instruction = "", research = null, tactic = null, channels = {}, sellerRules = null, winningOpeners = null }) {
   const wanted = { email: channels.email !== false, telegram: channels.telegram !== false };
   const names = [wanted.email ? "an email" : "", wanted.telegram ? "a Telegram message" : "", "LinkedIn (an invitation note plus the first message after it is accepted)"].filter(Boolean);
   return {
@@ -95,6 +95,7 @@ export function draftsPromptPayload({ contact, product, language, instruction = 
       "No compliments, no 'I hope this finds you well', no three-adjective lists, no landscape sentences about the industry, no 'quick call'.",
       "One ask per draft, and it is a question, not a meeting.",
       sellerRules ? "`sellerRules` are the seller's own writing rules, edited by the team from what actually got replies: follow them over `channelRules` wherever they differ." : "",
+      winningOpeners?.length ? "`winningOpeners` are real first LinkedIn messages our team sent that got an answer: match their voice, length and way of asking, never copy their wording, and never reuse a name or fact from them." : "",
       LANGUAGES[normalizeLanguage(language)].instruction,
       instruction ? `Extra instruction from the seller: ${instruction}` : ""
     ].filter(Boolean).join(" "),
@@ -109,6 +110,7 @@ export function draftsPromptPayload({ contact, product, language, instruction = 
       ...(tactic?.tactics ? { tacticUsed: "the id of the tactic chosen from `tactics`" } : {})
     },
     ...(sellerRules ? { sellerRules } : {}),
+    ...(winningOpeners?.length ? { winningOpeners } : {}),
     contact: contactForPrompt(contact),
     ...(research ? { research } : {}),
     ...(tactic?.tactics ? { tactics: tactic.tactics } : {}),

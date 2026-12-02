@@ -118,3 +118,12 @@ test("dropdown.js: кожен рідний <select> підсилюється в�
   assert.match(source, /new MutationObserver/);
   assert.match(source, /dispatchEvent\(new Event\("change", \{ bubbles: true \}\)\)/);
 });
+
+test("чернетка: winningOpeners (живі приклади, що спрацювали) ідуть у запит і в інструкцію", () => {
+  const payload = draftsPromptPayload({ contact: { name: "Ann" }, product: {}, language: "en", winningOpeners: [{ text: "Hi Ann, quick one about your UA mix?", theyWroteBack: 2 }] });
+  assert.equal(payload.winningOpeners.length, 1);
+  assert.match(payload.instruction, /winningOpeners/);
+  const none = draftsPromptPayload({ contact: { name: "Ann" }, product: {}, language: "en" });
+  assert.equal(none.winningOpeners, undefined);
+  assert.doesNotMatch(none.instruction, /winningOpeners/);
+});
