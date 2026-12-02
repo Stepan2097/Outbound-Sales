@@ -554,3 +554,18 @@ test("прострочені відповіді Богдана тримають 
     setReplyHoldStore({ read: () => ({}), write: async () => {} });
   }
 });
+
+test("translateDraft: переклад назад мовою ліда, туди й назад збігаються", async () => {
+  const { translateDraft } = await import("../triage/today.mjs");
+  const seen = [];
+  const writer = { translate: async (text, to) => { seen.push(to); return to === "uk" ? "Привіт, Даніелю" : "Hi Daniel"; } };
+  const forward = await translateDraft({ text: "Hi Daniel, rev-test", to: "uk", writer });
+  assert.equal(forward.text, "Привіт, Даніелю");
+  const back = await translateDraft({ text: "Привіт, Даніелю", to: "en", writer });
+  assert.equal(back.text, "Hi Daniel, rev-test");
+  assert.equal(back.cached, true);
+  assert.deepEqual(seen, ["uk"]);
+  const ru = await translateDraft({ text: "Привіт, Даніелю", to: "ru", writer });
+  assert.equal(ru.cached, false);
+  assert.equal(seen.at(-1), "ru");
+});

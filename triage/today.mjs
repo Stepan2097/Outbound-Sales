@@ -914,16 +914,20 @@ export function forgetNotRelevantFolder() {
  */
 const translations = new Map();
 export const TRANSLATE_MAX = 4000;
-export async function translateDraft({ text, writer }) {
+export async function translateDraft({ text, to = "uk", writer }) {
   const source = String(text || "").trim();
+  const target = ["uk", "en", "ru"].includes(to) ? to : "uk";
   if (!source) throw refuse("Немає тексту для перекладу.", 400);
   if (source.length > TRANSLATE_MAX) throw refuse(`Задовгий текст: до ${TRANSLATE_MAX} знаків.`, 400);
-  if (translations.has(source)) return { text: translations.get(source), cached: true };
+  const cacheKey = target === "uk" ? source : `${target}\n${source}`;
+  if (translations.has(cacheKey)) return { text: translations.get(cacheKey), cached: true };
   if (!writer?.translate) throw refuse("На цьому сервері немає моделі для перекладу.", 503);
-  const translated = String(await writer.translate(source) || "").trim();
+  const translated = String(await writer.translate(source, target) || "").trim();
   if (!translated) throw refuse("Модель зараз не переклала — спробуйте ще раз.", 502);
   if (translations.size >= 500) translations.delete(translations.keys().next().value);
-  translations.set(source, translated);
+  translations.set(cacheKey, translated);
+  // Переклад туди й назад збігається: правка лише в одному з двох полів не крутить текст колом.
+  if (target === "uk") translations.set(`en\n${translated}`, source);
   return { text: translated, cached: false };
 }
 
@@ -1029,7 +1033,7 @@ export async function handleTodayApi({ request, response, url, sendJson, readJso
     }
     if (request.method === "POST" && path === "/api/today/translate") {
       const body = await readJson(request);
-      sendJson(response, 200, await translateDraft({ text: body?.text, writer }));
+      sendJson(response, 200, await translateDraft({ text: body?.text, to: body?.to, writer }));
       return true;
     }
     if (request.method === "GET" && path === "/api/today/contact") {

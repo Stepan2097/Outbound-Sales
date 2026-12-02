@@ -877,3 +877,46 @@
 .triage-before.is-loading {
   opacity: 0.8;
 }
+
+/* Повідомлення й переклад під ним — одне вікно: зверху текст мовою ліда, під рискою тьмяний український (30.11). */
+.triage-pair {
+  display: grid;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface-sunk);
+  overflow: hidden;
+}
+
+.triage-pair:focus-within {
+  border-color: var(--teal);
+}
+
+.triage-pair textarea {
+  border: 0;
+  border-radius: 0;
+  background: none;
+  box-shadow: none;
+  outline: none;
+  resize: vertical;
+}
+
+.triage-pair textarea.triage-translation {
+  min-height: 80px;
+  border-top: 1px dashed var(--line);
+  color: var(--muted);
+}
+
+.triage-pair textarea.triage-translation:focus {
+  color: var(--ink);
+}
+
+.triage-pair-note {
+  margin: 0;
+  padding: 0 12px 8px;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.triage-pair-note.is-bad {
+  color: var(--red, #c24135);
+}

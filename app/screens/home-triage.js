@@ -45,6 +45,8 @@ const triage = {
   prep: null, prepTimer: null, tactic: readSaved(TACTIC_KEY) || "auto", event: readSaved(EVENT_KEY),
   // Поля, які людина вже правила руками: лист від моделі їх не перезапише.
   dirty: new Set(),
+  // Переклад LinkedIn-повідомлення українською під ним: правиш один текст — інший підлаштовується.
+  uk: { text: "", for: "", loading: false, error: "", errorFor: "", waiting: false, seq: 0, timer: null },
   // «Щойно написали сьогодні»: кому цей логін написав чи надіслав запит сьогодні.
   recent: null
 };
@@ -496,7 +498,10 @@ function linkedinHtml(item) {
     <header><i data-lucide="message-square"></i><h3>LinkedIn</h3></header>
     <ul class="triage-status">${status}${pendingHtml}</ul>
     ${writable.length ? "" : '<p class="triage-muted">Чернетка першого повідомлення — надіслати її можна буде, коли людина стане другом одного з акаунтів.</p>'}
-    <textarea data-triage-text="linkedin" rows="6" placeholder="Текст повідомлення в LinkedIn — «Згенерувати тексти» напише його.">${escapeHtml(triage.texts.linkedin)}</textarea>
+    <div class="triage-pair">
+      <textarea data-triage-text="linkedin" rows="5" placeholder="Текст повідомлення в LinkedIn — «Згенерувати тексти» напише його.">${escapeHtml(triage.texts.linkedin)}</textarea>
+      ${translationHtml()}
+    </div>
     <div class="triage-actions">
       ${writable.map((friend) => `<button type="button" class="primary-button" data-triage-send-linkedin="${escapeAttr(friend.outreachId)}" ${triage.sending ? "disabled" : ""}><i data-lucide="send"></i><span>Надіслати через ${escapeHtml(friend.accountName)}</span></button>`).join("")}
       <button type="button" class="text-button" data-triage="draft" ${triage.drafting ? "disabled" : ""} title="Написати це повідомлення заново за правилами й даними про людину"><i data-lucide="refresh-cw"></i><span>${triage.drafting ? "Пишемо…" : "Переписати"}</span></button>
@@ -660,6 +665,80 @@ export function renderTriage() {
   else body = `${progressHtml(item)}${cardHtml(item)}`;
   root.innerHTML = `${foldersHtml()}${triage.notice ? `<p class="esp-notice ${triage.tone}" role="status">${escapeHtml(triage.notice)}</p>` : ""}${body}${recentHtml()}`;
   refreshIcons(root);
+  ensureTranslation();
+}
+
+// ── переклад під повідомленням ────────────────────────────────────────────────
+
+/** Українська версія LinkedIn-повідомлення — тьмяним кольором у тому ж вікні. Для української мови не потрібна. */
+function translationHtml() {
+  if (triage.language === "uk") return "";
+  const uk = triage.uk;
+  const note = uk.error ? `<p class="triage-pair-note is-bad">${escapeHtml(uk.error)}</p>` : uk.loading ? '<p class="triage-pair-note">Перекладаю…</p>' : "";
+  return `<textarea class="triage-translation" data-triage-uk rows="4" placeholder="Тут з'явиться переклад українською — його можна правити, і англійський текст підлаштується.">${escapeHtml(uk.text)}</textarea>${note}`;
+}
+
+function ukEl() { return rootEl()?.querySelector("[data-triage-uk]"); }
+function enEl() { return rootEl()?.querySelector('[data-triage-text="linkedin"]'); }
+function setNote(text, bad = false) {
+  const box = ukEl()?.closest(".triage-pair");
+  if (!box) return;
+  let note = box.querySelector(".triage-pair-note");
+  if (!text) return void note?.remove();
+  if (!note) { note = document.createElement("p"); box.append(note); }
+  note.className = `triage-pair-note${bad ? " is-bad" : ""}`;
+  note.textContent = text;
+}
+
+/** Переклад однієї сторони в іншу; застарілу відповідь (текст уже змінили) відкидаємо. */
+async function translateSide(from) {
+  const uk = triage.uk;
+  const source = (from === "uk" ? uk.text : triage.texts.linkedin).trim();
+  if (!source) {
+    if (from === "en") { uk.text = ""; uk.for = ""; const box = ukEl(); if (box) box.value = ""; setNote(""); }
+    return;
+  }
+  const seq = ++uk.seq;
+  uk.loading = true; uk.error = "";
+  setNote("Перекладаю…");
+  try {
+    const { text } = await api("/api/today/translate", { method: "POST", body: JSON.stringify({ text: source, to: from === "uk" ? triage.language : "uk" }) });
+    if (seq !== uk.seq) return;
+    if (from === "uk") {
+      triage.texts.linkedin = text; triage.dirty.add("linkedin");
+      uk.for = text;
+      const box = enEl(); if (box) box.value = text;
+    } else {
+      uk.text = text; uk.for = source;
+      const box = ukEl(); if (box) box.value = text;
+    }
+    setNote("");
+  } catch (error) {
+    if (seq !== uk.seq) return;
+    uk.error = error?.message || "Не вдалося перекласти.";
+    uk.errorFor = triage.texts.linkedin.trim();
+    setNote(uk.error, true);
+  } finally {
+    if (seq === uk.seq) uk.loading = false;
+  }
+}
+
+function scheduleTranslation(from) {
+  clearTimeout(triage.uk.timer);
+  triage.uk.seq += 1;
+  triage.uk.errorFor = "";
+  triage.uk.waiting = true;
+  triage.uk.timer = setTimeout(() => { triage.uk.waiting = false; translateSide(from); }, 900);
+}
+
+/** Після малювання: з'явився чи змінився англійський текст без перекладу — перекласти. */
+function ensureTranslation() {
+  const uk = triage.uk;
+  if (triage.language === "uk" || uk.loading || uk.waiting) return;
+  const text = triage.texts.linkedin.trim();
+  if (uk.errorFor === text) return;
+  if (text && uk.for !== text) translateSide("en");
+  else if (!text && triage.uk.text) translateSide("en");
 }
 
 // ── дії ───────────────────────────────────────────────────────────────────
@@ -881,8 +960,16 @@ root?.addEventListener("change", (event) => {
   renderTriage();
 });
 root?.addEventListener("input", (event) => {
+  if (event.target.matches?.("[data-triage-uk]")) {
+    triage.uk.text = event.target.value;
+    triage.uk.for = "";
+    return scheduleTranslation("uk");
+  }
   const field = event.target.dataset?.triageText;
-  if (field) { triage.texts[field] = event.target.value; triage.dirty.add(field); }
+  if (field) {
+    triage.texts[field] = event.target.value; triage.dirty.add(field);
+    if (field === "linkedin") { triage.uk.for = ""; scheduleTranslation("en"); }
+  }
 });
 root?.addEventListener("click", (event) => {
   const button = event.target.closest("button");

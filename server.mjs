@@ -16037,20 +16037,22 @@ async function generateContactDrafts(contact, product, { language = "en", instru
  * Повертає { reason: reply|silent|call, priority: high|normal|low, why }. Дату не
  * вигадує: дати розкладає triage/open-dialogs.mjs. Без моделі — null (правило).
  */
-/** Переклад чернетки українською для лідгена (таск 532076ec) — лише прочитати, не надіслати. */
-async function translateToUkrainian(text) {
+/** Переклад чернетки для лідгена (таск 532076ec) — українською, а з правки лідгена назад мовою ліда. */
+const TRANSLATE_TO = { uk: "Ukrainian", en: "English", ru: "Russian" };
+async function translateToUkrainian(text, to = "uk") {
   if (!liveAiReady()) return "";
+  const language = TRANSLATE_TO[to] || TRANSLATE_TO.uk;
   const { data } = await callOpenRouterJson({
     model: outreachModelForProfile("balanced"),
     taskType: "SEQUENCE_GENERATION",
     profile: "balanced",
     maxTokens: 900,
     messages: [
-      { role: "system", content: "Translate the sales message into natural Ukrainian so a colleague understands exactly what it says. Keep names, companies, product terms and links as they are. Do not add, explain or soften anything. Return only strict JSON {\"uk\": \"...\"}." },
+      { role: "system", content: `Translate the sales message into natural ${language} so that it reads as if written by a native speaker and means exactly what the original says. Keep names, companies, product terms and links as they are. Do not add, explain or soften anything. Return only strict JSON {"text": "..."}.` },
       { role: "user", content: String(text) }
     ]
   });
-  return data && typeof data.uk === "string" ? data.uk : "";
+  return data && typeof data.text === "string" ? data.text : (data && typeof data.uk === "string" ? data.uk : "");
 }
 
 async function classifyOpenDialog(candidate) {
