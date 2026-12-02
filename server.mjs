@@ -10,7 +10,7 @@ import { CHANNEL_RULES, LANGUAGES, buildFallbackDrafts, draftsPromptPayload, nor
 import { invalidateContactCaches, contactAsProspect, contactsConfigured, contactsMissingConfig, crmKeyKind, folderContactAt, listContactFolders, listFolderContacts, searchFolderContacts, readContact, supabaseKeyKind } from "./contacts/store.mjs";
 import { handleKnowledgeLibraryApi } from "./knowledge/api.mjs";
 import { handlePitchApi } from "./knowledge/pitch-api.mjs";
-import { handleTodayApi, todayList, reconcileSoon, setCapacityStore, setReplyHoldStore, setInboxLabelReader, setLeadgenStore, setNewContactPolicyStore, setPingStepsStore, startPingReconciler } from "./triage/today.mjs";
+import { handleTodayApi, todayList, reconcileSoon, setCapacityStore, setReplyHoldStore, setInboxLabelReader, setLeadgenStore, setReplyDraftReader, setNewContactPolicyStore, setPingStepsStore, startPingReconciler } from "./triage/today.mjs";
 import { setActivityAuthor } from "./warmup/activities.mjs";
 import { invitedOwnerId } from "./warmup/invite-owner.mjs";
 import { campaignsByContact, handleLeadCampaignApi, leadCampaigns, setCampaignSkipStore, setLeadCampaignStore } from "./triage/lead-campaigns.mjs";
@@ -961,6 +961,7 @@ server.listen(port, listenHost, () => {
   setActivityAuthor(async (accountId) => (accountId && state.accountLeadgens?.[accountId]) || (await invitedOwnerId().catch(() => null)) || null);
   setContactOwnerOf(async (accountId) => (accountId && state.accountLeadgens?.[accountId]) || null);
   setInboxLabelReader((accountId, threadKey) => inboxLabels.labelOf(accountId, threadKey));
+  setReplyDraftReader((accountId, threadKey) => replyDrafts.get(accountId, threadKey));
   setPingStepsStore({
     read: () => state.pingSteps,
     async write(value) {

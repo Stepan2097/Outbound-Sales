@@ -452,6 +452,10 @@ async function loadDetail(pingId) {
     if (today.textFor !== pingId) {
       today.text = today.drafts.get(pingId) || detail.draft?.text || "";
       today.textFor = pingId;
+      // Чернетка з ChatGPT чи Claude (02.12): видно, звідки текст і що його ще не надіслано.
+      if (detail.draft?.kind === "mcp" && today.text === detail.draft.text) {
+        today.draftNote = `Чернетка з ChatGPT чи Claude${detail.draft.by ? ` (${detail.draft.by})` : ""}, ще не надіслана: перевірте й надішліть.`;
+      }
     }
     // Відповідь, яку відкрили тут, прочитана — як у «Вхідних».
     const item = detail.item;
@@ -1133,6 +1137,13 @@ document.addEventListener("input", (event) => {
   }
   if (event.target?.id === "todayText") {
     today.text = event.target.value;
+    // Поле стерли: чернетка з ChatGPT чи Claude теж прибирається, інакше повернеться наступного разу.
+    const saved = today.detail?.draft;
+    if (!today.text && saved?.kind === "mcp" && today.detail?.item) {
+      today.detail.draft = null;
+      const { accountId, threadKey } = today.detail.item;
+      void api("/api/warmup/inbox/draft", { method: "POST", body: JSON.stringify({ accountId, threadKey, text: "" }) }).catch(() => {});
+    }
     const sendButton = document.querySelector('#todayRoot [data-today="send"]');
     if (sendButton) sendButton.disabled = !canSend();
     // Переклад відкритий — лише його блок: «Оновити», коли текст змінено (поле не перемальовується).

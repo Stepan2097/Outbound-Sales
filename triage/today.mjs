@@ -49,6 +49,13 @@ export function setInboxLabelReader(read) {
   if (typeof read === "function") inboxLabelOf = read;
 }
 
+// Чернетка з ChatGPT чи Claude (MCP create_draft, 02.12, таск 4d27919c): картка підставляє її в поле
+// замість чернетки моделі; у черзі її немає, надсилає людина.
+let replyDraftOf = () => null;
+export function setReplyDraftReader(read) {
+  if (typeof read === "function") replyDraftOf = read;
+}
+
 // Скільки нових контактів лідген бере, коли в нього є живі розмови (Марко 19.10:
 // «правило не змінюємо, можемо лише додати в налаштуваннях опцію вручну … зняти
 // обмеження, або дозволити обмежену кількість контактів»). { email: { mode, limit } }:
@@ -661,6 +668,7 @@ export async function todayItem({ pingId, viewer, now = new Date() }) {
   let firstDraft = null;
   if (item.channel === "first" && item.outreachId) firstDraft = (await firstMarks([item.outreachId])).drafts.get(item.outreachId) || null;
   const key = taskMarks(task).key;
+  const saved = item.channel === "thread" && item.accountId && item.threadKey ? replyDraftOf(item.accountId, item.threadKey) : null;
   return {
     item,
     contact,
@@ -674,7 +682,8 @@ export async function todayItem({ pingId, viewer, now = new Date() }) {
     aiLabel: item.accountId && item.threadKey ? inboxLabelOf(item.accountId, item.threadKey) || null : null,
     pending: (state?.pending || []).map(({ id, state: status, body, queuedAt }) => ({ id, state: status, body, queuedAt })),
     acceptedAt: state?.accepted?.acceptedAt || null,
-    draft: drafts.get(`${pingId}|${key}`) || (firstDraft?.text ? { text: firstDraft.text, model: firstDraft.model, kind: "first" } : null)
+    draft: (saved?.text ? { text: saved.text, kind: "mcp", by: saved.by || null, at: saved.at || null } : null)
+      || drafts.get(`${pingId}|${key}`) || (firstDraft?.text ? { text: firstDraft.text, model: firstDraft.model, kind: "first" } : null)
   };
 }
 
