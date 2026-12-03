@@ -382,7 +382,8 @@ const MCP_TOOL_UA = {
   create_draft: "зберіг чернетку (не надіслано)",
   todays_work: "переглянув чергу",
   send_first_message: "написав перше повідомлення",
-  copied_key: "скопіював"
+  copied_key: "скопіював",
+  revoked_key: "відкликав"
 };
 
 async function loadMcpLog() {
@@ -403,6 +404,6 @@ async function loadMcpLog() {
   setHtml("mcpLogList", entries.slice(0, 100).map((entry) => `<div class="mcp-log-row${entry.ok ? "" : " is-bad"}">
     <span class="mcp-log-when">${escapeHtml(when(entry.at))}</span>
     <span class="mcp-log-who">${escapeHtml(entry.name || entry.email || "")}</span>
-    <span class="mcp-log-what">${escapeHtml(MCP_TOOL_UA[entry.tool] || entry.tool)}${entry.text ? `: «${escapeHtml(entry.text)}»` : ""}${entry.tool === "copied_key" ? ` ${escapeHtml(entry.note || "")}` : ""}${entry.ok ? "" : ` — ${escapeHtml(entry.note || "не вдалося")}`}</span>
+    <span class="mcp-log-what">${escapeHtml(MCP_TOOL_UA[entry.tool] || entry.tool)}${entry.text ? `: «${escapeHtml(entry.text)}»` : ""}${entry.tool === "copied_key" || entry.tool === "revoked_key" ? ` ${escapeHtml(entry.note || "")}` : ""}${entry.ok ? "" : ` — ${escapeHtml(entry.note || "не вдалося")}`}</span>
   </div>`).join(""));
 }

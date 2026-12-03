@@ -159,6 +159,18 @@ test("сервер: постійна адреса MCP пускає в /mcp як 
     assert.equal(after.body.history[0].channel, "linkedin");
     const logged = await json("/api/account/mcp-log");
     assert.ok(logged.body.entries.some((entry) => entry.tool === "save_writing_rules" && entry.ok));
+
+    // Тестову адресу адмін відкликає (03.12): вона гасне одразу; ключем цього не зробити; у журналі без самої адреси.
+    assert.equal((await json("/api/account/tokens?user=dev-user", { method: "DELETE", headers: { authorization: `Bearer ${fresh}` } })).status, 403);
+    const revoked = await json("/api/account/tokens?user=dev-user", { method: "DELETE" });
+    assert.equal(revoked.status, 200);
+    assert.ok(revoked.body.revoked >= 1);
+    assert.equal((await json(`/mcp?key=${fresh}`, { method: "POST", body: JSON.stringify(rpc(7, "tools/list")) })).status, 401, "відкликана адреса не працює");
+    assert.equal((await json("/api/account/tokens?user=nobody", { method: "DELETE" })).status, 404);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    const revokedLog = (await json("/api/account/mcp-log")).body.entries[0];
+    assert.equal(revokedLog.tool, "revoked_key");
+    assert.equal(JSON.stringify(revokedLog).includes(fresh), false);
   } finally {
     if (child.exitCode === null) child.kill("SIGTERM");
     await Promise.race([exited, new Promise((resolve) => setTimeout(resolve, 2000))]);

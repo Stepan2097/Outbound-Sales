@@ -1987,6 +1987,18 @@ async function handleApi(request, response, url) {
     await writePersistentWorkspaceState();
     return sendJson(response, 201, { links: ownLinks(profile), mcpPath: "/mcp" });
   }
+  // Адмін відкликає адресу MCP людини (03.12, таск 4d27919c): тестову адресу після перевірки, лише API.
+  // Усі адреси людини перестають працювати одразу; відкликання пишеться в журнал MCP без самої адреси.
+  if (request.method === "DELETE" && url.pathname === "/api/account/tokens" && url.searchParams.get("user")) {
+    if (request.auth?.profile?.role !== "admin") return sendJson(response, 403, { error: "Чужі адреси відкликає лише адміністратор." });
+    const person = state.users.find((user) => user.id === cleanText(url.searchParams.get("user")));
+    if (!person) return sendJson(response, 404, { error: "Такої людини в робочому просторі немає." });
+    const before = (state.apiTokens || []).length;
+    state.apiTokens = (state.apiTokens || []).filter((row) => row.userId !== person.id);
+    await writePersistentWorkspaceState();
+    void logMcp({ email: request.auth.profile.email, name: request.auth.profile.name || "", tool: "revoked_key", note: `адресу MCP людини ${person.email}: відкликано`, ok: true });
+    return sendJson(response, 200, { revoked: before - state.apiTokens.length, person: person.email });
+  }
   if (request.method === "DELETE" && url.pathname === "/api/account/tokens") {
     const profile = request.auth?.profile;
     if (!profile?.id) return sendJson(response, 401, { error: "Увійди, щоб керувати адресами." });
