@@ -184,8 +184,13 @@ export function dailyFrom(profiles = [], rows = []) {
 // Числа періоду не складались у воронку (таск 18778c2c): «відповіли 23» при «написали 13»,
 // бо відповідь на повідомлення минулого місяця рахується цього тижня. Тому крок воронки це
 // люди з попереднього кроку: з тих, кому написали за період, хто відповів, з них кому
-// поставили дзвінок, і угоди з ними. Число періоду з бази CRM стоїть поруч (`total`), щоб
-// обидва екрани читались однаково. «Написали» лишається сумою «вперше» і «повторно».
+// поставили дзвінок, і угоди з ними. Число періоду стоїть поруч (`total`). «Написали»
+// лишається сумою «вперше» і «повторно».
+//
+// Правило кроків живе в самій функції бази (таск a93620aa; A-plat-crm, database/38), тож
+// CRM і Outbound показують ті самі числа: `replied`, `booked_call` і `deal` вона віддає вже
+// кроками воронки, числа періоду поруч у `replied_total`, `booked_call_total` і `deals`.
+// Рядок «Запит на контакт надіслано», який пише сам інструмент, повідомленням вона не рахує.
 
 export const WORK_STEPS = [
   ["written", "Написали", "Люди, яким за період пішло наше повідомлення: LinkedIn, Email чи WhatsApp. Кожна людина один раз. «Вперше»: до цього періоду ми їй не писали ніколи."],
@@ -193,30 +198,20 @@ export const WORK_STEPS = [
   ["booked_call", "Дзвінок", "З тих, хто відповів: кому за період поставили статус «Дзвінок»."],
   ["deal", "Угода", "Угоди, створені за період з людьми, яким поставили дзвінок."]
 ];
-const MESSAGE_CHANNELS = ["linkedin", "email", "whatsapp"];
-
-/** Усі рядки запиту сторінками по тисячі: більше база за раз не віддає. */
-async function paged(build) {
-  const rows = [];
-  for (let offset = 0; ; offset += 1000) {
-    const page = await build().limit(1000).offset(offset).rows();
-    rows.push(...page);
-    if (page.length < 1000) return rows;
-  }
-}
 
 /**
- * Числа періоду з бази й числа воронки → кроки. Кожен наступний крок не більший за
- * попередній: він з нього й узятий, а якщо два читання розійшлись на рядок, зрізається.
- * `rate`: частка від попереднього кроку.
+ * Відповідь get_work_funnel → кроки. Кожен наступний крок не більший за попередній: база
+ * бере його з людей попереднього, а угод з однією людиною може бути кілька, тож зрізається.
+ * `total`: число періоду. `rate`: частка від попереднього кроку.
  */
-export function workFunnelFrom(counts = {}, cohort = {}) {
+export function workFunnelFrom(counts = {}) {
   const first = counts.wrote_first || 0;
   const again = counts.wrote_again || 0;
-  const totals = { written: first + again, replied: counts.replied || 0, booked_call: counts.booked_call || 0, deal: counts.deal || 0 };
+  const steps = { written: first + again, replied: counts.replied || 0, booked_call: counts.booked_call || 0, deal: counts.deal || 0 };
+  const totals = { written: steps.written, replied: counts.replied_total || 0, booked_call: counts.booked_call_total || 0, deal: counts.deals || 0 };
   let before = null;
   return WORK_STEPS.map(([key, label, hint]) => {
-    const own = key === "written" ? totals.written : cohort[key] || 0;
+    const own = steps[key];
     const count = before === null ? own : Math.min(own, before);
     const step = { key, label, hint, count, total: totals[key], rate: before ? Math.round((count / before) * 100) : null };
     if (key === "written") step.parts = [{ key: "wrote_first", label: "вперше", count: first }, { key: "wrote_again", label: "повторно", count: again }];
@@ -226,50 +221,12 @@ export function workFunnelFrom(counts = {}, cohort = {}) {
 }
 
 /**
- * Хто з людей, яким написали за період, пішов далі: відповів, отримав дзвінок, угоду.
- * Ті самі правила, що в get_work_funnel, але перетином: база віддає лише числа періоду.
- * `who`: лідген, що писав; далі рахуються його люди, хто б не поставив їм статус.
+ * What was done in the range, as the work funnel; `who`: one lead-gen, or null for everyone.
+ * Для одного лідгена кроки йдуть за людьми, яким писав він, хто б не поставив їм статус.
  */
-export async function workCohort({ crm, start, end, who = null }) {
-  // BETWEEN у базі включає кінець, тут межа «менше ніж кінець плюс мілісекунда».
-  const until = new Date(Date.parse(end) + 1).toISOString();
-  const within = (query, column) => query.gte(column, start).lt(column, until).order(column).order("id");
-  const messages = (direction) => {
-    let query = crm.from("activities").select("id,contact_id").eq("direction", direction).in("type", MESSAGE_CHANNELS).notNull("contact_id");
-    if (who && direction === "outgoing") query = query.eq("user_id", who);
-    return within(query, "created_at");
-  };
-  const [sent, incoming, statuses, deals] = await Promise.all([
-    paged(() => messages("outgoing")),
-    paged(() => messages("incoming")),
-    paged(() => within(crm.from("contact_status_history").select("id,contact_id,new_status").in("new_status", ["responded", "booked_call"]), "changed_at")),
-    paged(() => within(crm.from("deals").select("id,stage"), "created_at"))
-  ]);
-  const links = [];
-  const dealIds = deals.map((deal) => deal.id);
-  for (let at = 0; at < dealIds.length; at += 100) {
-    links.push(...await crm.from("deal_contacts").select("deal_id,contact_id").in("deal_id", dealIds.slice(at, at + 100)).rows());
-  }
-
-  const written = new Set(sent.map((row) => String(row.contact_id)));
-  const answered = new Set([...incoming.map((row) => row.contact_id), ...statuses.filter((row) => row.new_status === "responded").map((row) => row.contact_id)].map(String));
-  const replied = new Set([...written].filter((id) => answered.has(id)));
-  const stageOf = new Map(deals.map((deal) => [deal.id, deal.stage]));
-  const meeting = links.filter((link) => stageOf.get(link.deal_id) === "meeting").map((link) => link.contact_id);
-  const called = new Set([...statuses.filter((row) => row.new_status === "booked_call").map((row) => row.contact_id), ...meeting].map(String));
-  const calls = new Set([...replied].filter((id) => called.has(id)));
-  const won = new Set(links.filter((link) => stageOf.get(link.deal_id) !== "meeting" && calls.has(String(link.contact_id))).map((link) => link.deal_id));
-  return { written: written.size, replied: replied.size, booked_call: calls.size, deal: won.size };
-}
-
-/** What was done in the range, as the work funnel; `who` — one lead-gen, or null for everyone. */
 export async function workFunnel({ crm, start, end, who = null }) {
-  const [[row], cohort] = await Promise.all([
-    crm.rpc("get_work_funnel", { p_start: start, p_end: end, p_user: who }).rows(),
-    workCohort({ crm, start, end, who })
-  ]);
-  const counts = row?.get_work_funnel ?? row ?? {};
-  return workFunnelFrom({ ...counts, deal: counts.deals }, cohort);
+  const [row] = await crm.rpc("get_work_funnel", { p_start: start, p_end: end, p_user: who }).rows();
+  return workFunnelFrom(row?.get_work_funnel ?? row ?? {});
 }
 
 /** The whole page, read from the CRM. `crm` — the REST client (warmup/db.mjs). */
