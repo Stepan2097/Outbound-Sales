@@ -2,7 +2,9 @@ import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import test from "node:test";
 
+import { noteWrite } from "../state/answer-cache.mjs";
 import { nextContact } from "../triage/queue.mjs";
+import { ageTriageKept, crmSides, forgetTriageKept } from "../warmup/first-messages.mjs";
 
 /**
  * Головна (власник 12.10): «вибираю папку і отримую послідовність контактів
@@ -13,6 +15,11 @@ import { nextContact } from "../triage/queue.mjs";
 const FOLDER = "11111111-1111-4111-8111-111111111111";
 const id = (n) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
 const rows = {};
+// Скільки запитів прийшло на таблицю, скільки з них було в дорозі одночасно, і затримка відповіді.
+const hits = {};
+const peak = {};
+const flying = {};
+const slow = {};
 let stub;
 let previous;
 
@@ -40,6 +47,12 @@ test.before(async () => {
     const [route, query] = request.url.split("?");
     const table = route.replace("/rest/v1/", "");
     const params = new URLSearchParams(query || "");
+    hits[table] = (hits[table] || 0) + 1;
+    // Читання розмов скриньки: самі повідомлення й позначки до них.
+    const inbox = table === "wl_events" && /message\.in|eq\.inbox\./.test(decodeURIComponent(query || ""));
+    if (inbox) hits.inbox = (hits.inbox || 0) + 1;
+    flying[table] = (flying[table] || 0) + 1;
+    peak[table] = Math.max(peak[table] || 0, flying[table]);
     let found = (rows[table] || []).filter((row) => matches(row, params));
     const order = params.get("order");
     if (order) {
@@ -49,8 +62,13 @@ test.before(async () => {
     const offset = Number(params.get("offset")) || 0;
     const limit = params.has("limit") ? Number(params.get("limit")) : Infinity;
     const page = found.slice(offset, offset + limit);
-    response.writeHead(200, { "Content-Type": "application/json", "Content-Range": `0-${Math.max(0, page.length - 1)}/${found.length}` });
-    response.end(JSON.stringify(request.headers.prefer?.includes("count=exact") ? [] : page));
+    const answer = () => {
+      flying[table] -= 1;
+      response.writeHead(200, { "Content-Type": "application/json", "Content-Range": `0-${Math.max(0, page.length - 1)}/${found.length}` });
+      response.end(JSON.stringify(request.headers.prefer?.includes("count=exact") ? [] : page));
+    };
+    if (slow[table] || (inbox && slow.inbox)) setTimeout(answer, slow[table] || slow.inbox);
+    else answer();
   });
   await new Promise((resolve) => stub.listen(0, "127.0.0.1", resolve));
   const address = `http://127.0.0.1:${stub.address().port}`;
@@ -64,6 +82,8 @@ test.after(async () => {
 });
 
 test.beforeEach(() => {
+  for (const tally of [hits, peak, flying, slow]) for (const key of Object.keys(tally)) delete tally[key];
+  rows.activities = [];
   const contact = (n, extra = {}) => ({ id: id(n), folder_id: FOLDER, name: `Person ${n}`, company: "Acme", created_at: `2026-01-0${n}T00:00:00Z`, ...extra });
   rows.contacts = [
     contact(1),                                                              // nobody wrote: first in the folder
@@ -138,4 +158,66 @@ test("«Усі контакти бази»: та сама черга без па
   const base = await all([id(2), id(7)]);
   assert.equal(base.phase, "folder");
   assert.equal(base.contact.id, id(1));
+});
+
+/* Правка судді 04.12 (таск 18778c2c): наступна картка не чекає на перечитування розмов і історії CRM. */
+
+const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+test("рішення продавця скинуло кеш відповідей: наступна картка не перечитує розмови скриньки й історію CRM, скільки б не було прийнятих", async () => {
+  // 300 прийнятих запрошень: історія CRM про них це шість запитів, якби картка її питала.
+  for (let n = 0; n < 300; n += 1) {
+    rows.wl_outreach.push({ id: `o-many-${n}`, account_id: "acc-2", crm_contact_id: id(5000 + n), status: "accepted", person_linkedin: `https://www.linkedin.com/in/many-${n}`, created_at: "2026-10-08T00:00:00Z", responded_at: "2026-10-09T00:00:00Z" });
+  }
+  process.env.ANSWER_CACHE_IN_TESTS = "1";
+  try {
+    forgetTriageKept();
+    noteWrite();
+    assert.equal((await ask()).contact.id, id(2));
+    const first = { inbox: hits.inbox || 0, activities: hits.activities || 0 };
+    assert.ok(first.inbox > 0, "перша картка читає розмови");
+    assert.ok(first.activities >= 6, "перша картка питає історію CRM про всіх прийнятих");
+
+    noteWrite(); // рішення продавця це запис: кеш відповідей порожній
+    assert.equal((await ask()).contact.id, id(2));
+    assert.equal(hits.inbox, first.inbox, "розмови не перечитано");
+    assert.equal(hits.activities, first.activities, "історію CRM не перепитано");
+
+    // Минуло дві хвилини, розмови й CRM відповідають по 700 мс: картка на них не чекає, оновлення йде за спиною.
+    ageTriageKept(2 * 60_000);
+    slow.inbox = 700;
+    slow.activities = 700;
+    noteWrite();
+    const started = Date.now();
+    assert.equal((await ask()).contact.id, id(2));
+    const waited = Date.now() - started;
+    assert.ok(waited < 500, `картка не чекає на повільні розмови й CRM: ${waited} мс`);
+    for (let spent = 0; spent < 5000 && !(hits.inbox > first.inbox && hits.activities >= first.activities + 6); spent += 50) await pause(50);
+    assert.ok(hits.inbox > first.inbox, "розмови оновлено за спиною");
+    assert.ok(hits.activities >= first.activities + 6, "історію CRM оновлено за спиною");
+    while (Object.values(flying).some((count) => count > 0)) await pause(50);
+    await pause(50);
+  } finally {
+    delete process.env.ANSWER_CACHE_IN_TESTS;
+    forgetTriageKept();
+    noteWrite();
+  }
+});
+
+test("історію CRM про 130 прийнятих питаємо трьома запитами поруч, а не один за одним", async () => {
+  const contacts = Array.from({ length: 130 }, (_, n) => id(1000 + n));
+  rows.activities = [
+    { id: "a-1", contact_id: contacts[0], type: "linkedin", direction: "outgoing", content: "LinkedIn · Запит на контакт надіслано з акаунта Profile 48" },
+    { id: "a-2", contact_id: contacts[60], type: "linkedin", direction: "outgoing", content: "Добрий день" },
+    { id: "a-3", contact_id: contacts[129], type: "linkedin", direction: "incoming", content: "Вітаю" }
+  ];
+  slow.activities = 30;
+  const answered = new Set();
+  const sides = await crmSides(contacts, { answered });
+  assert.equal(hits.activities, 3);
+  assert.equal(peak.activities, 3, "усі три запити були в дорозі одночасно");
+  assert.equal(answered.size, 130);
+  assert.deepEqual(sides.get(contacts[0]), { ours: false, theirs: false }, "рядок запиту на контакт повідомленням не є");
+  assert.deepEqual(sides.get(contacts[60]), { ours: true, theirs: false });
+  assert.deepEqual(sides.get(contacts[129]), { ours: false, theirs: true });
 });

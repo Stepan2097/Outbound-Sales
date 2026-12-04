@@ -18,7 +18,7 @@
 import { contactEmails } from "../contacts/enrich-crm.mjs";
 import { ALL_CONTACTS, listAllContacts, listFolderContacts, readContact } from "../contacts/store.mjs";
 import { IN_FOLDER, anty, crm, withFolder } from "../warmup/db.mjs";
-import { firstMarks, firstMessageBoard, talkingTo } from "../warmup/first-messages.mjs";
+import { firstMarks, firstMessageBoard, talkingTo, threadsForTriage } from "../warmup/first-messages.mjs";
 import { linkedinSlug } from "../warmup/outreach.mjs";
 
 const PAGE = 100;
@@ -57,7 +57,7 @@ async function writtenSignals({ emailed }) {
   try {
     if (anty.configured()) {
       const accounts = (await anty.from("wl_accounts").select("id").rows()).map((row) => row.id);
-      slugs = new Set([...await talkingTo(accounts)].map((key) => key.split("|")[1]).filter(Boolean));
+      slugs = new Set([...await talkingTo(accounts, await threadsForTriage())].map((key) => key.split("|")[1]).filter(Boolean));
     }
   } catch { /* an unread warm-up hides nobody */ }
   return { slugs, emailed };
@@ -86,7 +86,8 @@ export async function nextContact({ folderId, cursor = 0, skip = [], decisions =
   let friends = [];
   try {
     if (anty.configured()) {
-      const board = await firstMessageBoard(null, { limit: 2000 });
+      // `relaxed`: рішення продавця скидає кеш відповідей, а наступна картка не має чекати на перечитування розмов.
+      const board = await firstMessageBoard(null, { limit: 2000, relaxed: true });
       friends = board.toWrite.filter((row) => row.crmContactId && !accounts.get(row.accountId)?.retired);
     }
   } catch { friends = []; }

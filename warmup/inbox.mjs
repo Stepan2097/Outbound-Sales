@@ -1647,8 +1647,23 @@ export async function syncSummary(accountIds) {
 function threadList(accountId) {
   return cachedAnswer(`threads|${accountId || "*"}`, async () => {
     const [events, { read, synced, contacts }] = await Promise.all([messageEvents({ accountId }), marks(accountId)]);
-    return deriveThreads(events, { readMarks: read, syncedAt: synced, contactMarks: contacts });
+    const threads = deriveThreads(events, { readMarks: read, syncedAt: synced, contactMarks: contacts });
+    if (!accountId) latestList = { at: Date.now(), value: threads };
+    return threads;
   });
+}
+
+// Останній складений список розмов усіх акаунтів і коли його складено. Розбір контактів бере його
+// як є, без копії й без очікування (warmup/first-messages.mjs, `threadsForTriage`): лише читає.
+let latestList = null;
+
+export function latestThreadList() {
+  return latestList;
+}
+
+/** Скласти список розмов, якщо він застарів; копії не робить. */
+export async function touchThreadList() {
+  await threadList(null);
 }
 
 export async function listThreads({ accountId = null, unreadOnly = false } = {}) {

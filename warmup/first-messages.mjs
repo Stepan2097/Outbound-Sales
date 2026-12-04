@@ -1,7 +1,7 @@
 import { anty, crm } from "./db.mjs";
 import { linkedinSlug } from "./outreach.mjs";
 import { ACCEPTED_STATUS, isRequestLine } from "./invites.mjs";
-import { listThreads, readAllRows } from "./inbox.mjs";
+import { latestThreadList, listThreads, readAllRows, touchThreadList } from "./inbox.mjs";
 import { cleanReply, firstThreadKey, repliesOf } from "./outbox.mjs";
 
 /**
@@ -119,31 +119,118 @@ export function conversationSides(threads) {
   return { byContact, bySlug };
 }
 
-/** Скільки контактів питаємо в CRM за раз: довший список не влазить в адресу запиту. */
-const CRM_SIDES_BATCH = 20;
+/** Скільки контактів питаємо в CRM одним запитом і скільки таких запитів ідуть поруч. */
+const CRM_SIDES_BATCH = 50;
+const CRM_SIDES_WAVE = 6;
 
 /**
  * Те саме з історії контакту в CRM: чи є там наше повідомлення LinkedIn і чи писала людина.
  * Рядок «Запит на контакт надіслано» теж лежить там вихідним записом LinkedIn, але його
  * пише сам інструмент, і повідомленням він не є (`isRequestLine`). CRM не відповіла:
  * про цих людей знаємо лише те, що є в розмовах.
+ *
+ * Запити йдуть поруч, хвилями. `answered`: сюди лягають контакти, про яких CRM відповіла.
  */
-export async function crmSides(contactIds) {
+export async function crmSides(contactIds, { answered = null } = {}) {
   const sides = new Map();
   const ids = [...new Set(contactIds.filter(Boolean).map(String))];
-  for (let at = 0; at < ids.length; at += CRM_SIDES_BATCH) {
-    try {
-      const rows = await readAllRows(() => crm.from("activities").select("id,contact_id,direction,content")
-        .eq("type", "linkedin").in("contact_id", ids.slice(at, at + CRM_SIDES_BATCH)).order("id"));
-      for (const row of rows) {
-        const held = sides.get(String(row.contact_id)) || sides.set(String(row.contact_id), { ours: false, theirs: false }).get(String(row.contact_id));
-        if (row.direction === "incoming") held.theirs = true;
-        else if (!isRequestLine(row.content)) held.ours = true;
+  const batches = [];
+  for (let at = 0; at < ids.length; at += CRM_SIDES_BATCH) batches.push(ids.slice(at, at + CRM_SIDES_BATCH));
+  for (let at = 0; at < batches.length; at += CRM_SIDES_WAVE) {
+    await Promise.all(batches.slice(at, at + CRM_SIDES_WAVE).map(async (batch) => {
+      try {
+        const rows = await readAllRows(() => crm.from("activities").select("id,contact_id,direction,content")
+          .eq("type", "linkedin").in("contact_id", batch).order("id"));
+        for (const row of rows) {
+          const key = String(row.contact_id);
+          const held = sides.get(key) || sides.set(key, { ours: false, theirs: false }).get(key);
+          if (row.direction === "incoming") held.theirs = true;
+          else if (!isRequestLine(row.content)) held.ours = true;
+        }
+        if (answered) for (const id of batch) answered.add(id);
+      } catch (error) {
+        console.error(`[first] CRM history: ${error.message}`);
       }
-    } catch (error) {
-      console.error(`[first] CRM history: ${error.message}`);
-    }
+    }));
   }
+  return sides;
+}
+
+/*
+ * Розбір контактів (правка судді 04.12): наступна картка не має чекати, доки сервер перечитає
+ * всі розмови скриньки й історію CRM. Рішення продавця це запис, а запис скидає кеш відповідей
+ * (state/answer-cache.mjs), хоча самих повідомлень він не міняє. Тому для розбору розмови й
+ * історія беруться окремо від того кешу. Розмови: останній список, який сервер уже склав для
+ * будь-якого екрана. Відоме віддається одразу; старше за хвилину оновлюється за спиною, і картка
+ * на це не чекає. Чекає вона лише на історію людей, про яких ще не питали (нові прийняті
+ * запрошення), тож час картки не росте разом з числом прийнятих.
+ */
+const TRIAGE_FRESH_MS = 60_000;
+const TRIAGE_KEPT_MS = 10 * 60_000;
+const KEPT_SIDES_MAX = 20_000;
+let threadsRefreshing = false;
+let sidesRefreshing = false;
+const keptSides = new Map();
+// Тести міняють дані без запису: там нічого не тримаємо (як і кеш відповідей).
+const keeping = () => !process.env.NODE_TEST_CONTEXT || Boolean(process.env.ANSWER_CACHE_IN_TESTS);
+
+/** Для тестів: забути те, що тримається для розбору. */
+export function forgetTriageKept() {
+  const latest = latestThreadList();
+  if (latest) latest.at = 0;
+  threadsRefreshing = false;
+  sidesRefreshing = false;
+  keptSides.clear();
+}
+
+/** Для тестів: зробити все, що тримається для розбору, старшим на `ms`. */
+export function ageTriageKept(ms) {
+  const latest = latestThreadList();
+  if (latest) latest.at -= ms;
+  for (const kept of keptSides.values()) kept.at -= ms;
+}
+
+/** Розмови скриньки для розбору контактів. */
+export async function threadsForTriage() {
+  if (!keeping()) return listThreads();
+  const latest = latestThreadList();
+  const age = latest ? Date.now() - latest.at : Infinity;
+  if (latest && age < TRIAGE_KEPT_MS) {
+    if (age >= TRIAGE_FRESH_MS && !threadsRefreshing) {
+      threadsRefreshing = true;
+      touchThreadList().catch(() => {}).finally(() => { threadsRefreshing = false; });
+    }
+    return latest.value;
+  }
+  await touchThreadList();
+  return latestThreadList()?.value ?? [];
+}
+
+/** Історія контактів у CRM для розбору контактів. */
+export async function sidesForTriage(contactIds) {
+  if (!keeping()) return crmSides(contactIds);
+  const now = Date.now();
+  const sides = new Map();
+  const unknown = [];
+  const aged = [];
+  for (const id of new Set(contactIds.filter(Boolean).map(String))) {
+    const kept = keptSides.get(id);
+    if (!kept || now - kept.at >= TRIAGE_KEPT_MS) { unknown.push(id); continue; }
+    if (kept.side) sides.set(id, kept.side);
+    if (now - kept.at >= TRIAGE_FRESH_MS) aged.push(id);
+  }
+  const learn = async (asked) => {
+    const answered = new Set();
+    const fresh = await crmSides(asked, { answered });
+    if (keptSides.size > KEPT_SIDES_MAX) keptSides.clear();
+    for (const id of answered) keptSides.set(id, { at: Date.now(), side: fresh.get(id) || null });
+    return fresh;
+  };
+  if (aged.length && !sidesRefreshing) {
+    sidesRefreshing = true;
+    learn(aged).catch(() => {}).finally(() => { sidesRefreshing = false; });
+  }
+  if (unknown.length) for (const [id, side] of await learn(unknown)) sides.set(id, side);
   return sides;
 }
 
@@ -188,16 +275,17 @@ export function personOf(row) {
  * Людина, з якою говорить інший наш акаунт, теж уже отримала повідомлення: другий «перший
  * лист» їй не потрібен.
  *
- * `threads`: розмови скриньки, якщо їх уже прочитано (Головна читає їх сама).
+ * `threads`: розмови скриньки, якщо їх уже читають (Головна читає їх сама; можна дати й обіцянку).
+ * `relaxed`: розбір контактів, якому вистачає розмов і історії CRM з невеликим відставанням.
  */
-export async function firstMessageBoard(accountIds, { limit = TO_WRITE_LIMIT, threads = null } = {}) {
+export async function firstMessageBoard(accountIds, { limit = TO_WRITE_LIMIT, threads = null, relaxed = false } = {}) {
   const rows = await acceptedRows(accountIds);
   const ids = [...new Set(rows.map((row) => row.account_id))];
   const [{ drafts, dismissed }, held, queued, history] = await Promise.all([
     firstMarks(rows.map((row) => String(row.id))),
-    threads ?? listThreads(),
+    threads ?? (relaxed ? threadsForTriage() : listThreads()),
     queuedFirsts(accountIds ?? ids),
-    crmSides(rows.map((row) => row.crm_contact_id))
+    (relaxed ? sidesForTriage : crmSides)(rows.map((row) => row.crm_contact_id))
   ]);
   const said = conversationSides(held);
 

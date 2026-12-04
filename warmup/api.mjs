@@ -1047,14 +1047,16 @@ async function homeView(campaigns, writer) {
   const ids = live.map((account) => account.id);
   const names = new Map(described.map((account) => [account.id, account.identity?.name || account.label || "акаунт"]));
 
-  const [outreach, threads, sentToday] = await Promise.all([
+  // Розмови читаються один раз, і воронка перших повідомлень іде поруч з ними, а не після них.
+  const threadsAsked = listThreads();
+  const [outreach, threads, sentToday, board] = await Promise.all([
     // Усі рядки: база віддає тисячу за запит, а конвеєр рахує кожного.
     ids.length ? readAllRows(() => anty.from("wl_outreach").select("id,account_id,status,created_at,responded_at").in("account_id", ids).order("created_at", { ascending: false }).order("id", { ascending: false })) : [],
-    listThreads(),
-    connectDoneToday(ids)
+    threadsAsked,
+    connectDoneToday(ids),
+    // «Написали» й «відповіли» серед прийнятих: з розмов скриньки й історії CRM (таск 18778c2c).
+    firstMessageBoard(ids, { threads: threadsAsked })
   ]);
-  // «Написали» й «відповіли» серед прийнятих: з розмов скриньки й історії CRM (таск 18778c2c).
-  const board = await firstMessageBoard(ids, { threads });
 
   const todayIso = today();
   // `replied`: прийняті, які нам написали, плюс ті, кого розмова вже перевела в `connected`.
