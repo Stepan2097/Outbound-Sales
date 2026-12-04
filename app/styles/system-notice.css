@@ -1,0 +1,7 @@
+/* Смуга для адміна: стан порталу не пишеться на диск (app/core.js renderSystemNotice).
+   Червона й на всю ширину робочої області: це єдине попередження, після якого роботу
+   треба зупинити, тож воно не ховається у значок, як сповіщення про акаунти. */
+.system-notice { display: flex; align-items: flex-start; gap: var(--sp-2); min-width: 0; margin-bottom: var(--sp-3); padding: var(--sp-3) var(--sp-4); border: 1px solid var(--red); border-radius: 10px; background: color-mix(in srgb, var(--red) 14%, var(--surface)); color: var(--ink); }
+.system-notice[hidden] { display: none; }
+.system-notice svg { flex: none; width: 18px; height: 18px; margin-top: 2px; color: var(--red); }
+.system-notice p { margin: 0; min-width: 0; font-size: 13px; line-height: 1.5; overflow-wrap: anywhere; }

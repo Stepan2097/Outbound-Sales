@@ -1,0 +1,123 @@
+#!/usr/bin/env bash
+# Нічна копія тому /data Outbound-Sales: стан робочого простору, журнал пошти, ключ
+# шифрування й усе інше, що лежить поруч. До 04.12.2026 цей том не копіювався зовсім,
+# нічний бекап на сервері покривав лише базу CRM.
+#
+# Що робить:
+#   1. копіює том у тимчасову теку (стан пишеться атомарно, тож копія завжди ціла;
+#      у журналів *.jsonl обрізає недописаний останній рядок);
+#   2. перевіряє, що outbound-state.json у копії читається як JSON-об'єкт: копія
+#      зіпсованого файла копією не вважається, старі копії тоді лишаються на місці;
+#   3. пакує в ${BACKUP_DIR}/outbound-data-РРРР-ММ-ДД.tar.gz (повторний запуск того ж
+#      дня перезаписує копію цього дня);
+#   4. лишає ${KEEP} найновіших копій.
+#
+# Копії лежать поза репозиторієм і поза томом, у теці з правами лише для root: у них
+# є файл ключа .secrets.key, без якого сховища секретів зі стану не розшифрувати.
+# Журнал: journalctl -t outbound-data-backup. Відновлення: README, розділ «Копії даних».
+set -Eeuo pipefail
+
+readonly APP_UUID='ronkmbbm2d6m431vz4l3emdm'
+readonly VOLUME="${OUTBOUND_DATA_VOLUME:-${APP_UUID}-outbound-data}"
+readonly BACKUP_DIR="${OUTBOUND_BACKUP_DIR:-/root/backups/outbound-data}"
+readonly KEEP="${OUTBOUND_BACKUP_KEEP:-14}"
+readonly LOCK_FILE="${OUTBOUND_BACKUP_LOCK_FILE:-/run/lock/outbound-data-backup.lock}"
+readonly STATE_NAME='outbound-state.json'
+readonly JOURNAL_NAME='esp-journal.jsonl'
+
+log() {
+  logger -t outbound-data-backup -- "$*"
+}
+
+fail() {
+  log "FAILED: $*"
+  echo "outbound-data-backup: $*" >&2
+  exit 1
+}
+
+if [[ ! "${KEEP}" =~ ^[1-9][0-9]*$ ]]; then
+  fail "OUTBOUND_BACKUP_KEEP must be a positive number, got '${KEEP}'."
+fi
+
+mkdir -p "$(dirname "${LOCK_FILE}")"
+exec 9>"${LOCK_FILE}"
+flock -n 9 || exit 0
+
+# Звідки копіювати. OUTBOUND_DATA_DIR задає теку напряму (тести, ручний запуск);
+# інакше беремо точку монтування тому в Docker: вона є й тоді, коли контейнер лежить.
+source_dir="${OUTBOUND_DATA_DIR:-}"
+if [[ -z "${source_dir}" ]]; then
+  source_dir="$(docker volume inspect -f '{{ .Mountpoint }}' "${VOLUME}" 2>/dev/null || true)"
+fi
+if [[ -z "${source_dir}" || ! -d "${source_dir}" ]]; then
+  fail "Cannot find the data volume '${VOLUME}'; nothing was copied."
+fi
+if [[ ! -f "${source_dir}/${STATE_NAME}" ]]; then
+  fail "${source_dir} has no ${STATE_NAME}; nothing was copied."
+fi
+
+umask 077
+mkdir -p "${BACKUP_DIR}"
+chmod 700 "${BACKUP_DIR}"
+
+stage="$(mktemp -d "${BACKUP_DIR}/.stage.XXXXXX")"
+cleanup() {
+  rm -rf "${stage}"
+  rm -f "${BACKUP_DIR}"/.outbound-data-*.partial
+}
+trap cleanup EXIT
+
+cp -a "${source_dir}/." "${stage}/"
+# Тимчасові файли атомарного запису (.name.pid.hex.tmp) у копію не йдуть.
+find "${stage}" -type f -name '.*.tmp' -delete
+
+# Журнал дописують рядками; копія могла зачепити рядок посередині запису.
+while IFS= read -r -d '' journal; do
+  if [[ -s "${journal}" && -n "$(tail -c 1 "${journal}")" ]]; then
+    sed -i.torn '$ d' "${journal}"
+    rm -f "${journal}.torn"
+  fi
+done < <(find "${stage}" -type f -name '*.jsonl' -print0)
+
+# jq є на сервері; python3 тут лише запасний, щоб перевірка не зникла разом із jq.
+is_json_object() {
+  if command -v jq >/dev/null 2>&1; then
+    jq -e 'type == "object"' "$1" >/dev/null 2>&1
+  elif command -v python3 >/dev/null 2>&1; then
+    python3 -c 'import json, sys; sys.exit(0 if isinstance(json.load(open(sys.argv[1], encoding="utf8")), dict) else 1)' "$1" >/dev/null 2>&1
+  else
+    fail "Neither jq nor python3 is installed; the copy cannot be checked, nothing was written."
+  fi
+}
+
+if ! is_json_object "${stage}/${STATE_NAME}"; then
+  fail "${STATE_NAME} in the volume is not a JSON object; no archive was written and the older copies were kept."
+fi
+
+stamp="$(date +%F)"
+archive="${BACKUP_DIR}/outbound-data-${stamp}.tar.gz"
+partial="${BACKUP_DIR}/.outbound-data-${stamp}.partial"
+tar -C "${stage}" -czf "${partial}" .
+listing="$(tar -tzf "${partial}")"
+if ! grep -qx "./${STATE_NAME}" <<< "${listing}"; then
+  fail "The archive for ${stamp} does not contain ${STATE_NAME}; the older copies were kept."
+fi
+mv -f "${partial}" "${archive}"
+chmod 600 "${archive}"
+
+journal_note='with the mail journal'
+if ! grep -qx "./${JOURNAL_NAME}" <<< "${listing}"; then
+  journal_note='WITHOUT the mail journal (the volume has none)'
+fi
+
+# Лишаємо KEEP найновіших; імена з датою сортуються як дати.
+removed=0
+while IFS= read -r old; do
+  rm -f "${old}"
+  removed=$((removed + 1))
+done < <(find "${BACKUP_DIR}" -maxdepth 1 -type f -name 'outbound-data-????-??-??.tar.gz' | sort -r | awk -v keep="${KEEP}" 'NR > keep')
+
+kept="$(find "${BACKUP_DIR}" -maxdepth 1 -type f -name 'outbound-data-????-??-??.tar.gz' | wc -l | tr -d ' ')"
+size="$(du -h "${archive}" | awk '{ print $1 }')"
+log "Copied ${source_dir} to ${archive} (${size}) ${journal_note}; ${kept} copies kept, ${removed} removed."
+echo "outbound-data-backup: ${archive} (${size}) ${journal_note}; ${kept} copies kept, ${removed} removed."

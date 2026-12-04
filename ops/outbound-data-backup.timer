@@ -1,0 +1,11 @@
+[Unit]
+Description=Copy the Outbound-Sales data volume every night
+
+[Timer]
+# Наприкінці дня за часом сервера: копія несе дату дня, стан якого в ній лежить.
+# Нічний бекап CRM іде окремо о 03:30 (crontab), вони не перетинаються.
+OnCalendar=*-*-* 23:40:00
+Persistent=true
+
+[Install]
+WantedBy=timers.target

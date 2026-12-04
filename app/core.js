@@ -257,7 +257,7 @@ function renderAuthForm() {
   setText("authEyebrow", bootstrap ? "Створення власника робочого простору" : register ? "Новий акаунт" : recover || reset ? "Відновлення доступу" : "Захищений робочий простір");
   setText("authTitle", bootstrap ? "Налаштувати Outbound OS" : register ? "Реєстрація" : recover ? "Відновити пароль" : reset ? "Вибери новий пароль" : "Вхід");
   setText("authDescription", bootstrap
-    ? "Створи перший адміністраторський акаунт для своєї команди."
+    ? "Створи перший адміністраторський акаунт для своєї команди. Потрібен токен запуску: його задають на сервері у змінній OUTBOUND_BOOTSTRAP_TOKEN."
     : register
       ? "Створи робочий акаунт. Вхід відкриється, коли акаунт підтвердять — якщо його вже підтверджено, ти зайдеш одразу."
       : recover ? "Запитаємо в Supabase захищене посилання для скидання пароля."
@@ -266,6 +266,8 @@ function renderAuthForm() {
   document.querySelector(".auth-email-field").hidden = reset;
   document.querySelector(".auth-password-field").hidden = recover;
   document.querySelector(".auth-confirm-field").hidden = !named && !reset;
+  document.querySelector(".auth-token-field").hidden = !bootstrap;
+  document.getElementById("authTokenInput").required = bootstrap;
   document.getElementById("authEmailInput").required = !reset;
   document.getElementById("authPasswordInput").required = !recover;
   document.getElementById("authConfirmInput").required = named || reset;
@@ -590,10 +592,15 @@ document.getElementById("authForm").addEventListener("submit", async (event) => 
       renderAuthForm();
       return;
     }
-    const endpoint = authMode === "bootstrap" ? "/api/auth/bootstrap" : "/api/auth/login";
-    const result = await api(endpoint, {
+    const bootstrap = authMode === "bootstrap";
+    const result = await api(bootstrap ? "/api/auth/bootstrap" : "/api/auth/login", {
       method: "POST",
-      body: JSON.stringify({ name: document.getElementById("authNameInput").value, email, password })
+      body: JSON.stringify({
+        name: document.getElementById("authNameInput").value,
+        email,
+        password,
+        ...(bootstrap ? { bootstrapToken: document.getElementById("authTokenInput").value } : {})
+      })
     });
     authState = result.auth;
     await enterWorkspace();
@@ -622,6 +629,32 @@ export function setFormValue(id, value) {
  * Б'ється лише поки вкладку видно. Скільки з цього зарахувати — вирішує
  * сервер; тут немає жодного припущення про час.
  */
+/**
+ * Смуга над екраном для адміна: стан порталу не пишеться на диск.
+ *
+ * Сервер кладе попередження у відповідь серцебиття лише адміну й лише поки записи не
+ * проходять (state/write-health.mjs). Перший же вдалий запис прибирає його з відповіді,
+ * і смуга зникає з наступним ударом. Текст каже, що зміни зникнуть після перезапуску:
+ * без цього речення людина бачить свої правки на екрані й не має причини зупинитись.
+ */
+export function renderSystemNotice(alerts) {
+  const host = document.getElementById("systemNotice");
+  if (!host) return;
+  const failed = (Array.isArray(alerts) ? alerts : []).find((alert) => alert?.kind === "state_write_failed");
+  if (!failed) {
+    host.hidden = true;
+    host.textContent = "";
+    host.title = "";
+    return;
+  }
+  const since = failed.since ? new Date(failed.since).toLocaleString("uk-UA", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" }) : "";
+  // Повний текст помилки з шляхами лишається в підказці: у рядку він витісняв головне.
+  host.title = failed.message || "";
+  host.innerHTML = `<i data-lucide="triangle-alert"></i><p><b>Зміни не зберігаються на диск${since ? ` з ${escapeHtml(since)}` : ""}.</b> Усе, що зроблено після цього часу, зникне після перезапуску порталу. Не запускай деплой і напиши в чат розробки. Помилка: ${escapeHtml(failed.code || "ERROR")}, невдалих записів поспіль: ${escapeHtml(String(failed.failures || 1))}.</p>`;
+  host.hidden = false;
+  refreshIcons(host);
+}
+
 function startActivityHeartbeat() {
   try {
     profileTabId = window.sessionStorage.getItem("outboundTabId");
@@ -637,7 +670,9 @@ function startActivityHeartbeat() {
   const beat = () => {
     if (document.visibilityState !== "visible") return;
     if (Date.now() - lastUserActivity > USER_IDLE_MS) return;
-    api("/api/account/heartbeat", { method: "POST", body: JSON.stringify({ tabId: profileTabId }) }).catch(() => {});
+    api("/api/account/heartbeat", { method: "POST", body: JSON.stringify({ tabId: profileTabId }) })
+      .then((beat) => renderSystemNotice(beat?.systemAlerts))
+      .catch(() => {});
   };
   if (!activityListening) {
     activityListening = true;

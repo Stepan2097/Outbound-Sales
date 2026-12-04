@@ -1,0 +1,7 @@
+[Unit]
+Description=Nightly copy of the Outbound-Sales data volume
+After=docker.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/outbound-data-backup

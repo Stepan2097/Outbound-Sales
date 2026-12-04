@@ -288,6 +288,30 @@ Open [http://localhost:4173](http://localhost:4173).
 
 The platform keeps OpenRouter and integration keys server-side in an in-memory encrypted vault. Workspace records persist to the configured state volume, while production credentials should come from Coolify environment variables or a real secret store. If OpenRouter is unavailable, research still produces a conservative deterministic brief and visibly blocks unsupported outreach.
 
+## Стан на диску: копії, відновлення, перший власник
+
+Усе, що портал пам'ятає сам (користувачі, ролі, особисті ключі, рішення по лідах, записи поштових кампаній, журнал пошти), лежить у томі `/data`. Три правила, які його бережуть (таск 462006c3):
+
+**Нічна копія.** `ops/outbound-data-backup` щоночі о 23:40 за часом сервера копіює весь том у `/root/backups/outbound-data/outbound-data-РРРР-ММ-ДД.tar.gz` і лишає 14 найновіших копій. Копія зіпсованого файла стану не пишеться, старі копії тоді лишаються. У копії лежить і файл ключа `.secrets.key`, тому тека копій доступна лише root і в репозиторій не потрапляє. Журнал: `journalctl -t outbound-data-backup`. Копії лежать на тому самому сервері: від втрати сервера вони не рятують.
+
+Встановлення на сервері (один раз, і після кожної зміни скрипта):
+
+```bash
+install -m 755 ops/outbound-data-backup /usr/local/sbin/outbound-data-backup
+install -m 644 ops/outbound-data-backup.service ops/outbound-data-backup.timer /etc/systemd/system/
+systemctl daemon-reload && systemctl enable --now outbound-data-backup.timer
+```
+
+**Відновлення.** Зупинити контейнер порталу, розпакувати потрібну копію в том і запустити знову:
+
+```bash
+tar -xzf /root/backups/outbound-data/outbound-data-РРРР-ММ-ДД.tar.gz -C "$(docker volume inspect -f '{{ .Mountpoint }}' ronkmbbm2d6m431vz4l3emdm-outbound-data)"
+```
+
+**Файл стану, що не читається, зупиняє старт.** Сервер виходить з кодом 1 і пише в лог `[state] Refusing to start`, файла не торкається. Далі або відновлення з копії, або, якщо порожній простір і є метою, файл треба прибрати вбік руками. Невдалий запис стану під час роботи видно в `/health` (`status: "degraded"`, поле `stateWrite`) і червоною смугою в адміна; код відповіді `/health` при цьому лишається 200.
+
+**Перший власник.** `POST /api/auth/bootstrap` працює лише з одноразовим токеном: на сервері задати `OUTBOUND_BOOTSTRAP_TOKEN` (від 24 символів), перезапустити портал і ввести токен у формі створення власника. Використаний токен удруге не діє, після створення власника змінну з оточення варто прибрати.
+
 ## Transcript Webhook
 
 External call systems can POST transcripts to:

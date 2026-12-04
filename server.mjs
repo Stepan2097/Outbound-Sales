@@ -66,6 +66,8 @@ import { postponedDue, runTick, startSequence } from "./esp/sequence.mjs";
 import { pollInboxes } from "./esp/inbound.mjs";
 import { runWarmupTick, warmupMode } from "./esp/mail-warmup.mjs";
 import { createFileOnceSync, writeFileAtomic } from "./state/atomic-write.mjs";
+import { checkBootstrapToken } from "./state/bootstrap-token.mjs";
+import { noteStateWriteFailure, noteStateWriteOk, stateWriteAlert, stateWriteHealth } from "./state/write-health.mjs";
 import { startScheduler } from "./warmup/scheduler.mjs";
 import { serveStaticFile } from "./state/static-files.mjs";
 import { cachedAnswer, noteWrite } from "./state/answer-cache.mjs";
@@ -83,6 +85,9 @@ import { shouldInvalidateContactReads } from "./contacts/invalidation.mjs";
 const root = fileURLToPath(new URL(".", import.meta.url));
 const appRoot = join(root, "app");
 const stateFilePath = process.env.STATE_FILE_PATH || join(root, ".data", "outbound-state.json");
+// Відбитки використаних токенів створення власника: поруч зі станом, але окремим файлом,
+// щоб пережити втрату самого стану (state/bootstrap-token.mjs).
+const bootstrapTokenUsedPath = join(dirname(stateFilePath), ".bootstrap-token.used");
 // The ESP journal lives beside the state, on the same volume, unless told otherwise.
 useJournal(process.env.ESP_JOURNAL_PATH || join(dirname(stateFilePath), "esp-journal.jsonl"));
 // Who did what, by day (triage/work-log.mjs) — beside the state too.
@@ -793,12 +798,7 @@ const server = createServer(async (request, response) => {
   try {
     const url = new URL(request.url ?? "/", `http://${request.headers.host}`);
     if (request.method === "GET" && url.pathname === "/health") {
-      sendJson(response, 200, {
-        status: "ok",
-        app: "outbound-sales-os",
-        runtime: state.openRouterEnabled && state.providerHealth.status === "healthy" ? "openrouter" : "local",
-        checkedAt: new Date().toISOString()
-      });
+      sendJson(response, 200, healthPayload());
       return;
     }
 
@@ -1081,14 +1081,28 @@ for (const signal of ["SIGTERM", "SIGINT"]) {
   });
 }
 
+/**
+ * Відповідь `/health` і `/api/health`.
+ *
+ * Код відповіді лишається 200 навіть тоді, коли стан не пишеться на диск: цим маршрутом
+ * Docker вирішує, чи живий контейнер, і 503 зняв би портал з проксі саме тоді, коли
+ * людям треба побачити попередження й зупинитись. Помилку несе тіло: `status` стає
+ * `degraded`, а `stateWrite` каже, з якого часу записи не проходять і з яким кодом.
+ */
+function healthPayload() {
+  const stateWrite = stateWriteHealth();
+  return {
+    status: stateWrite.ok ? "ok" : "degraded",
+    app: "outbound-sales-os",
+    runtime: state.openRouterEnabled && state.providerHealth.status === "healthy" ? "openrouter" : "local",
+    stateWrite,
+    checkedAt: new Date().toISOString()
+  };
+}
+
 async function handleApi(request, response, url) {
   if (request.method === "GET" && url.pathname === "/api/health") {
-    sendJson(response, 200, {
-      status: "ok",
-      app: "outbound-sales-os",
-      runtime: state.openRouterEnabled && state.providerHealth.status === "healthy" ? "openrouter" : "local",
-      checkedAt: new Date().toISOString()
-    });
+    sendJson(response, 200, healthPayload());
     return;
   }
 
@@ -1103,8 +1117,18 @@ async function handleApi(request, response, url) {
       sendJson(response, 409, { error: "Власник робочого простору вже створений. Просто увійди." });
       return;
     }
+    // Порожній список користувачів буває не лише на першому запуску (зник файл стану, не
+    // підключився том), тож власника створює лише той, хто має одноразовий токен з
+    // оточення сервера: state/bootstrap-token.mjs.
+    if (rejectRateLimited(request, response, "bootstrap", authRateLimits.registerPerIp)) return;
     const body = await readJson(request);
+    const gate = checkBootstrapToken(body.bootstrapToken || request.headers["x-bootstrap-token"], { usedPath: bootstrapTokenUsedPath });
+    if (!gate.ok) {
+      sendJson(response, gate.status, { error: gate.error });
+      return;
+    }
     const result = await createWorkspaceUser(body, { role: "admin", bootstrap: true });
+    await gate.burn();
     setAuthSessionCookies(request, response, result.session);
     sendJson(response, 201, { auth: publicAuthStatus({ user: result.user, profile: result.profile }) });
     return;
@@ -2093,7 +2117,11 @@ async function handleApi(request, response, url) {
   // decided here, not by the caller — see recordUserHeartbeat.
   if (request.method === "POST" && url.pathname === "/api/account/heartbeat") {
     const body = await readJson(request).catch(() => ({}));
-    sendJson(response, 200, recordUserHeartbeat(request.auth.profile, { tabId: body?.tabId }));
+    const beat = recordUserHeartbeat(request.auth.profile, { tabId: body?.tabId });
+    // Адмін дізнається про невдалий запис стану з того ж удару, без окремого опитування:
+    // смуга вгорі з'являється за хвилину й зникає після першого вдалого запису.
+    const stateAlert = request.auth.profile?.role === "admin" ? stateWriteAlert() : null;
+    sendJson(response, 200, stateAlert ? { ...beat, systemAlerts: [stateAlert] } : beat);
     // The same beat keeps the person's CRM session open: one working time for
     // both apps, overlaps not added (triage/crm-sessions.mjs, 23.10).
     beatCrmSession(request.auth.profile);
@@ -5837,15 +5865,28 @@ function moveCampaignsToFivePings() {
   return moved;
 }
 
+/**
+ * Файл стану, який є, але не читається, зупиняє старт.
+ *
+ * Раніше така помилка лише лягала рядком у журнал подій: сервер піднімався на
+ * початкових даних, а перший же запис клав їх поверх файла. Користувачі, ролі, особисті
+ * ключі й рішення по лідах зникали без жодного сигналу, а порожній список користувачів
+ * відкривав маршрут створення власника. Тепер процес виходить з кодом 1 до того, як
+ * почне слухати порт, і файла не торкається: його можна відновити з нічної копії
+ * (ops/outbound-data-backup) або прибрати вбік, якщо порожній простір і є метою.
+ * Файла немає зовсім: це перший запуск, старт іде як раніше.
+ */
 async function loadPersistentWorkspaceState() {
   if (!existsSync(stateFilePath)) return;
   try {
     const saved = JSON.parse(await readFile(stateFilePath, "utf8"));
+    if (!saved || typeof saved !== "object" || Array.isArray(saved)) throw new Error("the file does not hold a workspace state object");
     applyPersistentWorkspaceState(saved);
-    addEvent("system", "Workspace memory loaded from persistent storage.");
   } catch (error) {
-    addEvent("system", `Workspace memory could not be loaded: ${error instanceof Error ? error.message : "unknown error"}.`);
+    console.error(`[state] Refusing to start: ${stateFilePath} exists but cannot be loaded as workspace state (${error instanceof Error ? error.message : "unknown error"}). The file was left untouched. Restore it from a backup or move it aside to start with an empty workspace.`);
+    process.exit(1);
   }
+  addEvent("system", "Workspace memory loaded from persistent storage.");
 }
 
 function applyPersistentWorkspaceState(saved = {}) {
@@ -6392,7 +6433,10 @@ async function writeWorkspaceStateNow() {
         knowledgeDatabase: nonSecretIntegrationSettings(state.integrations.knowledgeDatabase)
       }
     }, null, 2));
+    noteStateWriteOk();
   } catch (error) {
+    // Крім консолі: /health стає degraded, адмін бачить смугу вгорі (state/write-health.mjs).
+    noteStateWriteFailure(error);
     console.error("Could not persist workspace memory:", error instanceof Error ? error.message : error);
   }
 }
