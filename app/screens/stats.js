@@ -68,7 +68,9 @@ function funnelHtml(steps, people) {
   const top = Math.max(...steps.map((step) => step.count), 1);
   return `<section class="stats-section">
     <div class="stats-section-head"><h3>1. Воронка роботи за період</h3>
-      <select id="statsUser" aria-label="Лідген"><option value="all">Усі лідгени</option>${people.map((person) => `<option value="${escapeAttr(person.id)}"${stats.user === person.id ? " selected" : ""}>${escapeHtml(person.email)}</option>`).join("")}</select>
+      ${authState?.user?.role === "admin"
+        ? `<select id="statsUser" aria-label="Лідген"><option value="all">Усі лідгени</option>${people.map((person) => `<option value="${escapeAttr(person.id)}"${stats.user === person.id ? " selected" : ""}>${escapeHtml(person.email)}</option>`).join("")}</select>`
+        : '<span class="stats-subtle">Лише твої цифри</span>'}
     </div>
     <div class="panel stats-funnel">
       ${steps.map((step) => {
@@ -87,7 +89,7 @@ function funnelHtml(steps, people) {
 function dealsHtml(deals) {
   const tile = (label, value, tone = "") => `<div class="panel stats-deal"><p>${label}</p><b class="${tone}">${value}</b></div>`;
   return `<section class="stats-section"><h3>2. Угоди та результат</h3>
-    <div class="stats-deals">${tile("Won", number(deals.won), "is-up")}${tile("Lost", number(deals.lost), "is-down")}${tile("Сума Won", money(deals.revenue))}${tile("Середній чек Won", money(deals.average))}</div>
+    <div class="stats-deals">${tile("Won", number(deals.won), "is-up")}${tile("Lost", number(deals.lost), "is-down")}${deals.revenue === null ? "" : `${tile("Сума Won", money(deals.revenue))}${tile("Середній чек Won", money(deals.average))}`}</div>
   </section>`;
 }
 

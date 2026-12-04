@@ -205,17 +205,20 @@ export async function workFunnel({ crm, start, end, who = null }) {
 }
 
 /** The whole page, read from the CRM. `crm` — the REST client (warmup/db.mjs). */
-export async function crmStats({ crm, anty = null, preset, from, to, user = "all", now = Date.now(), workEntries = [], accountLeadgens = {}, inboxLabels = {} }) {
+export async function crmStats({ crm, anty = null, preset, from, to, user = "all", only = null, now = Date.now(), workEntries = [], accountLeadgens = {}, inboxLabels = {} }) {
   const range = statsRange({ preset, from, to, now });
   const { current, previous } = rangeInstants(range);
-  const who = /^[0-9a-f-]{36}$/i.test(String(user)) ? user : null;
+  // `only`: id людини в CRM, якій показуємо лише її власні цифри (продавець). Воронка
+  // рахується про неї, а в переліку людей, таблиці команди й «по днях» лишається один рядок.
+  const who = only || (/^[0-9a-f-]{36}$/i.test(String(user)) ? user : null);
   const rpc = (name, args) => crm.rpc(name, args).rows();
   const span = (r) => ({ p_start: r.start, p_end: r.end });
   const [funnelNow, funnelBefore, volumesNow, volumesBefore, breakdown, details, daily, profiles] = await Promise.all([
     rpc("get_funnel_counts", { ...span(current), p_user: who }),
     rpc("get_funnel_counts", { ...span(previous), p_user: who }),
-    rpc("get_deal_volumes", { start_date: current.start, end_date: current.end }),
-    rpc("get_deal_volumes", { start_date: previous.start, end_date: previous.end }),
+    // Дохід рахується лише по всій компанії (функція не знає людини), тож для `only` його не питаємо.
+    only ? [] : rpc("get_deal_volumes", { start_date: current.start, end_date: current.end }),
+    only ? [] : rpc("get_deal_volumes", { start_date: previous.start, end_date: previous.end }),
     rpc("get_user_activity_breakdown", span(current)),
     rpc("get_user_channel_details", span(current)),
     rpc("get_user_daily_performance", span(current)),
@@ -230,18 +233,19 @@ export async function crmStats({ crm, anty = null, preset, from, to, user = "all
   ]);
   const funnel = funnelFrom(funnelNow[0] || {});
   const before = funnelFrom(funnelBefore[0] || {});
+  const shown = only ? profiles.filter((profile) => String(profile.id) === String(only)) : profiles;
   const revenue = Number(volumesNow[0]?.won) || 0;
   const prevRevenue = Number(volumesBefore[0]?.won) || 0;
   const won = stageCount(funnel, "won");
   return {
     range: { ...range, zone: STATS_ZONE },
     user: who || "all",
-    people: profiles.map((profile) => ({ id: profile.id, email: profile.email })).sort((left, right) => String(left.email).localeCompare(String(right.email))),
-    kpis: kpisFrom(funnel, before, revenue, prevRevenue),
+    people: shown.map((profile) => ({ id: profile.id, email: profile.email })).sort((left, right) => String(left.email).localeCompare(String(right.email))),
+    kpis: kpisFrom(funnel, before, revenue, prevRevenue).filter((item) => !only || item.key !== "revenue"),
     funnel,
     work,
-    deals: { won, lost: stageCount(funnel, "lost"), revenue, average: won ? revenue / won : 0 },
-    team: withTime(teamFrom(profiles, breakdown, details), time),
-    daily: dailyFrom(profiles, daily)
+    deals: { won, lost: stageCount(funnel, "lost"), revenue: only ? null : revenue, average: only ? null : won ? revenue / won : 0 },
+    team: withTime(teamFrom(shown, breakdown, details), time),
+    daily: dailyFrom(shown, daily)
   };
 }

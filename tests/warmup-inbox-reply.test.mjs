@@ -9,6 +9,7 @@ import {
 } from "../warmup/outbox.mjs";
 import { DEFAULT_STRATEGY } from "../warmup/strategy.mjs";
 import { replyDraftStore } from "../warmup/reply-drafts.mjs";
+import { FOREIGN_ACCOUNT_WRITE } from "../warmup/account-owner.mjs";
 
 /**
  * Replies written on the Inbox screen, and what becomes of them.
@@ -20,6 +21,8 @@ import { replyDraftStore } from "../warmup/reply-drafts.mjs";
  * the person took the reply back.
  */
 
+// Хто може писати від імені акаунта (таск 12e044b4): сервер передає це завжди, тест за потреби.
+let mayWriteAs = null;
 const rows = {};
 const refuse = {};
 // How many requests the stub was asked, as `METHOD table`.
@@ -131,7 +134,8 @@ async function call({ method, path, body = null }) {
     sendJson: (_response, status, payload) => { captured = { status, payload }; },
     readJson: async () => body,
     campaigns: { read: () => [], readTargeting: () => null, write: async () => {}, products: () => [] },
-    replyDrafts
+    replyDrafts,
+    mayWriteAs
   });
   return captured;
 }
@@ -197,6 +201,7 @@ test.after(async () => {
 
 test.beforeEach(() => {
   draftState = {};
+  mayWriteAs = null;
   for (const table of Object.keys(refuse)) delete refuse[table];
   for (const key of Object.keys(hits)) delete hits[key];
   delete process.env.INBOX_REPLIES_PER_DAY;
@@ -259,6 +264,24 @@ test("розмова з нашим повідомленням, де людина
   assert.equal((await openThread()).reply.canWrite, true);
   const answer = await reply("Нагадую про себе");
   assert.equal(answer.status, 201);
+  assert.equal(events("outbox.queued").length, 1);
+});
+
+test("з чужого акаунта відповісти не можна: 403, у черзі нічого, акаунт і розмову навіть не читали", async () => {
+  await store([OURS, THEIRS]);
+  for (const key of Object.keys(hits)) delete hits[key];
+  mayWriteAs = (accountId) => accountId !== "acc-1";
+  const refused = await reply("Дякую за відповідь!");
+  assert.equal(refused.status, 403);
+  assert.equal(refused.payload.success, false);
+  assert.equal(refused.payload.error, FOREIGN_ACCOUNT_WRITE);
+  assert.equal(events("outbox.queued").length, 0, "у черзі відповідей з'явився рядок");
+  assert.deepEqual(hits, {}, "відмова має прийти до будь-якого читання бази");
+
+  // Той, хто веде акаунт, відповідає як раніше.
+  mayWriteAs = (accountId) => accountId === "acc-1";
+  const allowed = await reply("Дякую за відповідь!");
+  assert.equal(allowed.status, 201);
   assert.equal(events("outbox.queued").length, 1);
 });
 

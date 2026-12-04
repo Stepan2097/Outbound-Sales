@@ -5,6 +5,7 @@ import { createServer } from "node:http";
 import test from "node:test";
 
 import { handleWarmupApi } from "../warmup/api.mjs";
+import { FOREIGN_ACCOUNT_WRITE } from "../warmup/account-owner.mjs";
 import { forgetAdoptionFolder } from "../warmup/people.mjs";
 import { TO_WRITE_LIMIT } from "../warmup/first-messages.mjs";
 import { DEFAULT_STRATEGY } from "../warmup/strategy.mjs";
@@ -35,6 +36,8 @@ function fakeWriter({ ready = true, text = (contact) => `Hi ${contact.name}, tha
   };
 }
 
+// Хто може писати від імені акаунта (таск 12e044b4): сервер передає це завжди, тест за потреби.
+let mayWriteAs = null;
 const rows = {};
 const refuse = {};
 // How many requests the stub was asked, as `METHOD table`.
@@ -143,7 +146,8 @@ async function call({ method, path, body = null }) {
     sendJson: (_response, status, payload) => { captured = { status, payload }; },
     readJson: async () => body,
     campaigns: { read: () => campaignList, readTargeting: () => null, write: async () => {}, products: () => [], leadCampaignFor: async () => leadCampaign },
-    writer
+    writer,
+    mayWriteAs
   });
   return captured;
 }
@@ -209,6 +213,7 @@ test.after(async () => {
 
 
 test.beforeEach(() => {
+  mayWriteAs = null;
   for (const table of Object.keys(refuse)) delete refuse[table];
   for (const key of Object.keys(hits)) delete hits[key];
   delete process.env.INBOX_REPLIES_PER_DAY;
@@ -391,6 +396,20 @@ test("дві одночасні вимоги однієї чернетки — �
 });
 
 // ── Надіслати ─────────────────────────────────────────────────────────────
+
+test("перше повідомлення з чужого акаунта: 403 з тим самим текстом, що й відповідь, у черзі нічого", async () => {
+  // o-1 запрошував acc-1, o-3 запрошував acc-2; той, хто просить, веде лише acc-2.
+  mayWriteAs = (accountId) => accountId === "acc-2";
+  const refused = await ask("first-messages/send", { outreachId: "o-1", text: "Hi Person, thanks for connecting!" });
+  assert.equal(refused.status, 403);
+  assert.equal(refused.payload.error, FOREIGN_ACCOUNT_WRITE);
+  assert.equal(events("outbox.queued").length, 0, "у черзі з'явився рядок");
+
+  const own = await ask("first-messages/send", { outreachId: "o-3", text: "Hi Person, thanks for connecting!" });
+  assert.equal(own.status, 201);
+  assert.equal(events("outbox.queued").length, 1);
+  assert.equal(events("outbox.queued")[0].account_id, "acc-2");
+});
 
 test("«Надіслати» ставить перше повідомлення в чергу акаунта — і агент отримує його з профілем людини", async () => {
   const sent = await ask("first-messages/send", { outreachId: "o-1", text: "Hi Person, thanks for connecting!" });

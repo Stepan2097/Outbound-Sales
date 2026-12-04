@@ -1,3 +1,5 @@
+import { FOREIGN_ACCOUNT_WRITE } from "../warmup/account-owner.mjs";
+
 /**
  * Outbound як конектор для ChatGPT (і будь-якого клієнта MCP) — власник 27.11: «щоб чат гпт
  * підключався до оутбаун і мав можливість писати листи людям через лінкедин … дати таку
@@ -290,7 +292,7 @@ export function mcpServer({ call, allowed, version = "1" }) {
     },
 
     async send_message(args) {
-      if (!allowed(args.account_id)) return fail("Цей акаунт веде інша людина — писати з нього не можна.");
+      if (!allowed(args.account_id)) return fail(FOREIGN_ACCOUNT_WRITE);
       if (!text(args.text)) return fail("Порожнє повідомлення.");
       const answer = await call("/api/warmup/inbox/reply", {
         method: "POST",

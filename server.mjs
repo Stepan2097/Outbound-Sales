@@ -24,6 +24,7 @@ import { LINKEDIN_POSTS_ACTOR, SIGNAL_MODEL, SIGNAL_WINDOW_DAYS, collectSignals,
 import { GOOD_REPLY_LABELS, coldReplyTelegram, coldReplyText, digestDue, digestText, freshReplies, leadgenTelegram, replyText, troubleText } from "./triage/leadgen-notify.mjs";
 import { readWindow, reportRange, REPORT_PERIODS, teamReport } from "./triage/team-report.mjs";
 import { accountAlerts, requestRecheck } from "./triage/account-alerts.mjs";
+import { leadsAccount } from "./warmup/account-owner.mjs";
 import { addSendsToDays, contactKeyOf, contactWork, dayActivity, dayOf, daysAround, linkedinSends, logWork, useWorkLog, withLinkedinSends, workEntries, workUsers } from "./triage/work-log.mjs";
 import { checkEmail } from "./contacts/email-check.mjs";
 import { contactEmails, crmPatch } from "./contacts/enrich-crm.mjs";
@@ -812,7 +813,7 @@ const server = createServer(async (request, response) => {
         return;
       }
       const key = presentedToken(request) || cleanText(url.searchParams.get("key") || "");
-      const auth = key.startsWith(TOKEN_PREFIX) ? tokenAuth(key) : { refused: "Потрібен особистий ключ Outbound (Налаштування → ChatGPT)." };
+      const auth = key.startsWith(TOKEN_PREFIX) ? await tokenAuth(key) : { refused: "Потрібен особистий ключ Outbound (Налаштування → ChatGPT)." };
       if (auth.refused) {
         sendJson(response, 401, { jsonrpc: "2.0", id: null, error: { code: -32001, message: auth.refused } });
         return;
@@ -1099,6 +1100,60 @@ function healthPayload() {
     checkedAt: new Date().toISOString()
   };
 }
+/** Маршрути, екрани яких прибрано 08.10: див. запобіжник у handleApi перед /api/openrouter/key. */
+const LEGACY_ADMIN_ROUTES = new Set([
+  "/api/openrouter/key",
+  "/api/openrouter/configure",
+  "/api/openrouter/revoke",
+  "/api/openrouter/test",
+  "/api/openrouter/sync",
+  "/api/models/toggle",
+  "/api/tasks/update",
+  "/api/budgets/update",
+  "/api/provider-rule/update",
+  "/api/products/select",
+  "/api/products/teach",
+  "/api/products/upsert",
+  "/api/products/brief",
+  "/api/products/delete",
+  "/api/products/examples",
+  "/api/products/knowledge",
+  "/api/learning/examples",
+  "/api/knowledge/feed",
+  "/api/learning/retrain",
+  "/api/products/sync-mcp",
+  "/api/integrations/mcp/configure",
+  "/api/integrations/apify/configure",
+  "/api/integrations/contact-enrichment/configure",
+  "/api/integrations/crm/configure",
+  "/api/integrations/transcripts/configure",
+  "/api/integrations/data/configure",
+  "/api/tasks/run",
+  "/api/crm/import-leads",
+  "/api/assistant/task",
+  "/api/agents/run",
+  "/api/agents/pipeline",
+  "/api/prospects/intelligence/analyze",
+  "/api/prospects/intelligence/review",
+  "/api/prospects/policy-decision",
+  "/api/prospects/intelligence/create-task",
+  "/api/icp/seeds/import",
+  "/api/icp/lookalike-json",
+  "/api/icp/lookalike-search",
+  "/api/prospects/import",
+  "/api/prospects/enrich",
+  "/api/research/jobs",
+  "/api/prospects/contacts/approval",
+  "/api/scoring/retrain",
+  "/api/prospects/linkedin-target",
+  "/api/prospects/prepare",
+  "/api/prospects/stage",
+  "/api/prospects/remove",
+  "/api/prospects/interaction",
+  "/api/follow-up-tasks/complete",
+  "/api/prospects/call-analysis"
+]);
+const LEGACY_ADMIN_PREFIX = "/api/research/jobs/";
 
 async function handleApi(request, response, url) {
   if (request.method === "GET" && url.pathname === "/api/health") {
@@ -1330,6 +1385,8 @@ async function handleApi(request, response, url) {
       network: linkedinNetwork,
       inboxLabels,
       replyDrafts,
+      // Відповідь і перше повідомлення ставить у чергу лише той, хто веде акаунт, або адмін.
+      mayWriteAs: (accountId) => leadsAccount(request.auth?.profile, state.accountLeadgens, accountId),
       onReply: announceReply,
       onTrouble: announceTrouble,
       onNetwork: async (account, people) => {
@@ -1836,8 +1893,14 @@ async function handleApi(request, response, url) {
   // «Статистика» — та сама, що в CRM, з тих самих функцій бази (triage/crm-stats.mjs, 23.10).
   if (request.method === "GET" && url.pathname === "/api/stats") {
     if (!warmupCrm.configured()) return sendJson(response, 503, { error: "CRM не підключено." });
+    // Чужі цифри бачить лише адміністратор. Продавцю параметр ?user= не дає нічого:
+    // воронка, таблиця команди й «по днях» рахуються лише про нього самого, а доходу
+    // компанії у відповіді немає.
+    const statsAdmin = request.auth?.profile?.role === "admin";
+    const statsOwn = statsAdmin ? null : String((await crmProfileOf(request.auth?.profile?.email))?.id || "");
+    if (!statsAdmin && !statsOwn) return sendJson(response, 403, { error: "Статистика відкриється, коли твій акаунт буде серед користувачів CRM." });
     try {
-      sendJson(response, 200, await cachedAnswer(`stats|${request.auth?.profile?.email || ""}|${url.search}`, async () => crmStats({
+      sendJson(response, 200, await cachedAnswer(`stats|${request.auth?.profile?.email || ""}|${statsOwn || "all"}|${url.search}`, async () => crmStats({
         crm: warmupCrm,
         anty: warmupAnty,
         // The work funnel (30.10): invites by account → lead-gen, qualified from the inbox's AI labels.
@@ -1846,7 +1909,8 @@ async function handleApi(request, response, url) {
         preset: cleanText(url.searchParams.get("preset") || ""),
         from: cleanText(url.searchParams.get("from") || ""),
         to: cleanText(url.searchParams.get("to") || ""),
-        user: cleanText(url.searchParams.get("user") || "all"),
+        user: statsAdmin ? cleanText(url.searchParams.get("user") || "all") : statsOwn,
+        only: statsOwn,
         // What people did in Outbound counts as working time too (27.10).
         workEntries: await workEntries()
       })));
@@ -2186,6 +2250,25 @@ async function handleApi(request, response, url) {
     await logAdmin(request, "user_removed", { email: String(body.email || body.userId || "") });
     sendJson(response, 200, result);
     return;
+  }
+
+  // ── Старі маршрути: лише адміністратор і лише із сесії браузера ───────────
+  // Екрани цих маршрутів прибрано 08.10, самі маршрути лишились і до 04.12 не питали
+  // роль: продавець міг замінити ключ моделі, вимкнути ліміт бюджету, спрямувати ключ
+  // CRM на свою адресу. Жоден екран і жоден інструмент MCP їх не кличе, тож тут одна
+  // перевірка на весь перелік (LEGACY_ADMIN_ROUTES). Особистий ключ не проходить навіть
+  // адмінський: він живе в адресі конектора ChatGPT чи Claude, а ці дії міняють ключі й
+  // гроші. Новий маршрут у цьому блоці без рядка в переліку ламає тест
+  // tests/access-holes.test.mjs.
+  if (LEGACY_ADMIN_ROUTES.has(url.pathname) || url.pathname.startsWith(LEGACY_ADMIN_PREFIX)) {
+    if (request.auth?.profile?.role !== "admin") {
+      sendJson(response, 403, { error: "Ця дія доступна лише адміністратору робочого простору." });
+      return;
+    }
+    if (request.auth?.accessToken === "personal-key") {
+      sendJson(response, 403, { error: "Ця дія не виконується особистим ключем: увійди в портал як адміністратор." });
+      return;
+    }
   }
 
   if (request.method === "POST" && url.pathname === "/api/openrouter/key") {
@@ -2829,7 +2912,15 @@ async function handleApi(request, response, url) {
 
   if (request.method === "POST" && url.pathname === "/api/integrations/data/configure") {
     const body = await readJson(request);
-    state.integrations.supabase.url = normalizeUrl(body.supabaseUrl || state.integrations.supabase.url);
+    // Збережений ключ на нову адресу не йде: цей маршрут одразу перевіряє з'єднання, тобто
+    // шле ключ туди, куди вказав запит. Нова адреса бази приймається лише разом із новим ключем.
+    const askedSupabaseUrl = normalizeUrl(body.supabaseUrl || state.integrations.supabase.url);
+    const bringsSupabaseKey = typeof body.supabaseApiKey === "string" && Boolean(body.supabaseApiKey.trim());
+    if (askedSupabaseUrl !== normalizeUrl(state.integrations.supabase.url) && state.supabaseVault && !bringsSupabaseKey) {
+      sendJson(response, 400, { error: "Нова адреса бази приймається лише разом із новим ключем: збережений ключ на іншу адресу не надсилається." });
+      return;
+    }
+    state.integrations.supabase.url = askedSupabaseUrl;
     if (typeof body.supabaseApiKey === "string" && body.supabaseApiKey.trim()) {
       state.supabaseVault = encryptSecret(body.supabaseApiKey.trim());
       state.integrations.supabase.keyMetadata = {
@@ -3413,7 +3504,8 @@ async function handleApi(request, response, url) {
     state.integrations.transcripts.status = "receiving_calls";
     addEvent("call", `${prospect.name} call transcript ingested from ${source}.`);
     await writePersistentWorkspaceState();
-    sendJson(response, 200, publicState());
+    // Провайдеру транскриптів досить підтвердження: раніше сюди йшов увесь стан робочого простору.
+    sendJson(response, 200, { ok: true, prospectId: prospect.id });
     return;
   }
 
@@ -4885,11 +4977,15 @@ async function loginWorkspaceUser(emailValue, passwordValue, options = {}) {
  * as that person — the same profile, role and limits as their browser session. Null when the
  * request carries no such key; a key that is unknown or whose person is gone is refused.
  */
-function tokenAuth(presented) {
+async function tokenAuth(presented) {
   const row = tokenRow(state.apiTokens, presented);
   if (!row) return { refused: "Ключ не підходить — його відкликали або він неправильний." };
   const profile = state.users.find((user) => user.id === row.userId);
   if (!profile || profile.status === "disabled") return { refused: "Людину, якій видано цей ключ, у робочому просторі вимкнено." };
+  // Те саме правило, що й для сесії браузера (admitWorkspaceUser): кого прибрали з
+  // користувачів CRM, той більше не в команді. Раніше ключ цього не питав і жив далі.
+  // Список CRM тримається хвилину, тож ключ гасне не пізніше ніж за хвилину після видалення.
+  if (await goneFromCrm(profile.email)) return { refused: "Людини, якій видано цей ключ, більше немає серед користувачів CRM." };
   // When it was last used, said on the Settings screen; written at most once a minute.
   const now = Date.now();
   if (!row.lastUsedAt || now - Date.parse(row.lastUsedAt) > 60_000) {
@@ -4907,7 +5003,7 @@ function presentedToken(request) {
 async function authenticateApiRequest(request, response, options = {}) {
   const presented = presentedToken(request);
   if (presented) {
-    const auth = tokenAuth(presented);
+    const auth = await tokenAuth(presented);
     if (auth.refused) {
       if (options.optional) return null;
       sendJson(response, 401, { error: auth.refused });
@@ -5053,14 +5149,38 @@ async function findSupabaseUserByEmail(emailValue) {
  */
 let crmProfileCache = { at: 0, byEmail: new Map() };
 let crmBaseHasPeople = false;
+// Скільки тримається список користувачів CRM: хвилина, якщо CRM_PROFILE_CACHE_MS не задано.
+// Стеля п'ять хвилин: за цей час має згаснути вхід і особистий ключ того, кого прибрали з CRM.
+const crmProfileCacheMs = (() => {
+  const asked = Number(process.env.CRM_PROFILE_CACHE_MS);
+  return process.env.CRM_PROFILE_CACHE_MS && Number.isFinite(asked) && asked >= 0 ? Math.min(asked, 300_000) : 60_000;
+})();
 
-async function crmProfilesByEmail({ maxAgeMs = 60000 } = {}) {
+async function crmProfilesByEmail({ maxAgeMs = crmProfileCacheMs } = {}) {
   if (Date.now() - crmProfileCache.at < maxAgeMs) return crmProfileCache.byEmail;
   const rows = await supabaseRestRows("profiles", "id,email,role,approval_status,last_sign_in_at");
   const byEmail = new Map(rows.map((row) => [cleanText(row.email || "").toLowerCase(), row]));
   crmProfileCache = { at: Date.now(), byEmail };
   crmBaseHasPeople = crmBaseHasPeople || byEmail.size > 0;
   return byEmail;
+}
+
+/**
+ * Чи людини з цією поштою вже немає серед користувачів CRM. Інша адреса тієї самої
+ * скриньки рахується тією самою людиною. CRM, що не читається або читається порожньою,
+ * нікого не закриває. Одне правило для сесії браузера й особистого ключа.
+ */
+async function goneFromCrm(email) {
+  const crmByEmail = await crmProfilesByEmail().catch(() => null);
+  return Boolean(crmByEmail?.size) && ![...crmByEmail.keys()].some((known) => mailboxKey(known) === mailboxKey(email));
+}
+
+/** Рядок цієї людини в користувачах CRM (за скринькою), або null. */
+async function crmProfileOf(email) {
+  const crmByEmail = await crmProfilesByEmail().catch(() => null);
+  if (!crmByEmail?.size) return null;
+  for (const [known, row] of crmByEmail) if (mailboxKey(known) === mailboxKey(email)) return row;
+  return null;
 }
 
 /** What this person's role here would be, going by what they are in the CRM. */
@@ -5085,10 +5205,7 @@ async function admitWorkspaceUser(user, defaults = {}) {
     // Another address of a CRM member's own mailbox still counts. «Pending»
     // there does not lock out a person already inside. A CRM that cannot be
     // read, or reads empty, locks nobody out.
-    const crmByEmail = await crmProfilesByEmail().catch(() => null);
-    if (crmByEmail?.size && ![...crmByEmail.keys()].some((known) => mailboxKey(known) === mailboxKey(email))) {
-      throw apiError("Цього акаунта більше немає серед користувачів CRM.", 403);
-    }
+    if (await goneFromCrm(email)) throw apiError("Цього акаунта більше немає серед користувачів CRM.", 403);
     return existing;
   }
   const crm = (await crmProfilesByEmail()).get(email) || null;

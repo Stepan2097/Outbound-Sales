@@ -77,7 +77,11 @@ async function startServer({ savedState = null, env = {} } = {}) {
         headers,
         body: JSON.stringify(body || {})
       });
-      return { status: response.status, payload: await response.json() };
+      const answer = await response.json();
+      if (response.status !== 200) return { status: response.status, payload: answer };
+      // Вебхук відповідає лише підтвердженням (таск 12e044b4): провайдеру транскриптів стан
+      // робочого простору не потрібен. Що змінилось, тест читає так, як це читає екран.
+      return { status: 200, ack: answer, payload: await (await fetch(`${origin}/api/state`)).json() };
     },
     async stop() {
       if (child.exitCode === null && child.signalCode === null) child.kill("SIGTERM");
@@ -135,7 +139,7 @@ test("вебхук знаходить ліда за іменем і компан
   const server = await startServer({ savedState: { version: 1, prospects: [lead], interactions: [] } });
   try {
     await server.configureTranscripts();
-    const { status, payload } = await server.transcript({
+    const { status, payload, ack } = await server.transcript({
       name: "Daria Lysenko",
       company: "Portside Games",
       transcript: agreedCall,
@@ -143,6 +147,7 @@ test("вебхук знаходить ліда за іменем і компан
       callId: "aircall-7781"
     });
     assert.equal(status, 200);
+    assert.deepEqual(ack, { ok: true, prospectId: "lead-call" }, "вебхук має відповісти підтвердженням, а не станом робочого простору");
 
     const prospect = payload.prospects.find((item) => item.id === "lead-call");
     assert.equal(prospect.callAnalysis.source, "aircall");

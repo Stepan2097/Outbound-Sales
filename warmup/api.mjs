@@ -1,3 +1,4 @@
+import { FOREIGN_ACCOUNT_WRITE } from "./account-owner.mjs";
 import { LABELS as INBOX_LABELS, LABEL_ORDER as INBOX_LABEL_ORDER } from "./inbox-labels.mjs";
 import { scenarioForPrompt } from "./scenarios.mjs";
 import { diagnoseScreen, explainFailure } from "./diagnose.mjs";
@@ -1329,7 +1330,10 @@ const RECHECK_REFUSALS = {
   expired: "Посилання застаріло — дочекайся наступного повідомлення в групі."
 };
 
-export async function handleWarmupApi({ request, response, url, sendJson, readJson, campaigns: campaignStore, writer = null, network = null, onReply = null, onNetwork = null, onTrouble = null, inboxLabels = null, replyDrafts = null }) {
+export async function handleWarmupApi({ request, response, url, sendJson, readJson, campaigns: campaignStore, writer = null, network = null, onReply = null, onNetwork = null, onTrouble = null, inboxLabels = null, replyDrafts = null, mayWriteAs = null }) {
+  // `mayWriteAs(accountId)`: чи може той, хто просить, писати від імені цього акаунта
+  // (warmup/account-owner.mjs). Сервер передає його завжди; без нього (прямі виклики в
+  // тестах цього модуля) обмеження немає.
   const path = url.pathname.replace(/^\/api\/warmup/, "") || "/";
   const method = request.method;
 
@@ -1551,6 +1555,8 @@ export async function handleWarmupApi({ request, response, url, sendJson, readJs
       if (!body) return fail(response, sendJson, 400, "Некоректне тіло JSON");
       const row = await acceptedRow(String(body.outreachId || ""));
       if (!row) return fail(response, sendJson, 404, "Ця людина вже не серед тих, хто прийняв і мовчить.");
+      // Перше повідомлення йде від акаунта, що надсилав запит: писати з нього може лише той, хто його веде.
+      if (mayWriteAs && !mayWriteAs(row.account_id)) return fail(response, sendJson, 403, FOREIGN_ACCOUNT_WRITE);
       if (!linkedinSlug(row.person_linkedin)) return fail(response, sendJson, 409, "У цієї людини немає посилання на профіль — агентові нема куди йти.");
       const account = await loadAccount(row.account_id);
       const door = await replyDoor(account);
@@ -3413,6 +3419,8 @@ export async function handleWarmupApi({ request, response, url, sendJson, readJs
       const accountId = String(body.accountId || "");
       const threadKey = String(body.threadKey || "");
       if (!accountId || !threadKey) return fail(response, sendJson, 400, "Відповіді потрібні accountId і threadKey");
+      // До читання акаунта й розмови: чужий accountId не має дізнатись навіть, чи такий є.
+      if (mayWriteAs && !mayWriteAs(accountId)) return fail(response, sendJson, 403, FOREIGN_ACCOUNT_WRITE);
 
       const account = await loadAccount(accountId);
       if (!account) return fail(response, sendJson, 404, "Акаунт не знайдено");
