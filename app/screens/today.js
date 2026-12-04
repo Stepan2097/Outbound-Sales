@@ -875,7 +875,8 @@ function queueHtml() {
 /* ── розмови без контакту CRM (таск bed7dfa3, аудит А6) ─────────────────────
    Лід написав останнім, а людини немає в CRM: пінг живе на контакті, тож такої розмови в
    черзі не було зовсім. Тут вона стоїть окремим блоком; «Прив'язати» шукає чи створює
-   контакт, і розмова одразу стає у «Відповіді» звичайним пінгом. */
+   контакт, і розмова одразу стає у «Відповіді» звичайним пінгом. Це стосується відповідей за останні
+   14 днів (WINDOW_DAYS у triage/pings.mjs): на старішу пінг не ставиться (рішення Марка 04.12). */
 
 const UNLINKED_FRESH_DAYS = 30;
 const unlinkedKey = (row) => `${row.accountId}|${row.threadKey}`;
@@ -918,7 +919,7 @@ function unlinkedHtml() {
   const fresh = rows.filter((row) => Date.parse(row.lastAt || "") >= freshAfter);
   const old = rows.filter((row) => !fresh.includes(row));
   const body = today.unlinkedOpen
-    ? `<p class="today-unlinked-note">Лід написав останнім, але людини немає в CRM, тому нагадування тут не ставиться. Прив'яжіть контакт, і розмова стане у «Відповіді».</p>
+    ? `<p class="today-unlinked-note">Лід написав останнім, але людини немає в CRM, тому нагадування тут не ставиться. Прив'яжіть контакт: розмова, де лід писав за останні 14 днів, стане у «Відповіді». На старішу нагадування не ставиться, відповідайте з самої розмови.</p>
       ${fresh.map(unlinkedRowHtml).join("")}
       ${old.length && !today.unlinkedOld
         ? `<button type="button" class="text-button today-unlinked-more" data-today="unlinked-old">Показати старіші за ${UNLINKED_FRESH_DAYS} днів (${old.length})</button>`
