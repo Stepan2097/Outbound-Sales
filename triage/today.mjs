@@ -9,7 +9,9 @@
 import { anyCampaignOf, campaignSkippedUntil, campaignsByContact, leadCampaignById, leadCampaigns } from "./lead-campaigns.mjs";
 import { anty, crm } from "../warmup/db.mjs";
 import { cachedAnswer } from "../state/answer-cache.mjs";
-import { listThreads, readThread } from "../warmup/inbox.mjs";
+import { listThreads, readThread, tieThread } from "../warmup/inbox.mjs";
+import { adoptable } from "../warmup/people.mjs";
+import { loadAccount } from "../warmup/store.mjs";
 import { repliesOf, sameText } from "../warmup/outbox.mjs";
 import { acceptedRows, firstMarks } from "../warmup/first-messages.mjs";
 import { INVITE_ACCEPTED } from "../warmup/invites.mjs";
@@ -239,7 +241,32 @@ export async function gatherDialogs() {
     // (таск fca90a3a); свої кроки (у «Зміна ролі» — 5 і 10) лишаються її.
     state.steps = ownCampaignSteps(campaign.silentSteps);
   }
-  return { states, accounts, at: new Date() };
+  return { states, accounts, unlinked: unlinkedThreads(threads, accounts), at: new Date() };
+}
+
+/**
+ * Розмови без контакту CRM, де останнє слово за лідом (таск bed7dfa3, аудит А6).
+ *
+ * Пінг живе на контакті, тож у такої розмови його бути не може, і відповідь ліда лишалась
+ * без жодного нагадування: на 04.12 таких 57. Черга показує їх окремим блоком «Без контакту
+ * CRM» з кнопкою прив'язки; після прив'язки звірка ставить звичайний пінг «Відповісти».
+ * `hasProfile`: посилання на профіль у розмові є, прив'язати можна одним натиском; без
+ * нього посилання дає людина.
+ */
+export function unlinkedThreads(threads, accounts = new Map()) {
+  return threads
+    .filter((thread) => !thread.crmContactId && thread.lastMessage?.direction === "in")
+    .map((thread) => ({
+      accountId: thread.accountId,
+      accountName: accounts.get(thread.accountId) || null,
+      threadKey: thread.threadKey,
+      name: thread.participant?.name || "",
+      headline: thread.participant?.headline || "",
+      hasProfile: adoptable(thread.participant),
+      preview: String(thread.lastMessage.body || "").slice(0, 200),
+      lastAt: thread.lastMessage.at || thread.lastStoredAt || null
+    }))
+    .sort((left, right) => ms(right.lastAt) - ms(left.lastAt));
 }
 
 /* ── задачі CRM ──────────────────────────────────────────────────────────── */
@@ -575,8 +602,10 @@ function campaignOf(campaignId) {
 
 /** Відкриті пінги лідгена (адмін — усіх), розкладені по блоках «Сьогодні». */
 export async function todayList({ viewerId, viewerEmail = "", scope = "mine", now = new Date() }) {
-  if (!pingsConfigured()) return { configured: false, blocks: { replies: [], overdue: [], today: [], first: [] }, later: [], newContactsAllowed: true };
+  if (!pingsConfigured()) return { configured: false, blocks: { replies: [], overdue: [], today: [], first: [] }, later: [], unlinked: [], newContactsAllowed: true };
   const gathered = await freshGather();
+  // Розмови без контакту: лідген бачить ті, що на його акаунтах, адмін в «Усі» бачить усі.
+  const unlinked = (gathered?.unlinked || []).filter((thread) => scope === "all" || leadgenOf(thread.accountId) === viewerId);
   const open = await allRows(() => {
     const query = crm.from("tasks").select(TASK_COLUMNS).eq("queue", PING_QUEUE).eq("completed", false);
     return (scope !== "all" ? query.eq("assigned_to", viewerId) : query).order("due_date", { ascending: true }).order("id");
@@ -602,7 +631,7 @@ export async function todayList({ viewerId, viewerEmail = "", scope = "mine", no
   const holding = new Set(open.filter((task) => heldReply(task) && replyHoldOf(emails.get(task.assigned_to))).map((task) => task.id));
   const loadDays = items.map((item) => (item.dueDay && item.dueDay < today && holding.has(item.pingId) ? today : item.dueDay)).filter((day) => day && day >= today);
   return {
-    configured: true, today, scope, blocks, later,
+    configured: true, today, scope, blocks, later, unlinked,
     load: { capacity, days: loadAhead(loadDays, { today }), moved },
     notLeadBases: NOT_LEAD_BASES, backlogDays: BACKLOG_DAYS,
     newContactsAllowed: newContactsAllowed(blocks),
@@ -1001,6 +1030,28 @@ export async function handleTodayApi({ request, response, url, sendJson, readJso
       }
       reconcileSoon(500);
       sendJson(response, 200, { capacity: next, replyHold: hold, defaultCapacity: DEFAULT_CAPACITY });
+      return true;
+    }
+    // Розмова без контакту CRM (блок «Без контакту CRM»): прив'язати до контакту, щоб у неї
+    // з'явився пінг. Пише той, хто веде акаунт, або адміністратор.
+    if (request.method === "POST" && path === "/api/today/tie") {
+      const body = await readJson(request);
+      const accountId = String(body?.accountId || "");
+      const threadKey = String(body?.threadKey || "");
+      if (!accountId || !threadKey) throw refuse("Потрібні accountId і threadKey розмови.", 400);
+      if (!isAdmin && leadgenOf(accountId) !== viewer.id) throw refuse("Цей акаунт веде інша людина.", 403);
+      const account = await loadAccount(accountId);
+      if (!account) throw refuse("Акаунт не знайдено.", 404);
+      const tied = await tieThread({ account, threadKey, link: typeof body?.link === "string" ? body.link.slice(0, 300) : "" });
+      if (!tied.ok) {
+        sendJson(response, tied.status, { error: tied.error, needsLink: Boolean(tied.needsLink) });
+        return true;
+      }
+      // Одразу звірка: розмова тепер має контакт, і їй належить пінг «Відповісти».
+      // Звірка, що вже йшла, могла прочитати розмови до прив'язки: дочекатись її і звірити наново.
+      if (running) await running.catch(() => {});
+      await freshGather({ force: true });
+      sendJson(response, 200, { ok: true, contactId: tied.contactId, created: tied.created, crmUrl: `${CRM_CONTACT_URL}/contacts/${tied.contactId}` });
       return true;
     }
     if (request.method === "POST" && path === "/api/today/not-lead") {

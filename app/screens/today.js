@@ -285,6 +285,8 @@ const today = {
   drafts: new Map(),
   // Бекліг старих відповідей (таск cdfe0440): вибрані пінги й чи йде дія пачкою.
   backlogPick: new Set(), backlogBusy: false,
+  // Розмови без контакту CRM (таск bed7dfa3): чи розгорнуто блок і старіші, і яку розмову прив'язуємо.
+  unlinkedOpen: false, unlinkedOld: false, tie: { key: "", link: "", ask: false, busy: false, error: "" },
   // Етап 2/6: відкриті діалоги з 01.08 (адмін).
   imports: null, importOpen: false, importError: "", importPick: new Set(), importEdits: new Map(), importAssignee: "", importBusy: false, importTimer: null,
   // Коли нагадувати тим, хто мовчить (власник 20.10: «зробити ці поля редагованими»).
@@ -718,13 +720,88 @@ function queueHtml() {
         ${data.later.map((item) => `<div class="today-later-row"><span>${escapeHtml(item.name)}</span><span>${escapeHtml(item.reasonTitle)} · ${escapeHtml(dayLabel(item.dueDay, data.today))}</span></div>`).join("")}
       </details>`
     : "";
-  if (blocks || later) return `${blocks}${later}`;
+  const unlinked = unlinkedHtml();
+  if (blocks || later || unlinked) return `${blocks}${later}${unlinked}`;
   if ((today.search.trim() || today.account) && allItems().length) return `<p class="today-empty">За цим пошуком чи акаунтом у черзі нікого. <button type="button" data-today="clear-filter">Показати всіх</button></p>`;
   // Адмін у «Мої» з порожнім списком — пінги команди лежать в «Усі» (аудит 16.10, P2).
   if (data.canSeeAll && today.scope === "mine") {
     return `<p class="today-empty">Ваших пінгів сьогодні немає. Пінги лідгенів — у «Усі». <button type="button" data-today="scope" data-scope="all">Показати пінги команди</button></p>`;
   }
   return `<p class="today-empty">Сьогодні все розібрано.</p>`;
+}
+
+/* ── розмови без контакту CRM (таск bed7dfa3, аудит А6) ─────────────────────
+   Лід написав останнім, а людини немає в CRM: пінг живе на контакті, тож такої розмови в
+   черзі не було зовсім. Тут вона стоїть окремим блоком; «Прив'язати» шукає чи створює
+   контакт, і розмова одразу стає у «Відповіді» звичайним пінгом. */
+
+const UNLINKED_FRESH_DAYS = 30;
+const unlinkedKey = (row) => `${row.accountId}|${row.threadKey}`;
+
+function visibleUnlinked() {
+  const terms = today.search.toLowerCase().split(/\s+/).filter(Boolean);
+  return (today.data?.unlinked || []).filter((row) => (!today.account || row.accountId === today.account)
+    && terms.every((term) => [row.name, row.headline, row.preview, row.accountName].join(" ").toLowerCase().includes(term)));
+}
+
+function unlinkedRowHtml(row) {
+  const key = unlinkedKey(row);
+  const mine = today.tie.key === key;
+  const when = row.lastAt ? new Date(row.lastAt).toLocaleDateString("uk-UA", { day: "2-digit", month: "2-digit", year: "2-digit" }) : "";
+  const ids = `data-account="${escapeAttr(row.accountId)}" data-thread="${escapeAttr(row.threadKey)}"`;
+  return `<div class="today-unlinked-row">
+    <div class="today-unlinked-who">
+      <span class="today-unlinked-top"><strong>${escapeHtml(row.name || "Без імені")}</strong><span>${escapeHtml(when)}</span></span>
+      ${row.headline ? `<span class="today-unlinked-headline">${escapeHtml(row.headline)}</span>` : ""}
+      <span class="today-unlinked-preview">${escapeHtml(row.preview)}</span>
+      ${!today.account && row.accountName ? `<span class="warmup-thread-account">${escapeHtml(row.accountName)}</span>` : ""}
+    </div>
+    <div class="today-unlinked-acts">
+      <button type="button" class="text-button" data-today="unlinked-open" ${ids}>Розмова</button>
+      <button type="button" data-today="unlinked-tie" ${ids} data-profile="${row.hasProfile ? "1" : ""}" ${mine && today.tie.busy ? "disabled" : ""} title="${row.hasProfile ? "Знайти цю людину в CRM за її профілем LinkedIn або створити контакт" : "Потрібне посилання на профіль LinkedIn цієї людини"}">${mine && today.tie.busy ? "Прив'язую…" : row.hasProfile ? "Додати в CRM" : "Прив'язати"}</button>
+    </div>
+    ${mine && today.tie.ask ? `<form class="today-unlinked-form" data-today-tie ${ids}>
+      <input type="url" data-today-tie-link value="${escapeAttr(today.tie.link)}" placeholder="https://www.linkedin.com/in/…" aria-label="Посилання на профіль LinkedIn цієї людини" required />
+      <button type="submit" class="primary-button" ${today.tie.busy ? "disabled" : ""}>Прив'язати</button>
+    </form>` : ""}
+    ${mine && today.tie.error ? `<p class="today-unlinked-error">${escapeHtml(today.tie.error)}</p>` : ""}
+  </div>`;
+}
+
+function unlinkedHtml() {
+  if (today.blockFilter) return "";
+  const rows = visibleUnlinked();
+  if (!rows.length) return "";
+  const freshAfter = Date.now() - UNLINKED_FRESH_DAYS * 86400000;
+  const fresh = rows.filter((row) => Date.parse(row.lastAt || "") >= freshAfter);
+  const old = rows.filter((row) => !fresh.includes(row));
+  const body = today.unlinkedOpen
+    ? `<p class="today-unlinked-note">Лід написав останнім, але людини немає в CRM, тому нагадування тут не ставиться. Прив'яжіть контакт, і розмова стане у «Відповіді».</p>
+      ${fresh.map(unlinkedRowHtml).join("")}
+      ${old.length && !today.unlinkedOld
+        ? `<button type="button" class="text-button today-unlinked-more" data-today="unlinked-old">Показати старіші за ${UNLINKED_FRESH_DAYS} днів (${old.length})</button>`
+        : old.map(unlinkedRowHtml).join("")}`
+    : "";
+  return `<section class="today-unlinked">
+    <button type="button" class="today-unlinked-head" data-today="unlinked-toggle" aria-expanded="${today.unlinkedOpen}">Без контакту CRM <span class="today-count">${rows.length}</span></button>
+    ${body}
+  </section>`;
+}
+
+async function tieUnlinked(accountId, threadKey, link = "") {
+  const key = `${accountId}|${threadKey}`;
+  today.tie = { key, link, ask: Boolean(link) || today.tie.ask, busy: true, error: "" };
+  render();
+  try {
+    await api("/api/today/tie", { method: "POST", body: JSON.stringify({ accountId, threadKey, link }) });
+    today.tie = { key: "", link: "", ask: false, busy: false, error: "" };
+    // Розмова тепер має контакт: черга перечитується, і вона стоїть у «Відповідях».
+    await openToday({ keepSelection: true });
+  } catch (error) {
+    if (error?.name === "AbortError") return;
+    today.tie = { key, link, ask: true, busy: false, error: error.message || "Не вдалося прив'язати контакт." };
+    render();
+  }
 }
 
 /** Уся розмова тими самими бульбашками, що в «Усіх розмовах» (19.10, В1). */
@@ -1128,6 +1205,10 @@ document.addEventListener("input", (event) => {
     today.stepsNote = "";
     return;
   }
+  if (event.target?.dataset?.todayTieLink !== undefined && event.target.closest?.("#todayRoot")) {
+    today.tie.link = event.target.value;
+    return;
+  }
   if (event.target?.id === "todaySearch") {
     today.search = event.target.value;
     // Лише список: поле пошуку не перемальовується, курсор лишається на місці.
@@ -1174,6 +1255,21 @@ document.addEventListener("click", (event) => {
     return void (contactId && showContactCard(contactId));
   }
   if (act === "cancel-reply") return void cancelReply(target.dataset.reply);
+  if (act === "unlinked-toggle") {
+    today.unlinkedOpen = !today.unlinkedOpen;
+    return render();
+  }
+  if (act === "unlinked-old") {
+    today.unlinkedOld = true;
+    return render();
+  }
+  if (act === "unlinked-open") return void showWarmupInboxThread(target.dataset.account, target.dataset.thread);
+  if (act === "unlinked-tie") {
+    // Посилання на профіль у розмові є: один натиск. Немає: спершу поле для посилання.
+    if (target.dataset.profile) return void tieUnlinked(target.dataset.account, target.dataset.thread);
+    today.tie = { key: `${target.dataset.account}|${target.dataset.thread}`, link: "", ask: true, busy: false, error: "" };
+    return render();
+  }
   if (act === "filter-toggle") {
     today.filterOpen = !today.filterOpen;
     return render();
@@ -1387,6 +1483,12 @@ document.addEventListener("change", (event) => {
 });
 
 document.addEventListener("submit", (event) => {
+  if (event.target?.matches?.("#todayRoot [data-today-tie]")) {
+    event.preventDefault();
+    const link = String(today.tie.link || "").trim();
+    if (link) void tieUnlinked(event.target.dataset.account, event.target.dataset.thread, link);
+    return;
+  }
   if (!event.target?.matches?.("#todayRoot [data-today-steps]")) return;
   event.preventDefault();
   void saveSteps();

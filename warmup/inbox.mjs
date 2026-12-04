@@ -138,11 +138,12 @@ export const BODY_LIMIT = 4000;
 export const TRUNCATION_MARKER = "… [truncated]";
 
 /**
- * How many message events one listing reads.
+ * Скільки рядків просить одне читання, що не гортається: повідомлення однієї розмови чи
+ * однієї людини. База віддає не більше тисячі, хоч би що тут стояло.
  *
- * Grouping happens in memory because there is no index to group by, so this is
- * the ceiling that keeps a panel painting. It is a limit on events rather than
- * on threads: twenty busy conversations can outweigh two hundred quiet ones.
+ * До 04.12.2026 це була ще й стеля списку розмов: він будувався з останніх 4 000 подій по
+ * всіх акаунтах разом, і коли подій стало 5 418, сто з гаком старих розмов тихо зникли зі
+ * списку й зі стану пінгів. Список розмов і позначки тепер читаються повністю (`readAllRows`).
  */
 export const LISTING_LIMIT = 4000;
 
@@ -761,6 +762,50 @@ export async function adoptWaitingThreads(account, { now = new Date(), folderIds
     console.error("[warmup] adding people to the CRM failed:", error.message);
   }
   return result;
+}
+
+/**
+ * Прив'язати одну розмову до контакту CRM за словом людини (черга «В роботі», блок
+ * «Без контакту CRM», таск bed7dfa3).
+ *
+ * Розмова без контакту не має пінга: пінг живе на контакті. Сама вона прив'язується лише
+ * під час читання вхідних акаунта й лише коли агент прочитав посилання на профіль
+ * (`adoptWaitingThreads`). На 04.12 поза цим лишалась 61 розмова, у 57 з них останнє слово
+ * за лідом: у 41 немає посилання, 20 лежать на акаунті, що вже не читає вхідні.
+ *
+ * Тут те саме, що робить автоматика, але для однієї розмови й одразу: знайти контакт із
+ * цим профілем або створити новий, записати прив'язку, перенести переписку в хронологію
+ * контакту (один раз, за це відповідає облік копій). `link` потрібен, коли посилання на
+ * профіль у розмові немає: його дає людина.
+ */
+export async function tieThread({ account, threadKey, link = "", folderIds = [], now = new Date() }) {
+  const [events, marked, approaches] = await Promise.all([
+    messageEvents({ accountId: account.id, threadKey }), marks(account.id), outreachRowsOf([account.id])
+  ]);
+  const [thread] = deriveThreads(events, { contactMarks: marked.contacts });
+  if (!thread) return { ok: false, status: 404, error: "Розмову не знайдено." };
+  if (thread.crmContactId) return { ok: true, contactId: thread.crmContactId, created: false, already: true };
+
+  const given = String(link || "").trim();
+  if (given && !/linkedin\.com\/in\//i.test(given)) {
+    return { ok: false, status: 400, error: "Потрібне посилання на особистий профіль LinkedIn: linkedin.com/in/…" };
+  }
+  const participant = given ? { ...thread.participant, slug: linkedinSlug(given), memberProfile: true } : thread.participant;
+  // Людина, якій цей акаунт сам надсилав запит: її контакт уже відомий з прогріву.
+  const approached = matchOutreachRow(approaches, participant)?.crm_contact_id || null;
+  if (!approached && !adoptable(participant)) {
+    return { ok: false, status: 400, needsLink: true, error: "У цій розмові немає посилання на профіль людини: вставте посилання на її профіль LinkedIn." };
+  }
+
+  let tied = null;
+  await oneCopyAtATime(account.id, async () => {
+    tied = approached ? { contactId: String(approached), created: false } : await tieToContact(participant, { folderIds, account });
+    await markContact(account.id, thread.threadKey, tied.contactId);
+    const rows = await storedInThread(account.id, thread.threadKey);
+    const entries = oncePerRow(rows.map((row) => lineEntry(row, accountName(account)))).sort(byConversation);
+    await copyToCrm({ accountId: account.id, contactId: tied.contactId, entries, now });
+  });
+  return { ok: true, contactId: tied.contactId, created: tied.created, already: false };
 }
 
 /**
@@ -1441,71 +1486,125 @@ export function byUnreadThenNewest(left, right) {
 }
 
 /**
- * One read is paged: the database hands back at most a thousand rows whatever
- * the limit says, so a single LISTING_LIMIT read was quietly a thousand-row read
- * (16.10: a month of one busy account filled it, and the other accounts' older
- * threads fell off the «Вхідні» list).
+ * Сторінка читання. База віддає не більше тисячі рядків, хоч би який ліміт стояв у запиті,
+ * тож одне читання на 4 000 було насправді читанням на тисячу (16.10: місяць одного
+ * завантаженого акаунта заповнив її, і старі розмови решти акаунтів випали зі списку).
  */
 export const EVENT_PAGE = 500;
+/** Скільки сторінок питаємо одночасно, коли перша прийшла повною. */
+export const PAGE_WAVE = 8;
+/** Запобіжник від бази, що не зважає на зсув: мільйон рядків, далі читання зупиняється з помилкою в журналі. */
+const MAX_PAGES = 2000;
 
-async function pagedMessageEvents({ accountId = null, threadKey = null } = {}) {
+/**
+ * Усі рядки запиту, скільки б їх не було.
+ *
+ * `build()` щоразу дає новий запит з однозначним порядком (час і id). Перша сторінка йде
+ * сама: більшість читань на ній і закінчується. Далі сторінки питаються поруч, хвилею по
+ * `wave`, доки одна не прийде короткою: на проді 5 418 подій так читаються за 0,6 с проти
+ * 1,1 с, коли ті самі сторінки йшли одна за одною і зупинялись на 4 000.
+ *
+ * Рядок, що з'явився під час читання, зсуває решту на один, і той самий рядок тоді
+ * приходить на двох сторінках: повтори відсіюються за `id`. Порядок рядків зберігається.
+ */
+export async function readAllRows(build, { page = EVENT_PAGE, wave = PAGE_WAVE } = {}) {
   const found = [];
-  for (let offset = 0; offset < LISTING_LIMIT; offset += EVENT_PAGE) {
-    const size = Math.min(EVENT_PAGE, LISTING_LIMIT - offset);
-    let query = anty.from("wl_events").select("account_id,type,meta,created_at").in("type", MESSAGE_TYPES);
-    if (accountId) query = query.eq("account_id", accountId);
-    if (threadKey) query = query.eq("meta->>threadKey", threadKey);
-    const page = await query.order("created_at", { ascending: false }).order("id", { ascending: false })
-      .offset(offset).limit(size).rows();
-    found.push(...page);
-    // Short: the end. Longer than asked: a server that ignored the limit already sent everything.
-    if (page.length !== size) break;
+  const seen = new Set();
+  const take = (rows) => {
+    let fresh = 0;
+    for (const row of rows) {
+      const id = row?.id;
+      if (id !== undefined && id !== null) {
+        if (seen.has(id)) continue;
+        seen.add(id);
+      }
+      found.push(row);
+      fresh += 1;
+    }
+    return fresh;
+  };
+
+  const first = await build().limit(page).rows();
+  take(first);
+  // Коротша: це кінець. Довша за прохану: база не зважила на ліміт і вже віддала все.
+  if (first.length !== page) return found;
+
+  for (let at = 1; at < MAX_PAGES; at += wave) {
+    const pages = await Promise.all(Array.from({ length: wave }, (_, index) =>
+      build().offset((at + index) * page).limit(page).rows()));
+    let fresh = 0;
+    let ended = false;
+    for (const rows of pages) {
+      fresh += take(rows);
+      if (rows.length !== page) ended = true;
+    }
+    // Нічого нового: база віддає ту саму сторінку на кожен зсув, далі читати нема чого.
+    if (ended || !fresh) return found;
   }
+  console.error(`[warmup] readAllRows зупинилось на ${found.length} рядках: база не віддає короткої сторінки.`);
   return found;
 }
 
+/** Усі події повідомлень: по всіх акаунтах, одного акаунта чи однієї розмови. Найновіші перші. */
 async function messageEvents({ accountId = null, threadKey = null } = {}) {
-  const events = await pagedMessageEvents({ accountId, threadKey });
-  if (accountId || threadKey || events.length < LISTING_LIMIT) return events;
-  // The cap was reached: the newest events all belong to the busy accounts. An
-  // account none of them came from reads its own, so a quiet login still shows.
-  const seen = new Set(events.map((event) => event.account_id));
-  const accounts = await anty.from("wl_accounts").select("id").rows();
-  for (const { id } of accounts) {
-    if (!seen.has(id)) events.push(...await pagedMessageEvents({ accountId: id }));
+  return readAllRows(() => {
+    let query = anty.from("wl_events").select("id,account_id,type,meta,created_at").in("type", MESSAGE_TYPES);
+    if (accountId) query = query.eq("account_id", accountId);
+    if (threadKey) query = query.eq("meta->>threadKey", threadKey);
+    return query.order("created_at", { ascending: false }).order("id", { ascending: false });
+  });
+}
+
+/**
+ * Коли кожен акаунт востаннє читав вхідні.
+ *
+ * Потрібен один рядок на акаунт, а позначок синхронізації тисячі (на 04.12 їх 3 576, і
+ * щодня стає на півсотні більше), тож усі вони не читаються. Одна сторінка найновіших
+ * покриває акаунти, що працюють; акаунт, якого на ній немає (давно стоїть), питається
+ * окремо, одним рядком. Раніше такий акаунт виглядав як той, що ніколи не читав вхідні.
+ */
+async function syncMarks(accountId = null) {
+  const synced = new Map();
+  if (accountId) {
+    const at = await lastSyncedAt(accountId);
+    if (at) synced.set(accountId, at);
+    return synced;
   }
-  return events;
+  const size = EVENT_PAGE * 2;
+  const rows = await anty.from("wl_events").select("account_id,created_at").eq("type", SYNCED_TYPE)
+    .order("created_at", { ascending: false }).limit(size).rows();
+  for (const row of rows) {
+    if (row.account_id && !synced.has(row.account_id)) synced.set(row.account_id, row.created_at);
+  }
+  if (rows.length < size) return synced;
+  const accounts = await anty.from("wl_accounts").select("id").rows();
+  await Promise.all(accounts.filter(({ id }) => !synced.has(id)).map(async ({ id }) => {
+    const at = await lastSyncedAt(id);
+    if (at) synced.set(id, at);
+  }));
+  return synced;
 }
 
 /** The newest read mark per thread, the newest sync per account, and the newest contact each thread was tied to. */
 async function marks(accountId = null) {
   const read = new Map();
-  const synced = new Map();
   const contacts = new Map();
 
-  let readQuery = anty.from("wl_events").select("account_id,meta,created_at").eq("type", READ_TYPE);
-  let syncQuery = anty.from("wl_events").select("account_id,meta,created_at").eq("type", SYNCED_TYPE);
-  let contactQuery = anty.from("wl_events").select("account_id,meta,created_at").eq("type", CONTACT_TYPE);
-  if (accountId) {
-    readQuery = readQuery.eq("account_id", accountId);
-    syncQuery = syncQuery.eq("account_id", accountId);
-    contactQuery = contactQuery.eq("account_id", accountId);
-  }
-
-  const [readRows, syncRows, contactRows] = await Promise.all([
-    readQuery.order("created_at", { ascending: false }).limit(LISTING_LIMIT).rows(),
-    syncQuery.order("created_at", { ascending: false }).limit(LISTING_LIMIT).rows(),
-    contactQuery.order("created_at", { ascending: false }).limit(LISTING_LIMIT).rows()
-  ]);
+  // Прочитання й прив'язки читаються всі: одним запитом база віддавала лише тисячу
+  // найновіших, а прив'язок на 04.12 уже 927. За тисячею старі розмови відв'язались би
+  // від своїх контактів CRM і втратили б пінги.
+  const allOf = (type) => readAllRows(() => {
+    let query = anty.from("wl_events").select("id,account_id,meta,created_at").eq("type", type);
+    if (accountId) query = query.eq("account_id", accountId);
+    return query.order("created_at", { ascending: false }).order("id", { ascending: false });
+  });
+  const [readRows, synced, contactRows] = await Promise.all([allOf(READ_TYPE), syncMarks(accountId), allOf(CONTACT_TYPE)]);
 
   // Newest first, so the first mark seen for a key is the one that counts.
   for (const row of readRows) {
     if (!row.account_id || !row.meta?.threadKey) continue;
     const key = threadId(row.account_id, row.meta.threadKey);
     if (!read.has(key)) read.set(key, row.created_at);
-  }
-  for (const row of syncRows) {
-    if (row.account_id && !synced.has(row.account_id)) synced.set(row.account_id, row.created_at);
   }
   for (const row of contactRows) {
     if (!row.account_id || !row.meta?.threadKey || !row.meta?.crmContactId) continue;
@@ -1525,7 +1624,7 @@ async function marks(accountId = null) {
  * otherwise, and only one of them needs somebody to go and fix something.
  */
 export async function syncSummary(accountIds) {
-  const { synced } = await marks();
+  const synced = await syncMarks();
   const times = accountIds.map((id) => synced.get(id)).filter(Boolean);
   return {
     accountsTotal: accountIds.length,

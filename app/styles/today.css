@@ -96,6 +96,22 @@
 .today-later-row { display: flex; justify-content: space-between; gap: 8px; padding: 4px 2px; font-size: 12.5px; color: var(--muted); }
 .today-later-row span:first-child { color: var(--ink); overflow-wrap: anywhere; }
 
+/* Розмови без контакту CRM (таск bed7dfa3): окремий блок під чергою. */
+.today-unlinked { display: flex; flex-direction: column; gap: 8px; margin-top: 6px; }
+.today-unlinked-head { align-self: flex-start; border: 0; background: none; padding: 2px 0; cursor: pointer; color: var(--amber); font-size: 12.5px; font-weight: 600; }
+.today-unlinked-note { margin: 0; color: var(--muted); font-size: 12px; }
+.today-unlinked-row { display: flex; flex-direction: column; gap: 6px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; }
+.today-unlinked-who { display: flex; flex-direction: column; gap: 2px; min-width: 0; font-size: 12.5px; }
+.today-unlinked-top { display: flex; justify-content: space-between; gap: 8px; }
+.today-unlinked-top strong { overflow-wrap: anywhere; }
+.today-unlinked-top span, .today-unlinked-headline { color: var(--muted); }
+.today-unlinked-preview { color: var(--ink); display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
+.today-unlinked-acts { display: flex; gap: 8px; align-items: center; justify-content: flex-end; }
+.today-unlinked-form { display: flex; gap: 6px; }
+.today-unlinked-form input { flex: 1; min-width: 0; }
+.today-unlinked-error { margin: 0; color: var(--red); font-size: 12px; }
+.today-unlinked-more { align-self: flex-start; }
+
 .today-empty { margin: 0; color: var(--muted); }
 .today-empty.is-error { color: var(--red); }
 
