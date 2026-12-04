@@ -45,6 +45,51 @@ test("LinkedIn sends count for the lead-gen who runs the account; people, not me
   assert.equal(report.total.written, 3);
 });
 
+test("відсоток відповідей це частка тих, кому написали за період: понад 100 не буває", () => {
+  // Акаунт без лідгена: одній людині написали, а троє відповіли на давні повідомлення (на проді це давало 300 %).
+  const report = periodReport(facts({
+    events: [
+      event("message.out", "acc-free", "old1", "2026-10-10T08:00:00Z"), event("message.in", "acc-free", "old1", "2026-10-21T08:00:00Z"),
+      event("message.out", "acc-free", "old2", "2026-10-11T08:00:00Z"), event("message.in", "acc-free", "old2", "2026-10-21T09:00:00Z"),
+      event("message.out", "acc-free", "old3", "2026-10-12T08:00:00Z"), event("message.in", "acc-free", "old3", "2026-10-21T10:00:00Z"),
+      event("message.out", "acc-free", "new1", "2026-10-21T11:00:00Z"),
+      // Богдан: двом написав, один відповів після цього; ще одна людина написала першою, і він їй відповів.
+      event("message.out", "acc1", "t1", "2026-10-21T08:00:00Z"), event("message.in", "acc1", "t1", "2026-10-21T12:00:00Z"),
+      event("message.out", "acc1", "t2", "2026-10-21T08:10:00Z"),
+      event("message.in", "acc1", "t3", "2026-10-21T07:00:00Z"), event("message.out", "acc1", "t3", "2026-10-21T09:00:00Z")
+    ]
+  }), { from: "2026-10-21", to: "2026-10-21", now: new Date("2026-10-21T13:00:00Z") });
+  const free = report.rows.find((row) => row.key === NO_LEADGEN);
+  assert.deepEqual([free.written, free.replied, free.rate], [1, 3, 0], "троє відповіли, але не тому, кому написали сьогодні");
+  const bogdan = report.rows.find((row) => row.key === BOGDAN);
+  assert.deepEqual([bogdan.written, bogdan.replied, bogdan.repliedToWritten, bogdan.rate], [3, 2, 1, 33], "людина, що написала першою, не є відповіддю на наше");
+  assert.deepEqual([report.total.written, report.total.replied, report.total.rate], [4, 5, 25]);
+  for (const row of [...report.rows, report.total]) assert.ok(row.rate === null || (row.rate >= 0 && row.rate <= 100), `${row.key}: ${row.rate}`);
+});
+
+test("пошта у відсотку так само: відповідь на лист цього періоду, а не на давній", () => {
+  const report = periodReport(facts({
+    journal: [
+      { type: "message.sent", contact: "old@x.com", at: "2026-10-10T08:00:00Z" },
+      { type: "message.replied", contact: "old@x.com", at: "2026-10-21T09:00:00Z" },
+      { type: "message.sent", contact: "new@x.com", at: "2026-10-21T08:00:00Z" },
+      { type: "message.replied", contact: "new@x.com", at: "2026-10-21T10:00:00Z" },
+      { type: "message.sent", contact: "quiet@x.com", at: "2026-10-21T08:00:00Z" }
+    ]
+  }), { from: "2026-10-21", to: "2026-10-21" });
+  const bulk = report.rows.find((row) => row.key === ESP_BULK);
+  assert.deepEqual([bulk.written, bulk.replied, bulk.rate], [2, 2, 50]);
+});
+
+test("порожнє значення у звіті написане словом, а не рискою", async () => {
+  const { readFileSync } = await import("node:fs");
+  const work = readFileSync(new URL("../app/screens/work.js", import.meta.url), "utf8");
+  assert.match(work, /if \(minutes == null\) return "не було";/);
+  assert.match(work, /row\.rate == null \? "не писали"/);
+  const empty = periodReport(facts({ calls: [{ changed_at: "2026-10-21T08:08:00Z", changed_by: "u-bogdan" }] }), { from: "2026-10-21", to: "2026-10-21" });
+  assert.deepEqual([empty.total.rate, empty.total.responseMedianMinutes], [null, null], "нікому не писали й не відповідали: відсотка й медіани немає");
+});
+
 test("speed: from the person's first message to our answer; over a day — or no answer yet — is slow", () => {
   const report = periodReport(facts({
     events: [

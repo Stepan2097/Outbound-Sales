@@ -137,7 +137,10 @@ function attentionHtml() {
 
 /* ── по лідгенах — зараз (адмін) ───────────────────────────────────────── */
 
-/** Пінги команди по виконавцях і що кожен зробив сьогодні (журнал роботи «По днях»). */
+/**
+ * Пінги команди по виконавцях і що кожен зробив сьогодні: журнал роботи разом із тим, що
+ * агент прочитав у скриньках LinkedIn (triage/work-log.mjs, leadgenDay; таск 18778c2c).
+ */
 export function teamRows(today, day) {
   const rows = new Map();
   const row = (email) => {
@@ -163,7 +166,7 @@ function teamHtml() {
   return `<section class="panel blk-list home-team">
     <div class="panel-heading"><div><h2>По лідгенах — зараз</h2><p>Що чекає на кожного і що він зробив сьогодні. Результат за день і тиждень — у «Звіт команди».</p></div></div>
     <div class="table-wrap"><table>
-      <thead><tr><th>Хто</th><th title="Лід написав — чекає відповіді">Відповісти</th><th title="Дата пінгу минула">Прострочені</th><th title="Унікальні люди, яким сьогодні написав чи надіслав запит">Людям сьогодні</th><th title="Відповідей у розмовах сьогодні">Відповів у розмовах</th></tr></thead>
+      <thead><tr><th>Хто</th><th title="Лід написав і чекає відповіді">Відповісти</th><th title="Дата пінгу минула">Прострочені</th><th title="Люди, яким сьогодні написав чи надіслав запит: кнопками порталу або в самому LinkedIn з акаунтів, які веде">Людям сьогодні</th><th title="Розмови, де сьогодні відповів на повідомлення людини: у порталі або в самому LinkedIn">Відповів у розмовах</th></tr></thead>
       <tbody>${rows.map((entry) => `<tr>
         <td><b>${escapeHtml(entry.name || entry.email.split("@")[0])}</b>${entry.name ? `<small>${escapeHtml(entry.email)}</small>` : ""}</td>
         <td class="${entry.replies ? "is-hot" : ""}">${entry.replies}</td><td class="${entry.overdue ? "is-warn" : ""}">${entry.overdue}</td><td>${entry.people}</td><td>${entry.answered}</td>

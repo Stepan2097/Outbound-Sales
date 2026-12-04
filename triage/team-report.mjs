@@ -8,6 +8,9 @@
 //                message.out), зараховані лідгену, що веде акаунт (Налаштування →
 //                акаунти); пошта: листи ESP (message.sent) — кнопкою чи розсилкою;
 //   відповіли  — розмови з повідомленням людини за період; відповіді на листи;
+//   % відповідей: з людей, яким написали за період, скільки відповіли після цього за той
+//                самий період (таск 18778c2c). Не «відповіли / написали»: відповідь на
+//                давнє повідомлення робила з цього 300 %;
 //   кваліфіковані — лідген поставив статус «Кваліфікований» у CRM за період (історія статусів, хто
 //                поставив); мітка AI лише пропонує його в картці (Марко 23.10, таск e06c67c1);
 //   дзвінки    — історія статусів CRM: «Дзвінок» поставлено в періоді (хто поставив);
@@ -55,7 +58,7 @@ export function eventAt(event) {
 }
 
 function emptyRow(key, name) {
-  return { key, name, written: 0, writtenLinkedin: 0, writtenEmail: 0, replied: 0, qualified: 0, calls: 0, answers: [], slow: 0 };
+  return { key, name, written: 0, writtenLinkedin: 0, writtenEmail: 0, replied: 0, repliedToWritten: 0, qualified: 0, calls: 0, answers: [], slow: 0 };
 }
 
 const median = (values) => {
@@ -95,10 +98,11 @@ export function periodReport(facts, { from, to, now = new Date(), only = "" }) {
     const who = leadgenOf(list[0].accountId);
     let wrote = false;
     let answered = false;
+    let answeredUs = false; // людина написала після нашого повідомлення цього ж періоду
     let burst = null; // перше повідомлення людини, на яке ми ще не відповіли
     for (const message of list) {
       if (message.in) {
-        if (inside(message.at)) answered = true;
+        if (inside(message.at)) { answered = true; if (wrote) answeredUs = true; }
         if (!burst) burst = message.at;
         continue;
       }
@@ -114,6 +118,7 @@ export function periodReport(facts, { from, to, now = new Date(), only = "" }) {
     if (burst && inside(burst) && now.getTime() - Date.parse(burst) > SLOW_MS) row(who).slow += 1;
     if (wrote) { row(who).written += 1; row(who).writtenLinkedin += 1; }
     if (answered) row(who).replied += 1;
+    if (answeredUs) row(who).repliedToWritten += 1;
   }
   // Смуга днів тижня: скільком людям писали в LinkedIn кожного дня.
   const days = [];
@@ -147,6 +152,7 @@ export function periodReport(facts, { from, to, now = new Date(), only = "" }) {
   const lastSender = new Map();
   const mailed = new Map();
   const mailAnswered = new Map();
+  const mailAnsweredUs = new Map(); // відповіли на лист цього ж періоду
   for (const entry of [...(facts.journal || [])].sort((left, right) => String(left.at).localeCompare(String(right.at)))) {
     if (!entry.contact) continue;
     if (entry.type === "message.sent") {
@@ -156,14 +162,17 @@ export function periodReport(facts, { from, to, now = new Date(), only = "" }) {
     } else if (entry.type === "message.replied" && inside(entry.at)) {
       const who = lastSender.get(entry.contact) || ESP_BULK;
       (mailAnswered.get(who) || mailAnswered.set(who, new Set()).get(who)).add(entry.contact);
+      if (mailed.get(who)?.has(entry.contact)) (mailAnsweredUs.get(who) || mailAnsweredUs.set(who, new Set()).get(who)).add(entry.contact);
     }
   }
   for (const [who, contacts] of mailed) { row(who).written += contacts.size; row(who).writtenEmail += contacts.size; }
   for (const [who, contacts] of mailAnswered) row(who).replied += contacts.size;
+  for (const [who, contacts] of mailAnsweredUs) row(who).repliedToWritten += contacts.size;
 
   const finish = (item) => {
     const { answers, ...rest } = item;
-    return { ...rest, rate: rest.written ? Math.round((rest.replied / rest.written) * 100) : null, answeredCount: answers.length, responseMedianMinutes: answers.length ? Math.round(median(answers) / 60000) : null };
+    // Частка тих, кому написали: не більша за 100 за побудовою.
+    return { ...rest, rate: rest.written ? Math.round((rest.repliedToWritten / rest.written) * 100) : null, answeredCount: answers.length, responseMedianMinutes: answers.length ? Math.round(median(answers) / 60000) : null };
   };
   const list = [...rows.values()].map(finish)
     .filter((item) => item.written || item.replied || item.qualified || item.calls || item.slow)
@@ -171,7 +180,7 @@ export function periodReport(facts, { from, to, now = new Date(), only = "" }) {
   const total = emptyRow("all", "Уся команда");
   const allAnswers = [];
   for (const item of rows.values()) {
-    for (const field of ["written", "writtenLinkedin", "writtenEmail", "replied", "qualified", "calls", "slow"]) total[field] += item[field];
+    for (const field of ["written", "writtenLinkedin", "writtenEmail", "replied", "repliedToWritten", "qualified", "calls", "slow"]) total[field] += item[field];
     allAnswers.push(...item.answers);
   }
   total.answers = allAnswers;

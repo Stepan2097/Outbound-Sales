@@ -25,7 +25,7 @@ import { GOOD_REPLY_LABELS, coldReplyTelegram, coldReplyText, digestDue, digestT
 import { readWindow, reportRange, REPORT_PERIODS, teamReport } from "./triage/team-report.mjs";
 import { accountAlerts, requestRecheck } from "./triage/account-alerts.mjs";
 import { leadsAccount } from "./warmup/account-owner.mjs";
-import { addSendsToDays, contactKeyOf, contactWork, dayActivity, dayOf, daysAround, linkedinSends, logWork, useWorkLog, withLinkedinSends, workEntries, workUsers } from "./triage/work-log.mjs";
+import { addSendsToDays, contactKeyOf, contactWork, dayActivity, dayOf, daysAround, leadgenDay, linkedinSends, logWork, useWorkLog, withLeadgenDay, withLinkedinSends, workEntries, workUsers } from "./triage/work-log.mjs";
 import { checkEmail } from "./contacts/email-check.mjs";
 import { contactEmails, crmPatch } from "./contacts/enrich-crm.mjs";
 import { logAdminAction } from "./esp/access.mjs";
@@ -62,7 +62,7 @@ import { lastActive, sessionBeat } from "./triage/crm-sessions.mjs";
 import { companyFolderSource, isCompanyFolder } from "./esp/crm-company-leads.mjs";
 import { anty as warmupAnty, crm as warmupCrm } from "./warmup/db.mjs";
 import { likeLiteral } from "./warmup/rest.mjs";
-import { listThreads, messagesForContact, readThread as readInboxThread } from "./warmup/inbox.mjs";
+import { listThreads, messagesForContact, readAllRows, readThread as readInboxThread } from "./warmup/inbox.mjs";
 import { postponedDue, runTick, startSequence } from "./esp/sequence.mjs";
 import { pollInboxes } from "./esp/inbound.mjs";
 import { runWarmupTick, warmupMode } from "./esp/mail-warmup.mjs";
@@ -1947,8 +1947,13 @@ async function handleApi(request, response, url) {
         // The team view also counts what was really sent in LinkedIn (triage/work-log.mjs linkedinSends).
         // Одна людина — відправки з акаунтів, які вона веде (Марко 22.10, таск 556679b0: у Богдана,
         // що пише прямо з LinkedIn, журнал дня був порожній — у ньому були лише кнопки порталу).
-        const sends = await linkedinSendsAround(date, entries);
+        const inbox = await linkedinMessagesAround(date);
+        const sends = await linkedinSendsAround(date, entries, inbox);
         const led = user === "all" ? null : await accountsLedBy(user, user === viewer ? profile?.id : "");
+        // Таблиця «По лідгенах» на Головній (таск 18778c2c): кому написав і де відповів, разом із
+        // написаним у самому LinkedIn. Повідомлення акаунта зараховане лідгену, що його веде.
+        const leaders = await leadgenLogins();
+        const lead = leadgenDay(entries, inbox.events, { date, leaderOf: (accountId) => leaders.get(accountId) || "" });
         const shown = led ? sends.filter((send) => led.has(send.accountId)) : sends;
         const activity = withLinkedinSends(dayActivity(entries, { date, user }), shown, { date });
         const listed = activity.contacts.slice(0, 300);
@@ -1977,7 +1982,8 @@ async function handleApi(request, response, url) {
           users: admin ? workUsers(entries) : [],
           days: addSendsToDays(daysAround(entries, { user, date, today: dayOf(new Date()) }), shown, user === "all" ? entries : entries.filter((row) => row.user === user)),
           total: { ...activity.total, answered: contacts.filter((item) => item.answer).length, fresh: contacts.filter((item) => item.fresh).length },
-          byUser: activity.users.map((person) => ({ ...person, counts: { ...person.counts, answered: answeredBy.get(person.user) || 0 } })),
+          byUser: withLeadgenDay(activity.users, lead, { only: user === "all" ? "" : user })
+            .map((person) => ({ ...person, counts: { ...person.counts, answered: answeredBy.get(person.user) || 0 } })),
           contacts
         };
         }));
@@ -4439,21 +4445,41 @@ async function leadgenDigestTick() {
   await leadgenBot.send(await leadgenDigest());
 }
 
-/** The LinkedIn messages we sent in the two weeks around `date`, read back from the accounts' inboxes. */
-async function linkedinSendsAround(date, entries) {
-  if (!warmupAnty.configured()) return [];
+/**
+ * The LinkedIn messages of the two weeks around `date`, ours and theirs, read back from the
+ * accounts' inboxes. Усі, сторінками: одне читання на 4 000 база обрізала до тисячі без
+ * порядку, і в завантажений тиждень сьогоднішні повідомлення в неї не потрапляли.
+ */
+async function linkedinMessagesAround(date) {
+  if (!warmupAnty.configured()) return { events: [], accounts: new Map() };
   try {
     const from = new Date(Date.parse(`${date}T00:00:00Z`) - 9 * 86400000).toISOString();
     const to = new Date(Date.parse(`${date}T00:00:00Z`) + 9 * 86400000).toISOString();
     const [events, accounts] = await Promise.all([
-      warmupAnty.from("wl_events").select("account_id,created_at,meta").eq("type", "message.out").gte("created_at", from).lt("created_at", to).limit(4000).rows(),
+      readAllRows(() => warmupAnty.from("wl_events").select("id,account_id,type,created_at,meta").in("type", ["message.in", "message.out"])
+        .gte("created_at", from).lt("created_at", to).order("created_at", { ascending: true }).order("id", { ascending: true })),
       warmupAnty.from("wl_accounts").select("id,label").rows()
     ]);
-    return linkedinSends(events, { accounts: new Map(accounts.map((row) => [row.id, row.label])), entries });
+    return { events, accounts: new Map(accounts.map((row) => [row.id, row.label])) };
   } catch (error) {
-    console.warn(`[work] LinkedIn sends: ${error.message}`);
-    return [];
+    console.warn(`[work] LinkedIn messages: ${error.message}`);
+    return { events: [], accounts: new Map() };
   }
+}
+
+/** The LinkedIn messages we sent in the two weeks around `date`. */
+async function linkedinSendsAround(date, entries, inbox = null) {
+  const { events, accounts } = inbox || await linkedinMessagesAround(date);
+  return linkedinSends(events.filter((event) => event.type === "message.out"), { accounts, entries });
+}
+
+/** Акаунт LinkedIn → логін лідгена, що його веде (Налаштування → акаунти). */
+async function leadgenLogins() {
+  const assigned = Object.entries(state.accountLeadgens || {}).filter(([, profileId]) => profileId);
+  if (!assigned.length || !warmupCrm.configured()) return new Map();
+  const profiles = await warmupCrm.from("profiles").select("id,email").rows().catch(() => []);
+  const emails = new Map(profiles.map((row) => [row.id, String(row.email || "").toLowerCase()]));
+  return new Map(assigned.map(([accountId, profileId]) => [accountId, emails.get(profileId) || ""]).filter(([, email]) => email));
 }
 
 /** Акаунти LinkedIn, які веде людина (Налаштування → акаунти): за її id у CRM або за поштою. */

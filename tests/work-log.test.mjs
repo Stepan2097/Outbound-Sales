@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
-import { contactWork, dayActivity, dayOf, logWork, recentDays, useWorkLog, workEntries, workUsers } from "../triage/work-log.mjs";
+import { contactWork, dayActivity, dayOf, leadgenDay, logWork, recentDays, useWorkLog, withLeadgenDay, workEntries, workUsers } from "../triage/work-log.mjs";
 
 /**
  * «По днях» (власник 12.10): за день — кому я написав і хто відповів; хто
@@ -76,4 +76,78 @@ test("смуга днів: обраний день посередині, по 7 
   const list = strip.slice().reverse();
   assert.equal(list[7].date, "2026-10-10", "і в порядку, як їх малює сторінка");
   assert.deepEqual(list.filter((day) => day.future).map((day) => day.date), ["2026-10-15", "2026-10-16", "2026-10-17"]);
+});
+
+// ── День лідгена для Головної: з журналу роботи й зі скриньок LinkedIn (таск 18778c2c) ──
+
+const BOHDAN = "bohdan@advantage-agency.co";
+const leaderOf = (accountId) => ({ "acc-b": BOHDAN, "acc-o": "olena@advantage-agency.co" })[accountId] || "";
+let eventId = 0;
+const inboxEvent = (accountId, threadKey, type, iso, contact = null) => ({
+  id: `e-${++eventId}`, account_id: accountId, type, created_at: iso,
+  meta: { threadKey, sentAt: iso, sentAtIso: true, ...(contact ? { crmContactId: contact } : {}) }
+});
+const numbers = (day) => Object.fromEntries(day.map((row) => [row.user, [row.people, row.answered]]));
+
+test("лідген відповів ліду в самому LinkedIn: «Відповів у розмовах» зростає на одну розмову", () => {
+  const before = [inboxEvent("acc-b", "t-1", "message.in", "2026-12-04T08:00:00Z", "c1")];
+  assert.deepEqual(numbers(leadgenDay([], before, { date: "2026-12-04", leaderOf })), {}, "людина написала, ми ще ні");
+
+  const after = [...before, inboxEvent("acc-b", "t-1", "message.out", "2026-12-04T09:00:00Z", "c1")];
+  assert.deepEqual(numbers(leadgenDay([], after, { date: "2026-12-04", leaderOf })), { [BOHDAN]: [1, 1] });
+
+  // Два наші повідомлення поспіль після її одного: це одна відповідь в одній розмові.
+  const twice = [...after, inboxEvent("acc-b", "t-1", "message.out", "2026-12-04T09:05:00Z", "c1")];
+  assert.deepEqual(numbers(leadgenDay([], twice, { date: "2026-12-04", leaderOf })), { [BOHDAN]: [1, 1] });
+});
+
+test("перше повідомлення й нагадування рахуються в «Людям сьогодні», але відповіддю не є", () => {
+  const events = [
+    inboxEvent("acc-b", "t-1", "message.out", "2026-12-04T09:00:00Z", "c1"),
+    inboxEvent("acc-b", "t-2", "message.out", "2026-12-01T09:00:00Z", "c2"),
+    inboxEvent("acc-b", "t-2", "message.out", "2026-12-04T09:10:00Z", "c2"),
+    inboxEvent("acc-b", "t-3", "message.in", "2026-12-03T09:00:00Z"),
+    inboxEvent("acc-b", "t-3", "message.out", "2026-12-04T10:00:00Z"),
+    // Учорашнє й чуже: не сьогодні й не його.
+    inboxEvent("acc-b", "t-4", "message.out", "2026-12-03T10:00:00Z", "c4"),
+    inboxEvent("acc-o", "t-5", "message.out", "2026-12-04T10:00:00Z", "c5"),
+    inboxEvent("acc-nobody", "t-6", "message.out", "2026-12-04T10:00:00Z", "c6")
+  ];
+  assert.deepEqual(numbers(leadgenDay([], events, { date: "2026-12-04", leaderOf })), { [BOHDAN]: [3, 1], "olena@advantage-agency.co": [1, 0] },
+    "розмова без контакту CRM теж людина; акаунт без лідгена нікому не зарахований");
+});
+
+test("повідомлення, надіслане кнопкою порталу, рахується один раз", () => {
+  const pressed = (iso, action = "replied") => ({ at: iso, user: BOHDAN, userName: "Богдан", action, channel: "linkedin", contactId: "c1" });
+  const incoming = inboxEvent("acc-b", "t-1", "message.in", "2026-12-04T08:00:00Z", "c1");
+  // Натиснув і агент доставив того ж дня: і в журналі, і в скриньці, але людина й розмова одна.
+  const sameDay = leadgenDay([pressed("2026-12-04T09:00:00Z")], [incoming, inboxEvent("acc-b", "t-1", "message.out", "2026-12-04T09:20:00Z", "c1")], { date: "2026-12-04", leaderOf });
+  assert.deepEqual(numbers(sameDay), { [BOHDAN]: [1, 1] });
+  assert.equal(sameDay[0].name, "Богдан");
+
+  // Натиснув у четвер, агент доставив у п'ятницю: зараховано в четвер, у п'ятницю вдруге не рахується.
+  const entries = [pressed("2026-12-03T15:00:00Z")];
+  const delivered = [inboxEvent("acc-b", "t-1", "message.in", "2026-12-03T08:00:00Z", "c1"), inboxEvent("acc-b", "t-1", "message.out", "2026-12-04T07:00:00Z", "c1")];
+  assert.deepEqual(numbers(leadgenDay(entries, delivered, { date: "2026-12-03", leaderOf })), { [BOHDAN]: [1, 1] });
+  assert.deepEqual(numbers(leadgenDay(entries, delivered, { date: "2026-12-04", leaderOf })), {});
+
+  // Кнопку натиснула Олена з акаунта, який веде Богдан: це її робота, не його.
+  const hers = leadgenDay([{ ...pressed("2026-12-04T09:00:00Z", "wrote"), user: "olena@advantage-agency.co", userName: "Олена" }],
+    [inboxEvent("acc-b", "t-1", "message.out", "2026-12-04T09:20:00Z", "c1")], { date: "2026-12-04", leaderOf });
+  assert.deepEqual(numbers(hers), { "olena@advantage-agency.co": [1, 0] });
+});
+
+test("рядки дня: числа лідгена з LinkedIn стають у «По лідгенах», кнопки порталу лишаються", async (t) => {
+  await setup(t);
+  await logWork(OLENA, { action: "viewed", contactId: "c9" }, at("2026-12-04T08:00:00Z"));
+  await logWork(OLENA, { action: "wrote", channel: "linkedin", contactId: "c9", name: "Gal" }, at("2026-12-04T08:05:00Z"));
+  const entries = await workEntries();
+  const events = [inboxEvent("acc-b", "t-1", "message.in", "2026-12-04T08:00:00Z", "c1"), inboxEvent("acc-b", "t-1", "message.out", "2026-12-04T09:00:00Z", "c1")];
+  const day = leadgenDay(entries, events, { date: "2026-12-04", leaderOf });
+  const users = withLeadgenDay(dayActivity(entries, { date: "2026-12-04" }).users, day);
+  const row = (user) => users.find((item) => item.user === user).counts;
+  assert.deepEqual([row("olena@advantage-agency.co").contacts, row("olena@advantage-agency.co").replied, row("olena@advantage-agency.co").viewed], [1, 0, 1]);
+  assert.deepEqual([row(BOHDAN).contacts, row(BOHDAN).replied, row(BOHDAN).viewed], [1, 1, 0], "Богдан писав лише в LinkedIn і все одно має рядок");
+  // Продавець бачить лише себе.
+  assert.deepEqual(withLeadgenDay(dayActivity(entries, { date: "2026-12-04", user: "olena@advantage-agency.co" }).users, day, { only: "olena@advantage-agency.co" }).map((item) => item.user), ["olena@advantage-agency.co"]);
 });

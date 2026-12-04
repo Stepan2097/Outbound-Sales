@@ -1,7 +1,7 @@
-import { anty } from "./db.mjs";
+import { anty, crm } from "./db.mjs";
 import { linkedinSlug } from "./outreach.mjs";
-import { ACCEPTED_STATUS } from "./invites.mjs";
-import { MESSAGE_TYPES } from "./inbox.mjs";
+import { ACCEPTED_STATUS, isRequestLine } from "./invites.mjs";
+import { listThreads, readAllRows } from "./inbox.mjs";
 import { cleanReply, firstThreadKey, repliesOf } from "./outbox.mjs";
 
 /**
@@ -82,18 +82,69 @@ export async function firstMarks(outreachIds) {
  * The people each account already has a conversation with, as `account|slug`.
  * Somebody who wrote, or whom we wrote to by hand in LinkedIn, is talking
  * already; an opening line to them would read as a bot that did not look.
+ *
+ * З розмов скриньки, усіх (таск 18778c2c): раніше це було одне читання тисячі найновіших
+ * повідомлень, і розмови старші за них зникали зі списку.
  */
-export async function talkingTo(accountIds) {
+export async function talkingTo(accountIds, threads = null) {
   const seen = new Set();
   if (!accountIds.length) return seen;
-  const rows = await anty.from("wl_events").select("account_id,meta")
-    .in("type", MESSAGE_TYPES).in("account_id", accountIds)
-    .order("created_at", { ascending: false }).limit(4000).rows();
-  for (const row of rows) {
-    const slug = linkedinSlug(row.meta?.participant?.slug);
-    if (slug) seen.add(`${row.account_id}|${slug}`);
+  const mine = new Set(accountIds);
+  for (const thread of threads ?? await listThreads()) {
+    if (!mine.has(thread.accountId)) continue;
+    const slug = linkedinSlug(thread.participant?.slug);
+    if (slug) seen.add(`${thread.accountId}|${slug}`);
   }
   return seen;
+}
+
+/**
+ * Що вже сказано в розмовах: за контактом CRM (з будь-якого нашого акаунта) і за
+ * `акаунт|slug` для розмов без контакту. `ours`: у розмові є наше повідомлення,
+ * `theirs`: людина писала.
+ */
+export function conversationSides(threads) {
+  const byContact = new Map();
+  const bySlug = new Map();
+  const note = (map, key, thread) => {
+    const held = map.get(key) || map.set(key, { ours: false, theirs: false }).get(key);
+    if (thread.outCount > 0) held.ours = true;
+    if (thread.inCount > 0) held.theirs = true;
+  };
+  for (const thread of threads) {
+    if (thread.crmContactId) note(byContact, String(thread.crmContactId), thread);
+    const slug = linkedinSlug(thread.participant?.slug);
+    if (slug) note(bySlug, `${thread.accountId}|${slug}`, thread);
+  }
+  return { byContact, bySlug };
+}
+
+/** Скільки контактів питаємо в CRM за раз: довший список не влазить в адресу запиту. */
+const CRM_SIDES_BATCH = 20;
+
+/**
+ * Те саме з історії контакту в CRM: чи є там наше повідомлення LinkedIn і чи писала людина.
+ * Рядок «Запит на контакт надіслано» теж лежить там вихідним записом LinkedIn, але його
+ * пише сам інструмент, і повідомленням він не є (`isRequestLine`). CRM не відповіла:
+ * про цих людей знаємо лише те, що є в розмовах.
+ */
+export async function crmSides(contactIds) {
+  const sides = new Map();
+  const ids = [...new Set(contactIds.filter(Boolean).map(String))];
+  for (let at = 0; at < ids.length; at += CRM_SIDES_BATCH) {
+    try {
+      const rows = await readAllRows(() => crm.from("activities").select("id,contact_id,direction,content")
+        .eq("type", "linkedin").in("contact_id", ids.slice(at, at + CRM_SIDES_BATCH)).order("id"));
+      for (const row of rows) {
+        const held = sides.get(String(row.contact_id)) || sides.set(String(row.contact_id), { ours: false, theirs: false }).get(String(row.contact_id));
+        if (row.direction === "incoming") held.theirs = true;
+        else if (!isRequestLine(row.content)) held.ours = true;
+      }
+    } catch (error) {
+      console.error(`[first] CRM history: ${error.message}`);
+    }
+  }
+  return sides;
 }
 
 /** The first messages already asked of each account, by outreach id: the newest one decides. */
@@ -130,25 +181,44 @@ export function personOf(row) {
  * `toWrite` — accepted, silent, nothing sent: each with its draft (or `null`,
  * not written yet) and, when one is queued or did not go, that reply. People
  * whose first message went out leave the list; they are counted in `written`.
+ *
+ * «Написали» й «відповіли» рахуються з того, що агент прочитав у скриньках, і з історії
+ * контакту в CRM (таск 18778c2c), а не лише з черги цього інструмента: через чергу йде мала
+ * частка повідомлень, і екран показував «написали 1» про людей, з якими вже розмовляють.
+ * Людина, з якою говорить інший наш акаунт, теж уже отримала повідомлення: другий «перший
+ * лист» їй не потрібен.
+ *
+ * `threads`: розмови скриньки, якщо їх уже прочитано (Головна читає їх сама).
  */
-export async function firstMessageBoard(accountIds, { limit = TO_WRITE_LIMIT } = {}) {
+export async function firstMessageBoard(accountIds, { limit = TO_WRITE_LIMIT, threads = null } = {}) {
   const rows = await acceptedRows(accountIds);
   const ids = [...new Set(rows.map((row) => row.account_id))];
-  const [{ drafts, dismissed }, talking, queued] = await Promise.all([
+  const [{ drafts, dismissed }, held, queued, history] = await Promise.all([
     firstMarks(rows.map((row) => String(row.id))),
-    talkingTo(ids),
-    queuedFirsts(accountIds ?? ids)
+    threads ?? listThreads(),
+    queuedFirsts(accountIds ?? ids),
+    crmSides(rows.map((row) => row.crm_contact_id))
   ]);
+  const said = conversationSides(held);
 
   const waiting = [];
   let written = 0;
+  let replied = 0;
   for (const row of rows) {
     const id = String(row.id);
     const reply = queued.get(id) ?? null;
-    if (reply?.state === "sent") { written += 1; continue; }
-    if (dismissed.has(id)) continue;
     const slug = linkedinSlug(row.person_linkedin);
-    if (!reply && slug && talking.has(`${row.account_id}|${slug}`)) continue;
+    const sides = [
+      row.crm_contact_id ? said.byContact.get(String(row.crm_contact_id)) : null,
+      slug ? said.bySlug.get(`${row.account_id}|${slug}`) : null,
+      row.crm_contact_id ? history.get(String(row.crm_contact_id)) : null
+    ].filter(Boolean);
+    const theirs = sides.some((side) => side.theirs);
+    if (theirs) replied += 1;
+    if (reply?.state === "sent" || sides.some((side) => side.ours)) { written += 1; continue; }
+    if (dismissed.has(id)) continue;
+    // Людина написала першою: це відповідь у «До роботи», а не привід для вступного листа.
+    if (!reply && theirs) continue;
     waiting.push({ ...personOf(row), draft: drafts.get(id) ?? null, reply });
   }
   // Sent firsts on rows that have since become `connected` (they answered) are
@@ -156,7 +226,7 @@ export async function firstMessageBoard(accountIds, { limit = TO_WRITE_LIMIT } =
   for (const reply of queued.values()) {
     if (reply.state === "sent" && !rows.some((row) => String(row.id) === reply.outreachId)) written += 1;
   }
-  return { toWrite: waiting.slice(0, limit), total: waiting.length, written };
+  return { toWrite: waiting.slice(0, limit), total: waiting.length, written, replied };
 }
 
 /** One accepted row of this workspace, or null — anything else is not somebody to write a first message to. */

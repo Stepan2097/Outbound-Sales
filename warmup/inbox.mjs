@@ -1472,7 +1472,10 @@ export function deriveThreads(events, { readMarks = new Map(), syncedAt = new Ma
       lastStoredAt,
       lastInboundStoredAt: thread.newestInboundStoredAt,
       messageCount: thread.messages.length,
-      unread: Boolean(thread.newestInboundStoredAt) && (!readAt || thread.newestInboundStoredAt > readAt),
+      // Непрочитане лише там, де розмова закінчується їхнім повідомленням (таск 18778c2c):
+      // лідген, що відповів у самому LinkedIn, розмову тут не відкривав, позначки прочитання
+      // не лишав, і лічильник на акаунті тільки ріс (на 04.12 позначок 546 на 1 794 вхідних).
+      unread: trailingOut === 0 && Boolean(thread.newestInboundStoredAt) && (!readAt || thread.newestInboundStoredAt > readAt),
       readAt,
       lastSyncedAt: syncedAt.get(thread.accountId) || null
     };

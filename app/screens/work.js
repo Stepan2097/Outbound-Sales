@@ -144,15 +144,18 @@ const rangeWord = (report) => {
   const dayMonth = (date) => date.toLocaleDateString("uk-UA", { day: "numeric", month: "long", timeZone: "UTC" }); // «25 жовтня»
   return from.getUTCMonth() === to.getUTCMonth() ? `${from.getUTCDate()}–${dayMonth(to)}` : `${dayMonth(from)} – ${dayMonth(to)}`;
 };
-/** Час відповіді: хвилини, години чи дні — як людина сказала б. */
+/** Час відповіді: хвилини, години чи дні, як людина сказала б; відповідей не було, то словом. */
 export function durationWord(minutes) {
-  if (minutes == null) return "—";
+  if (minutes == null) return "не було";
   if (minutes < 60) return `${minutes} хв`;
   if (minutes < 48 * 60) return `${Math.round(minutes / 6) / 10} год`.replace(".", ",");
   return `${Math.round(minutes / 144) / 10} дн`.replace(".", ",");
 }
 
 const weekdayWord = (date) => new Date(`${date}T12:00:00Z`).toLocaleDateString("uk-UA", { weekday: "short" });
+// Відсоток відповідей: частка, тож понад 100 не буває (таск 18778c2c; було «відповіли / написали» і 300 %).
+const RATE_HINT = "Відсоток: з людей, яким написали за період, скільки відповіли після цього за той самий період. Відповіді на давніші повідомлення є в числі «Відповіли», але не у відсотку";
+
 /** З чим порівнюємо: день — той самий день тиждень тому; тиждень, що ще йде, — ті самі дні минулого. */
 function againstWord(report) {
   if (report.period !== "week") return shortDay(report.prevFrom);
@@ -178,7 +181,7 @@ function summaryHtml(report) {
   const was = report.previous || {};
   const cards = [
     ["users", "Написали людям", now.written, deltaHtml(now.written, was.written), "Людей, кому за період пішло наше повідомлення в LinkedIn чи лист"],
-    ["message-circle-reply", `Відповіли${now.rate != null ? ` · ${now.rate}%` : ""}`, now.replied, deltaHtml(now.replied, was.replied), "Людей, які за період написали нам у LinkedIn чи відповіли на лист"],
+    ["message-circle-reply", `Відповіли${now.rate != null ? ` · ${now.rate}%` : ""}`, now.replied, deltaHtml(now.replied, was.replied), `Людей, які за період написали нам у LinkedIn чи відповіли на лист. ${RATE_HINT}`],
     ["badge-check", "Кваліфіковані", now.qualified, deltaHtml(now.qualified, was.qualified), "Скільки разів лідген поставив статус «Кваліфікований» у CRM за період. AI лише пропонує цей статус у картці ліда"],
     ["phone", "Дзвінки", now.calls, deltaHtml(now.calls, was.calls), "Статус «Дзвінок» поставлено в CRM за період"],
     ["timer", "Медіана нашої відповіді", durationWord(now.responseMedianMinutes), deltaHtml(now.responseMedianMinutes, was.responseMedianMinutes, { lowerBetter: true, minutes: true }), "Від повідомлення людини до нашої відповіді в тій самій розмові. Містить паузу агента, що читає LinkedIn раз на кілька хвилин"],
@@ -208,16 +211,16 @@ function leadgensHtml(report) {
   const columns = [
     ["written", "Написали", (row) => row.written],
     ["replied", "Відповіли", (row) => row.replied],
-    ["rate", "% відповідей", (row) => (row.rate == null ? "—" : `${row.rate}%`)],
+    ["rate", "% відповідей", (row) => (row.rate == null ? "не писали" : `${row.rate}%`), RATE_HINT],
     ["qualified", "Кваліфіковані", (row) => row.qualified],
     ["calls", "Дзвінки", (row) => row.calls],
-    ["responseMedianMinutes", "Медіана відповіді", (row) => durationWord(row.responseMedianMinutes)],
+    ["responseMedianMinutes", "Медіана відповіді", (row) => durationWord(row.responseMedianMinutes), "Від повідомлення людини до нашої відповіді. «Не було»: за період ми нікому не відповідали"],
     ["slow", "Пізніше 24 год", (row) => row.slow]
   ];
   const against = againstWord(report);
   const hint = (row, [key, , show]) => (row.previous ? ` title="${escapeAttr(`${against}: ${show(row.previous)}`)}"` : "");
   return `<div class="work-team"><table>
-    <thead><tr><th>Хто</th>${columns.map(([, label]) => `<th>${escapeHtml(label)}</th>`).join("")}</tr></thead>
+    <thead><tr><th>Хто</th>${columns.map(([, label, , title]) => `<th${title ? ` title="${escapeAttr(title)}"` : ""}>${escapeHtml(label)}</th>`).join("")}</tr></thead>
     <tbody>${report.rows.map((row) => `<tr ${report.period === "day" && row.key.includes("@") ? `data-work-user="${escapeAttr(row.key)}"` : ""}>
       <td><b>${escapeHtml(row.name || row.key)}</b>${row.name && row.name !== row.key && row.key.includes("@") ? `<small>${escapeHtml(row.key)}</small>` : ""}${row.writtenEmail ? `<small>з них листів: ${row.writtenEmail}</small>` : ""}</td>
       ${columns.map((column) => `<td${hint(row, column)}>${escapeHtml(String(column[2](row)))}</td>`).join("")}

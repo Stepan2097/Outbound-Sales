@@ -26,6 +26,12 @@
 .stats-funnel-track { height: 34px; display: flex; align-items: center; }
 .stats-funnel-bar { height: 100%; min-width: 34px; display: flex; align-items: center; justify-content: center; border-radius: 6px; color: #fff; font-weight: 700; font-size: 14px; }
 .stats-funnel-rate { color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+/* «Написали» з двох частин (вперше, повторно) і число періоду поруч зі смугою (таск 18778c2c). */
+.stats-funnel-label small { display: block; margin-top: 2px; font-size: 11px; font-variant-numeric: tabular-nums; }
+.stats-funnel-track { gap: 10px; }
+.stats-funnel-bar.is-split { padding: 0; overflow: hidden; }
+.stats-funnel-bar.is-split span { height: 100%; min-width: 30px; display: flex; align-items: center; justify-content: center; cursor: help; }
+.stats-funnel-total { flex: none; color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; white-space: nowrap; cursor: help; }
 .stats-funnel-foot { margin-top: 10px; color: var(--muted); font-size: 13px; }
 .stats-deals { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 14px; }
 .stats-deal { padding: 16px; }

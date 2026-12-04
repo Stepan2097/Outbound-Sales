@@ -308,6 +308,95 @@ export function linkedinSends(events, { accounts = new Map(), entries = [] } = {
   return sends;
 }
 
+/**
+ * День кожного лідгена для Головної (таблиця «По лідгенах»): скільком людям він написав і в
+ * скількох розмовах відповів, разом із тим, що написано в самому LinkedIn (таск 18778c2c).
+ * Журнал роботи знає лише кнопки порталу, а лідгени пишуть прямо в LinkedIn, тож на Головній
+ * стояли нулі поруч із десятками справжніх повідомлень.
+ *
+ *   events: повідомлення скриньок навколо дня, наші й їхні (`message.out`, `message.in`);
+ *   leaderOf: акаунт → логін лідгена, що його веде, або порожньо (акаунт без лідгена
+ *              нікому не зараховується);
+ *   entries: журнал роботи.
+ *
+ * Людина рахується раз, хоч би скільки повідомлень їй пішло: і кнопкою, і з LinkedIn це той
+ * самий ключ. Повідомлення, поставлене в чергу кнопкою порталу, уже зараховане тому, хто її
+ * натиснув, у день натискання; коли агент доставив його пізніше, удруге воно не рахується.
+ * «Відповів» означає: перед нашим повідомленням у розмові стоїть повідомлення людини.
+ */
+export function leadgenDay(entries, events, { date, leaderOf = () => null } = {}) {
+  const people = new Map();
+  const person = (user, name = "") => {
+    if (!people.has(user)) people.set(user, { user, name: "", people: new Set(), answered: new Set() });
+    const held = people.get(user);
+    if (name) held.name = name;
+    return held;
+  };
+
+  // Кнопки порталу: кому писали й кому відповіли.
+  const queuedBy = new Map();
+  for (const row of entries) {
+    if (row.channel === "linkedin" && ["wrote", "replied"].includes(row.action) && row.contactId) {
+      (queuedBy.get(row.contactId) || queuedBy.set(row.contactId, []).get(row.contactId)).push(row);
+    }
+    if (!OUTREACH_ACTIONS.has(row.action) || dayOf(row.at) !== date || !row.user) continue;
+    const key = contactKeyOf(row);
+    const held = person(row.user, row.userName);
+    if (key) held.people.add(key);
+    // Відповідь без контакту рахується сама за себе: з'єднати її з розмовою нема чим.
+    if (row.action === "replied") held.answered.add(key || `row:${row.at}`);
+  }
+
+  // Скриньки: розмова за розмовою, у порядку часу.
+  const threads = new Map();
+  for (const event of events) {
+    const meta = event.meta || {};
+    if (!meta.threadKey || !["message.in", "message.out"].includes(event.type)) continue;
+    const id = `${event.account_id}|${meta.threadKey}`;
+    const at = meta.sentAtIso && Number.isFinite(Date.parse(meta.sentAt)) ? meta.sentAt : event.created_at;
+    (threads.get(id) || threads.set(id, []).get(id)).push({
+      theirs: event.type === "message.in", at, accountId: event.account_id, threadKey: meta.threadKey,
+      contactId: meta.crmContactId ? String(meta.crmContactId) : null
+    });
+  }
+  for (const list of threads.values()) {
+    list.sort((left, right) => Date.parse(left.at) - Date.parse(right.at));
+    // Контакт розмови: будь-яке її повідомлення, що його знає.
+    const contactId = list.find((message) => message.contactId)?.contactId || null;
+    const key = contactId ? `id:${contactId}` : `thread:${list[0].accountId}:${list[0].threadKey}`;
+    for (const [index, message] of list.entries()) {
+      if (message.theirs || dayOf(message.at) !== date) continue;
+      const queued = contactId
+        ? (queuedBy.get(contactId) || []).filter((row) => row.at <= message.at && Date.parse(message.at) - Date.parse(row.at) < 3 * 86400000).at(-1)
+        : null;
+      // Натиснули раніше, агент доставив сьогодні: це вже пораховано в день натискання.
+      if (queued && dayOf(queued.at) !== date) continue;
+      const user = queued?.user || leaderOf(message.accountId);
+      if (!user) continue;
+      const held = person(user, queued?.userName);
+      held.people.add(key);
+      if (index > 0 && list[index - 1].theirs) held.answered.add(key);
+    }
+  }
+  return [...people.values()].map((held) => ({ user: held.user, name: held.name, people: held.people.size, answered: held.answered.size }));
+}
+
+/**
+ * Рядки «хто скільки зробив» з числами дня лідгена: `contacts` і `replied` беруться з
+ * `leadgenDay`, решта лічильників (перегляди, чернетки) лишається з журналу роботи. Лідген,
+ * який сьогодні писав лише в LinkedIn, отримує свій рядок.
+ */
+export function withLeadgenDay(users, day, { only = "" } = {}) {
+  const byUser = new Map(users.map((row) => [row.user, { ...row, counts: { ...row.counts } }]));
+  for (const held of day) {
+    if (only && held.user !== only) continue;
+    const row = byUser.get(held.user) || byUser.set(held.user, { user: held.user, name: held.name || null, counts: emptyCounts() }).get(held.user);
+    row.counts.contacts = held.people;
+    row.counts.replied = held.answered;
+  }
+  return [...byUser.values()].sort((left, right) => right.counts.contacts - left.counts.contacts || right.counts.viewed - left.counts.viewed);
+}
+
 /** The day's people, with the LinkedIn sends nobody logged merged in — the team view. */
 export function withLinkedinSends(activity, sends, { date }) {
   const contacts = new Map(activity.contacts.map((item) => [item.key, item]));

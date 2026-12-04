@@ -82,7 +82,7 @@ test.beforeEach(() => {
     { id: "o-6", account_id: "acc-2", crm_contact_id: id(6), status: "accepted", person_linkedin: "https://www.linkedin.com/in/six", created_at: "2026-10-08T00:00:00Z", responded_at: "2026-10-09T00:00:00Z" }
   ];
   rows.wl_events = [
-    { id: "e-1", account_id: "acc-1", type: "message.in", created_at: "2026-10-10T00:00:00Z", meta: { participant: { slug: "talking-five" } } }
+    { id: "e-1", account_id: "acc-1", type: "message.in", created_at: "2026-10-10T00:00:00Z", meta: { threadKey: "t-5", body: "Hi", participant: { slug: "talking-five" } } }
   ];
 });
 

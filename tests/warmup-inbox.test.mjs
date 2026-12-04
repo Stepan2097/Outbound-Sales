@@ -481,6 +481,23 @@ test("a reply stored after the read mark makes it unread again, even when dated 
     "unread is derived from when we stored it, not when LinkedIn says it was sent — otherwise a late sync is invisible");
 });
 
+test("відповіли в самому LinkedIn: розмова, що закінчується нашим повідомленням, не є непрочитаною", () => {
+  // Позначки прочитання немає: лідген відповів у LinkedIn і розмову тут не відкривав.
+  const [answered] = deriveThreads([
+    event({ body: "question", sentAt: "2026-09-15T09:00:00Z", storedAt: "2026-09-15T09:05:00Z" }),
+    event({ direction: "out", body: "answer", sentAt: "2026-09-15T10:00:00Z", storedAt: "2026-09-15T10:05:00Z" })
+  ]);
+  assert.equal(answered.unread, false, "наше повідомлення стоїть останнім");
+
+  // Людина написала ще раз після нашої відповіді: знову непрочитане.
+  const [again] = deriveThreads([
+    event({ body: "question", sentAt: "2026-09-15T09:00:00Z", storedAt: "2026-09-15T09:05:00Z" }),
+    event({ direction: "out", body: "answer", sentAt: "2026-09-15T10:00:00Z", storedAt: "2026-09-15T10:05:00Z" }),
+    event({ body: "thanks, one more thing", sentAt: "2026-09-15T11:00:00Z", storedAt: "2026-09-15T11:05:00Z" })
+  ]);
+  assert.equal(again.unread, true);
+});
+
 test("a read mark on another thread does not clear this one", () => {
   const [thread] = deriveThreads(
     [event({ threadKey: "t-1", sentAt: "2026-09-15T09:00:00Z", storedAt: "2026-09-15T09:05:00Z" })],

@@ -3,10 +3,10 @@
 // днях. Сервер кличе ті самі функції бази CRM (triage/crm-stats.mjs), тож числа
 // збігаються з CRM.
 
-import { api, authState, escapeAttr, escapeHtml, onScreen, refreshIcons } from "../core.js";
+import { api, authState, escapeAttr, escapeHtml, onScreen, refreshIcons, uaPlural } from "../core.js";
 
 const PERIODS = [["this_week", "Цей тиждень"], ["prev_week", "Минулий тиждень"], ["this_month", "Цей місяць"], ["prev_month", "Минулий місяць"]];
-const STEP_COLOR = { wrote_first: "#0a66c2", wrote_again: "#8b5cf6", replied: "#10b981", booked_call: "#f59e0b", deal: "#ec4899" };
+const STEP_COLOR = { written: "#0a66c2", wrote_first: "#0a66c2", wrote_again: "#8b5cf6", replied: "#10b981", booked_call: "#f59e0b", deal: "#ec4899" };
 const CHANNELS = [["email", "Email", "emails_count", "emails_replied"], ["linkedin", "LinkedIn", "linkedin_count", "linkedin_replied"], ["whatsapp", "WhatsApp", "whatsapp_count", "whatsapp_replied"]];
 
 const stats = { preset: "this_week", from: "", to: "", user: "all", data: null, error: "", loading: false, open: null };
@@ -37,12 +37,12 @@ function headHtml() {
   return `<div class="stats-head">
     <div>
       <h2>Загальна статистика продажів</h2>
-      <p>${range ? `${escapeHtml(dayLabel(range.from))} — ${escapeHtml(dayLabel(range.to))} · ` : ""}Таймзона аналітики: Europe/Warsaw</p>
+      <p>${range ? `з ${escapeHtml(dayLabel(range.from))} по ${escapeHtml(dayLabel(range.to))} · ` : ""}Таймзона аналітики: Europe/Warsaw</p>
     </div>
     <div class="stats-controls">
       <form class="stats-dates" id="statsDates">
         <input type="date" name="from" value="${escapeAttr(stats.from || range?.from || "")}" aria-label="Від" />
-        <span>—</span>
+        <span>по</span>
         <input type="date" name="to" value="${escapeAttr(stats.to || range?.to || "")}" aria-label="До" />
         <button type="submit" class="text-button">Показати</button>
       </form>
@@ -51,21 +51,54 @@ function headHtml() {
   </div>`;
 }
 
+const kpiValue = (item, value) => (item.money ? money(value) : item.percent ? `${value}%` : number(value));
+
+/**
+ * Порівняння з попереднім періодом словами, які можна перевірити очима (таск 18778c2c):
+ * поруч стоїть саме попереднє значення; після нуля відсотка немає, а стрибок утричі й більше
+ * названо «у N разів», бо «+1342%» після малого тижня нічого не каже.
+ */
+export function kpiDelta(item) {
+  const now = Number(item.value) || 0;
+  const was = Number(item.previous) || 0;
+  const before = `було ${kpiValue(item, was)}`;
+  if (now === was) return { tone: "", text: `як у попередньому періоді (${kpiValue(item, was)})` };
+  if (!was) return { tone: "is-up", text: "у попередньому періоді 0" };
+  if (now >= was * 3) {
+    const times = Math.round(now / was);
+    return { tone: "is-up", text: `у ${times} ${uaPlural(times, "раз", "рази", "разів")} більше, ${before}` };
+  }
+  const delta = Number(item.delta) || 0;
+  return { tone: delta >= 0 ? "is-up" : "is-down", text: `${delta > 0 ? "+" : ""}${delta}% до попереднього періоду, ${before}` };
+}
+
 function kpisHtml(kpis) {
-  return `<div class="stats-kpis">${kpis.map((item) => `<div class="panel stats-kpi">
+  return `<div class="stats-kpis">${kpis.map((item) => {
+    const delta = kpiDelta(item);
+    return `<div class="panel stats-kpi">
     <p>${escapeHtml(item.label)}</p>
-    <b>${item.money ? money(item.value) : item.percent ? `${item.value}%` : number(item.value)}</b>
-    <small class="${item.delta >= 0 ? "is-up" : "is-down"}">${item.delta > 0 ? "+" : ""}${item.delta}% до попереднього періоду</small>
-  </div>`).join("")}</div>`;
+    <b>${kpiValue(item, item.value)}</b>
+    <small class="${delta.tone}">${escapeHtml(delta.text)}</small>
+  </div>`;
+  }).join("")}</div>`;
 }
 
 /**
- * Воронка роботи за період — та сама, що в CRM (власник 30.11: «той самий код»):
- * її рахує функція бази get_work_funnel (triage/crm-stats.mjs, workFunnel).
- * Відсоток — від попереднього кроку, де він не більший.
+ * Воронка роботи за період (triage/crm-stats.mjs, workFunnel). Кожен крок це люди з
+ * попереднього, тож наступний не буває більшим (таск 18778c2c); поруч число періоду з бази
+ * CRM, коли воно більше: решта відповіла на повідомлення, написані раніше.
  */
 function funnelHtml(steps, people) {
   const top = Math.max(...steps.map((step) => step.count), 1);
+  const bar = (step) => {
+    if (!step.count) return '<span class="stats-zero">0</span>';
+    const width = Math.max((step.count / top) * 100, 1.2);
+    const parts = (step.parts || []).filter((part) => part.count);
+    if (parts.length < 2) return `<div class="stats-funnel-bar" style="width:${width}%;background:${STEP_COLOR[parts[0]?.key || step.key]}">${number(step.count)}</div>`;
+    return `<div class="stats-funnel-bar is-split" style="width:${width}%">${parts.map((part) => `<span style="flex-grow:${part.count};background:${STEP_COLOR[part.key]}" data-tip="${escapeAttr(`${part.label}: ${number(part.count)}`)}">${number(part.count)}</span>`).join("")}</div>`;
+  };
+  const beyond = (step) => (step.total > step.count
+    ? `<span class="stats-funnel-total" data-tip="${escapeAttr("Усього за період, як у CRM: разом із тими, кому писали до цього періоду.")}">за період ${number(step.total)}</span>` : "");
   return `<section class="stats-section">
     <div class="stats-section-head"><h3>1. Воронка роботи за період</h3>
       ${authState?.user?.role === "admin"
@@ -73,15 +106,12 @@ function funnelHtml(steps, people) {
         : '<span class="stats-subtle">Лише твої цифри</span>'}
     </div>
     <div class="panel stats-funnel">
-      ${steps.map((step) => {
-        const width = step.count ? Math.max((step.count / top) * 100, 1.2) : 0;
-        return `<div class="stats-funnel-row">
-          <span class="stats-funnel-label" data-tip="${escapeAttr(step.hint)}">${escapeHtml(step.label)}</span>
-          <div class="stats-funnel-track">${step.count ? `<div class="stats-funnel-bar" style="width:${width}%;background:${STEP_COLOR[step.key]}">${number(step.count)}</div>` : '<span class="stats-zero">0</span>'}</div>
+      ${steps.map((step) => `<div class="stats-funnel-row">
+          <span class="stats-funnel-label" data-tip="${escapeAttr(step.hint)}">${escapeHtml(step.label)}${step.parts ? `<small>${step.parts.map((part) => `${escapeHtml(part.label)} ${number(part.count)}`).join(" · ")}</small>` : ""}</span>
+          <div class="stats-funnel-track">${bar(step)}${beyond(step)}</div>
           <span class="stats-funnel-rate">${step.rate === null ? "" : `${step.rate}%`}</span>
-        </div>`;
-      }).join("")}
-      <div class="stats-funnel-foot">Кожен крок — люди, а не повідомлення; відсоток — від попереднього кроку.</div>
+        </div>`).join("")}
+      <div class="stats-funnel-foot">Кожен крок: люди з попереднього кроку, тож відсоток це частка від нього. «За період» праворуч від смуги: усі за період, разом із відповідями на повідомлення, написані раніше.</div>
     </div>
   </section>`;
 }
@@ -133,7 +163,7 @@ function trackerHtml(team) {
     <div class="table-wrap"><table class="stats-table">
       <thead><tr><th>Користувач</th><th class="is-number">Дій / год</th><th class="is-number">Час роботи</th><th class="is-number" data-tip="Дій людини, з яких рахується час">Дій</th><th class="is-number">Всього дій</th></tr></thead>
       <tbody>${rows.length ? rows.map((row) => `<tr data-tip="${escapeAttr((row.weekdayMinutes || []).filter((day) => day.minutes).map((day) => `${day.label}: ${hours(day.minutes)}`).join("\n"))}">
-        <td>${escapeHtml(row.email)}</td><td class="is-number">${row.actionsPerHour ? row.actionsPerHour.toLocaleString("uk-UA") : "—"}</td>
+        <td>${escapeHtml(row.email)}</td><td class="is-number">${row.actionsPerHour ? row.actionsPerHour.toLocaleString("uk-UA") : "немає"}</td>
         <td class="is-number">${hours(row.minutes)}</td><td class="is-number">${number(row.actions)}</td><td class="is-number">${number(row.total_activities)}</td>
       </tr>`).join("") : '<tr><td colspan="5" class="stats-subtle">За цей період ніхто не працював.</td></tr>'}</tbody>
     </table></div></div>`;

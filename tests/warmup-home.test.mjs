@@ -296,6 +296,65 @@ test("кому написати: прийняли й мовчать; хто вж
   assert.equal(view.toWriteTotal, 2);
 });
 
+// Повідомлення, яке агент прочитав у скриньці: наше чи їхнє, з контактом CRM чи без.
+let messageId = 0;
+function message(accountId, threadKey, type, { contact = null, slug = null, at = new Date().toISOString(), body = "Hello" } = {}) {
+  return { id: `msg-${++messageId}`, account_id: accountId, type, created_at: at,
+    meta: { threadKey, body, participant: { name: `Person ${threadKey}`, ...(slug ? { slug } : {}) }, ...(contact ? { crmContactId: contact } : {}) } };
+}
+const linkedinLine = (contactId, direction, content) => ({ id: `act-${++messageId}`, contact_id: contactId, type: "linkedin", direction, content, created_at: new Date().toISOString() });
+
+test("«написали» й «відповіли» рахуються з розмов скриньки, а не з черги інструмента", async () => {
+  // o-1: наше повідомлення й відповідь у розмові того самого акаунта.
+  rows.wl_events.push(message("acc-1", "t-1", "message.out", { contact: "c-o-1" }), message("acc-1", "t-1", "message.in", { contact: "c-o-1" }));
+  // o-3 запрошував acc-2, а розмову з тим самим контактом CRM веде acc-1.
+  rows.wl_events.push(message("acc-1", "t-3", "message.out", { contact: "c-o-3" }));
+  const view = await home();
+  assert.equal(view.funnel.written, 2, "o-1 і o-3 уже мають наше повідомлення");
+  assert.equal(view.funnel.replied, 2, "o-1 відповів у розмові, o-5 уже connected");
+  assert.deepEqual(view.toWrite.map((row) => row.outreachId), ["o-2"], "вступний лист потрібен лише тому, кому ще не писали");
+  assert.equal(view.toWriteTotal, 1);
+});
+
+test("рядок «Запит на контакт» у CRM не є повідомленням, а справжній запис LinkedIn є", async () => {
+  rows.activities.push(
+    linkedinLine("c-o-1", "outgoing", "LinkedIn · Запит на контакт надіслано з акаунта mary@example.com · 2026-10-05 10:00 UTC"),
+    linkedinLine("c-o-2", "outgoing", "LinkedIn · Запит на контакт надіслано з акаунта mary@example.com · 2026-10-05 10:00 UTC"),
+    linkedinLine("c-o-2", "outgoing", "Hi Olena, thanks for connecting")
+  );
+  const view = await home();
+  assert.equal(view.funnel.written, 1, "лише o-2: у o-1 є тільки рядок про запит");
+  assert.deepEqual(view.toWrite.map((row) => row.outreachId).sort(), ["o-1", "o-3"]);
+});
+
+test("людина написала першою: вона у «відповіли», і вступного листа їй не пропонують", async () => {
+  rows.activities.push(linkedinLine("c-o-2", "incoming", "Hi, what do you do?"));
+  rows.wl_events.push(message("acc-2", "t-3", "message.in", { contact: "c-o-3" }));
+  const view = await home();
+  assert.equal(view.funnel.written, 0);
+  assert.equal(view.funnel.replied, 3, "o-2 за записом CRM, o-3 за розмовою, o-5 connected");
+  assert.deepEqual(view.toWrite.map((row) => row.outreachId), ["o-1"]);
+});
+
+test("розмова, старша за тисячу новіших повідомлень, усе одно рахується", async () => {
+  rows.wl_events.push(message("acc-1", "t-1", "message.out", { contact: "c-o-1", at: "2026-10-06T10:00:00.000Z" }));
+  for (let at = 0; at < 1100; at += 1) {
+    rows.wl_events.push(message("acc-2", `busy-${at % 40}`, at % 2 ? "message.in" : "message.out", { at: new Date(Date.parse("2026-11-01T00:00:00Z") + at * 60000).toISOString() }));
+  }
+  const view = await home();
+  assert.equal(view.funnel.written, 1, "o-1 написали ще в жовтні");
+  assert.equal(view.toWrite.some((row) => row.outreachId === "o-1"), false);
+});
+
+test("відхилений «Пропустити» не рахується ні в «написали», ні в черзі; CRM мовчить: рахуємо з розмов", async () => {
+  rows.wl_events.push({ id: "d-1", account_id: "acc-1", type: "first.dismissed", created_at: new Date().toISOString(), meta: { outreachId: "o-2" } });
+  rows.wl_events.push(message("acc-1", "t-1", "message.out", { contact: "c-o-1" }));
+  refuse.activities = { GET: 500 };
+  const view = await home();
+  assert.equal(view.funnel.written, 1);
+  assert.deepEqual(view.toWrite.map((row) => row.outreachId), ["o-3"]);
+});
+
 test("список кому написати обмежений, а загальне число каже, скільки їх усього", async () => {
   for (let at = 0; at < TO_WRITE_LIMIT + 5; at += 1) {
     rows.wl_outreach.push({ id: `x-${at}`, account_id: "acc-1", crm_contact_id: null, person_name: `X ${at}`, person_company: "", person_position: "",
