@@ -14,7 +14,7 @@
 // тими самими маршрутами, що й «Усі розмови», а сервер звіряє пінги —
 // закриває цей і ставить наступний (через 3 робочі дні).
 
-import { api, escapeAttr, escapeHtml, keepScroll, onScreen, refreshIcons } from "../core.js";
+import { api, escapeAttr, escapeHtml, keepScroll, onScreen, refreshIcons, uaPlural } from "../core.js";
 import { onCacheReset, recallScreen, rememberScreen } from "../cache.js";
 import { connectInboxWork, renderWarmupInbox, warmupAccountsNeedingPerson, warmupThreadAiLabel, warmupThreadTotal, showWarmupInboxThread, warmupGoesOutText, warmupMessageHtml, warmupProfileUrl } from "./inbox.js";
 import { showContactCard } from "./contacts.js";
@@ -65,6 +65,8 @@ function applyInboxMode({ refresh = true } = {}) {
   if (refresh || !today.data || Date.now() - (today.loadedAt || 0) > FRESH_MS) return void openToday({ keepSelection: true });
   render();
   if (inboxMode === "all") return void renderWarmupInbox();
+  // В архіві картки ліда немає: за спиною її не відкриваємо (відкриття позначає відповідь прочитаною).
+  if (today.blockFilter === "archive") return;
   if (today.selected && today.detail?.item?.pingId !== today.selected) void loadDetail(today.selected);
 }
 
@@ -166,6 +168,7 @@ const FILTER_TEXT = {
   today: ["Нагадування з датою на сьогодні", "Нагадування тим, хто мовчить, з датою на сьогодні."],
   first: ["Прийняв запит: написати першим", "Людина прийняла запит у друзі, розмови ще немає: написати першими, хоч би й дата минула. Друге за пріоритетом, вище за нагадування."],
   backlog: ["Старі відповіді — розібрати пачкою", "Відповіді, що чекають довше за 3 дні: вибрати кілька й позначити «Не лід» з підставою або перенести. Лише адміністратор."],
+  archive: ["Пінги, прибрані з черги за строком", "Пінги, які прибрано з черги: 21 день без дії або розмови в інструменті немає. Статус контакту в CRM не змінюється, пінг можна повернути в чергу."],
   silent: ["Ми написали останніми — людина мовчить", "Ми написали останніми, людина мовчить. Нагадування саме прийде в «На сьогодні» в свій день — тут лише перевірити, хто чекає."],
   threads: ["Усі переписки, і без пінга", "Усі переписки акаунтів, і ті, де пінга немає: люди не з CRM, старі, закриті статусом. Перевіряти час від часу."]
 };
@@ -268,6 +271,141 @@ async function backlogAction(path, payload, done) {
   render();
 }
 
+/* ── архів пінгів (таск 225e173b) ───────────────────────────────────────── */
+
+const dmy = (day) => (day ? String(day).split("-").reverse().join(".") : "");
+const pingWord = (count) => uaPlural(count, "пінг", "пінги", "пінгів");
+
+async function loadArchive() {
+  const archive = today.archive;
+  archive.loading = true;
+  archive.error = "";
+  render();
+  try {
+    archive.data = await api(`/api/today/archive?scope=${today.scope}`);
+  } catch (error) {
+    if (error?.name === "AbortError") return;
+    archive.error = error.message || "Не вдалося прочитати архів.";
+  } finally {
+    archive.loading = false;
+    render();
+  }
+}
+
+/** Що адміністратор переносить: усе, що проситься. Правило одне для всіх видів пінга, тож і перенос один. */
+function archivePicked() {
+  return today.archive.data?.due?.items || [];
+}
+
+/** Лічильники черги після зміни в архіві; картку ліда не відкриваємо (відкриття позначає відповідь прочитаною). */
+async function refreshQueueCounts() {
+  try { today.data = await api(`/api/today?scope=${today.scope}`); } catch {}
+}
+
+function archiveRowHtml(item, { restore = false } = {}) {
+  const who = [item.position, item.company].filter(Boolean).join(" · ");
+  const since = restore ? (item.archivedDay ? `в архіві з ${dmy(item.archivedDay)}` : "") : item.firstDay ? `чекає з ${dmy(item.firstDay)}` : "";
+  return `<div class="today-archive-row">
+    <span class="today-archive-who"><strong>${escapeHtml(item.name)}</strong>${who ? `<small>${escapeHtml(who)}</small>` : ""}</span>
+    <span class="today-archive-what">${escapeHtml(item.reasonTitle)}<small>${escapeHtml([item.causeText, since].filter(Boolean).join(" · "))}</small></span>
+    <span class="today-archive-owner">${escapeHtml(item.assignee ? item.assignee.split("@")[0] : "")}</span>
+    ${restore ? `<button type="button" data-today="archive-restore" data-id="${escapeAttr(item.pingId)}" ${today.archive.busy ? "disabled" : ""} title="Повернути пінг у чергу на сьогодні">Повернути</button>` : "<span></span>"}
+  </div>`;
+}
+
+/** Адміністратору: що проситься в архів, за видами, і перенос у два кроки. */
+function archiveDueHtml(data) {
+  const due = data.due;
+  const archive = today.archive;
+  if (!due) return "";
+  const auto = data.auto?.on
+    ? `Строк життя працює з ${dmy(String(data.auto.since || "").slice(0, 10))}: звірка сама переносить прострочені пінги, до ${data.autoMax} за раз. Більшу пачку підтверджуєте ви.`
+    : "Строк життя ще не ввімкнено. Він запрацює після першого переносу: далі звірка прибиратиме прострочені пінги сама.";
+  if (!due.total) return `<section class="today-archive-due"><h3>Проситься в архів <span class="today-count">0</span></h3><p class="today-archive-lead">${escapeHtml(auto)}</p></section>`;
+  const picked = archivePicked();
+  const sum = (key) => due.byGroup.reduce((total, row) => total + row[key], 0);
+  const actions = archive.busy ? `<span>Переношу…</span>` : archive.confirm
+    ? `<span>Перенести в архів ${picked.length} ${pingWord(picked.length)}? Статуси контактів не зміняться, кожен пінг можна повернути.</span>
+       <button type="button" class="primary-button" data-today="archive-apply">Так, перенести</button>
+       <button type="button" data-today="archive-cancel">Скасувати</button>`
+    : `<button type="button" class="primary-button" data-today="archive-ask" ${picked.length ? "" : "disabled"}>Перенести в архів ${picked.length}</button>
+       <button type="button" data-today="archive-list" aria-expanded="${archive.listOpen}">${archive.listOpen ? "Сховати список" : "Показати список"}</button>`;
+  return `<section class="today-archive-due">
+    <h3>Проситься в архів <span class="today-count">${due.total}</span></h3>
+    <p class="today-archive-lead">Пінг живе ${data.ttlDays} ${uaPlural(data.ttlDays, "день", "дні", "днів")} від дня, на який уперше стояв. Далі він іде в архів, як і пінг, для якого в інструменті немає розмови. Статус контакту в CRM не змінюється.</p>
+    <p class="today-archive-lead">${escapeHtml(auto)}</p>
+    <div class="table-wrap"><table class="today-archive-table">
+      <thead><tr><th>Вид пінга</th><th>Усього</th><th>${data.ttlDays} ${uaPlural(data.ttlDays, "день", "дні", "днів")} без дії</th><th>Немає розмови</th></tr></thead>
+      <tbody>${due.byGroup.map((row) => `<tr>
+        <td>${escapeHtml(row.title)}</td><td>${row.total}</td><td>${row.expired}</td><td>${row.noDialog}</td>
+      </tr>`).join("")}</tbody>
+      <tfoot><tr><td>Разом</td><td>${due.total}</td><td>${sum("expired")}</td><td>${sum("noDialog")}</td></tr></tfoot>
+    </table></div>
+    <div class="today-archive-actions">${actions}</div>
+    ${archive.listOpen ? `<div class="today-archive-list">${picked.map((item) => archiveRowHtml(item)).join("")}</div>` : ""}
+  </section>`;
+}
+
+function archiveHtml() {
+  const archive = today.archive;
+  const data = archive.data;
+  const notice = today.notice ? `<p class="today-notice ${today.tone}" role="status">${escapeHtml(today.notice)}</p>` : "";
+  if (!data) {
+    return `${notice}<p class="today-empty${archive.error ? " is-error" : ""}">${archive.error ? `${escapeHtml(archive.error)} <button type="button" data-today="archive-reload">Спробувати ще раз</button>` : "Читаю архів…"}</p>`;
+  }
+  return `${notice}${archive.error ? `<p class="today-empty is-error">${escapeHtml(archive.error)}</p>` : ""}
+    ${archiveDueHtml(data)}
+    <section class="today-archive-done">
+      <h3 title="${escapeAttr(FILTER_TEXT.archive[1])}">В архіві <span class="today-count">${data.archived.length}${data.archivedMore ? "+" : ""}</span></h3>
+      ${data.archived.length
+        ? data.archived.map((item) => archiveRowHtml(item, { restore: true })).join("")
+        : `<p class="today-empty">В архіві порожньо${data.scope === "mine" && today.data?.canSeeAll ? ": це ваші пінги, архів команди в «Усі»" : ""}.</p>`}
+      ${data.archivedMore ? `<p class="today-archive-lead">Показано найновіші ${data.archived.length}.</p>` : ""}
+    </section>`;
+}
+
+async function archiveApply() {
+  const archive = today.archive;
+  const picked = archivePicked();
+  if (!picked.length || archive.busy) return;
+  archive.busy = true;
+  archive.confirm = false;
+  say("");
+  render();
+  try {
+    const result = await api("/api/today/archive", { method: "POST", body: JSON.stringify({ pingIds: picked.map((item) => item.pingId) }) });
+    const parts = [result.expired ? `${result.expired} за строком` : "", result.noDialog ? `${result.noDialog} без розмови` : ""].filter(Boolean).join(", ");
+    const rest = [result.skipped ? `${result.skipped} лишились у черзі: з ними за цей час попрацювали` : "", result.failed?.length ? `не вийшло ${result.failed.length}: ${result.failed[0].error}` : ""].filter(Boolean).join("; ");
+    say(`В архів перенесено ${result.archived} ${pingWord(result.archived)}${parts ? ` (${parts})` : ""}.${rest ? ` ${rest[0].toUpperCase()}${rest.slice(1)}.` : ""}`, result.failed?.length ? "is-error" : "is-ok");
+    archive.listOpen = false;
+    await Promise.all([loadArchive(), refreshQueueCounts()]);
+  } catch (error) {
+    if (error?.name !== "AbortError") say(error.message || "Не вдалося перенести в архів.", "is-error");
+  } finally {
+    archive.busy = false;
+    render();
+  }
+}
+
+async function archiveRestore(pingId) {
+  const archive = today.archive;
+  const item = archive.data?.archived.find((row) => row.pingId === pingId);
+  if (!item || archive.busy) return;
+  archive.busy = true;
+  say("");
+  render();
+  try {
+    const result = await api("/api/today/archive/restore", { method: "POST", body: JSON.stringify({ pingId }) });
+    say(`${item.name}: пінг знову в черзі, на ${dmy(result.done?.[0]?.dueDay)}.`);
+    await Promise.all([loadArchive(), refreshQueueCounts()]);
+  } catch (error) {
+    if (error?.name !== "AbortError") say(error.message || "Не вдалося повернути пінг.", "is-error");
+  } finally {
+    archive.busy = false;
+    render();
+  }
+}
+
 const DRAFT_LABEL = { reply: "Чернетка відповіді", "follow-up": "Нагадування", first: "Перше повідомлення" };
 
 const today = {
@@ -287,6 +425,8 @@ const today = {
   backlogPick: new Set(), backlogBusy: false,
   // Розмови без контакту CRM (таск bed7dfa3): чи розгорнуто блок і старіші, і яку розмову прив'язуємо.
   unlinkedOpen: false, unlinkedOld: false, tie: { key: "", link: "", ask: false, busy: false, error: "" },
+  // Архів пінгів (таск 225e173b): що в архіві й що туди проситься.
+  archive: { data: null, loading: false, error: "", busy: false, confirm: false, listOpen: false },
   // Етап 2/6: відкриті діалоги з 01.08 (адмін).
   imports: null, importOpen: false, importError: "", importPick: new Set(), importEdits: new Map(), importAssignee: "", importBusy: false, importTimer: null,
   // Коли нагадувати тим, хто мовчить (власник 20.10: «зробити ці поля редагованими»).
@@ -431,6 +571,8 @@ async function openToday({ keepSelection = false } = {}) {
   render();
   // «Усі розмови» читають пінги лише заради кнопки «До роботи»: картку не відкриваємо —
   // відкриття відповіді позначає її прочитаною.
+  // Повернулись на екран, а відкритий «Архів»: читаємо його, картку ліда не відкриваємо.
+  if (inboxMode === "work" && today.blockFilter === "archive") return void loadArchive();
   if (inboxMode !== "work") return void renderWarmupInbox();
   if (today.selected) void loadDetail(today.selected);
   else today.detail = null;
@@ -1098,7 +1240,7 @@ function render() {
     return;
   }
   const counts = BLOCKS.map(([key, title]) => [key, title, (data.blocks[key] || []).length]).filter(([, , count]) => count);
-  if (today.blockFilter && !["silent", "backlog"].includes(today.blockFilter) && !counts.some(([key]) => key === today.blockFilter)) today.blockFilter = "";
+  if (today.blockFilter && !["silent", "backlog", "archive"].includes(today.blockFilter) && !counts.some(([key]) => key === today.blockFilter)) today.blockFilter = "";
   const threads = inboxMode === "all";
   // Лічильники — це й фільтри: клік показує лише цей блок (аудит 16.10, P2). Останній —
   // «Усі розмови»: усі переписки акаунтів, і ті, де пінга немає (Марко 20.10).
@@ -1131,11 +1273,11 @@ function render() {
       ${accountAlertsHtml()}
       ${today.helpOpen ? helpHtml() : ""}
       ${today.stepsOpen ? stepsHtml() : ""}
-      ${threads ? "" : `${today.importOpen || !allItems().length ? "" : `<div class="today-toolbar">
+      ${threads ? "" : `${today.importOpen || today.blockFilter === "archive" || !allItems().length ? "" : `<div class="today-toolbar">
         ${accountChipsHtml()}
         <label class="warmup-inbox-search today-search"><i data-lucide="search"></i><input id="todaySearch" type="search" autocomplete="off" aria-label="Пошук у черзі" placeholder="Ім'я, компанія або слово з повідомлення" value="${escapeAttr(today.search)}" /></label>
       </div>`}
-      ${today.importOpen ? `${today.notice ? `<p class="today-notice ${today.tone}" role="status">${escapeHtml(today.notice)}</p>` : ""}<div class="today-import">${importHtml()}</div>` : allItems().length ? `<div class="today-layout">
+      ${today.importOpen ? `${today.notice ? `<p class="today-notice ${today.tone}" role="status">${escapeHtml(today.notice)}</p>` : ""}<div class="today-import">${importHtml()}</div>` : today.blockFilter === "archive" ? `<div class="today-archive">${archiveHtml()}</div>` : allItems().length ? `<div class="today-layout">
         <aside class="today-queue">${queueHtml()}</aside>
         <article class="today-work">${workHtml()}</article>
       </div>` : `${today.notice ? `<p class="today-notice ${today.tone}" role="status">${escapeHtml(today.notice)}</p>` : ""}<div class="today-queue today-queue-solo">${queueHtml()}</div>`}
@@ -1151,8 +1293,10 @@ function filterHtml(counts, threads, totalThreads, unreadCount) {
   const silent = silentItems().length;
   const key = threads ? "threads" : today.blockFilter;
   const backlog = backlogItems().length;
-  const label = { "": "До роботи", silent: "Без відповіді", backlog: "Бекліг", threads: "Усі розмови" }[key] ?? BLOCKS.find(([block]) => block === key)?.[1] ?? "До роботи";
-  const count = { "": total, silent, backlog, threads: totalThreads }[key] ?? counts.find(([block]) => block === key)?.[2];
+  // Адміністратор у «Усі» бачить, скільки пінгів проситься в архів; далі число вже з самого архіву.
+  const archiveCount = (today.archive.data?.due ? today.archive.data.due.total : today.data?.archiveDue) || null;
+  const label = { "": "До роботи", silent: "Без відповіді", backlog: "Бекліг", archive: "Архів", threads: "Усі розмови" }[key] ?? BLOCKS.find(([block]) => block === key)?.[1] ?? "До роботи";
+  const count = { "": total, silent, backlog, archive: archiveCount, threads: totalThreads }[key] ?? counts.find(([block]) => block === key)?.[2];
   const item = (value, title, number, act = "block") => `<button type="button" role="menuitemradio" aria-checked="${key === value}" class="today-filter-item${key === value ? " is-on" : ""}${["replies", "overdue"].includes(value) && number ? " is-hot" : ""}" data-today="${act}" data-block="${escapeAttr(value)}" title="${escapeAttr(FILTER_TEXT[value][1])}">
       <span>${escapeHtml(title)}</span><b>${number ?? ""}</b><small>${escapeHtml(FILTER_TEXT[value][0])}</small>
     </button>`;
@@ -1168,6 +1312,7 @@ function filterHtml(counts, threads, totalThreads, unreadCount) {
       <p class="today-filter-group">Перевіряти час від часу</p>
       ${item("silent", "Без відповіді", silent)}
       ${today.data?.canSeeAll ? item("backlog", "Бекліг", backlog) : ""}
+      ${item("archive", "Архів", archiveCount ?? "")}
       ${item("threads", "Усі розмови", totalThreads, "threads")}
       ${unreadCount ? `<p class="today-filter-foot">Непрочитаних у розмовах: ${escapeHtml(unreadCount)}</p>` : ""}
     </div>` : ""}
@@ -1188,7 +1333,7 @@ function accountAlertsHtml() {
 
 /** «?» — коротко, де працювати щодня, а що лише перевіряти (Марко 22.10: «лідгенам потрібне пояснення»). */
 function helpHtml() {
-  const rows = [["До роботи", ""], ["Відповіді", "replies"], ["Перші повідомлення", "first"], ["Прострочені", "overdue"], ["На сьогодні", "today"], ["Без відповіді", "silent"], ["Усі розмови", "threads"]];
+  const rows = [["До роботи", ""], ["Відповіді", "replies"], ["Перші повідомлення", "first"], ["Прострочені", "overdue"], ["На сьогодні", "today"], ["Без відповіді", "silent"], ["Архів", "archive"], ["Усі розмови", "threads"]];
   return `<section class="today-help" aria-label="Як працювати з фільтрами">
     <p><b>Порядок дня:</b> Відповіді → Перші повідомлення → Прострочені → На сьогодні. «Без відповіді» й «Усі розмови» перевіряти час від часу.</p>
     <dl>${rows.map(([title, key]) => `<dt>${escapeHtml(title)}</dt><dd>${escapeHtml(FILTER_TEXT[key][1])}</dd>`).join("")}</dl>
@@ -1237,6 +1382,7 @@ document.addEventListener("click", (event) => {
   const target = event.target.closest?.("#todayRoot [data-today]");
   if (!target) return;
   const act = target.dataset.today;
+  if (act === "reload" && today.blockFilter === "archive" && inboxMode === "work") return void Promise.all([loadArchive(), refreshQueueCounts()]).then(render);
   if (act === "reload") {
     if (inboxMode === "all") document.getElementById("warmupInboxRefreshBtn")?.click();
     return void openToday({ keepSelection: true });
@@ -1292,11 +1438,31 @@ document.addEventListener("click", (event) => {
     return void saveStatus();
   }
   if (act === "block") {
+    const wasArchive = today.blockFilter === "archive";
     today.filterOpen = false;
     today.blockFilter = target.dataset.block || "";
+    if (today.blockFilter === "archive") {
+      Object.assign(today.archive, { confirm: false, listOpen: false });
+      say("");
+      if (inboxMode !== "work") { setInboxMode("work"); applyInboxMode({ refresh: false }); }
+      return void loadArchive();
+    }
     if (inboxMode !== "work") { setInboxMode("work"); return void applyInboxMode(); }
+    // З архіву назад у чергу: вона могла змінитись (перенос, повернення).
+    if (wasArchive) { say(""); return void openToday({ keepSelection: true }); }
     return render();
   }
+  if (act === "archive-ask" || act === "archive-cancel") {
+    today.archive.confirm = act === "archive-ask";
+    return render();
+  }
+  if (act === "archive-list") {
+    today.archive.listOpen = !today.archive.listOpen;
+    return render();
+  }
+  if (act === "archive-apply") return void archiveApply();
+  if (act === "archive-restore") return void archiveRestore(target.dataset.id);
+  if (act === "archive-reload") return void loadArchive();
   if (act === "threads") {
     today.filterOpen = false;
     if (inboxMode === "all") return render();
@@ -1306,6 +1472,7 @@ document.addEventListener("click", (event) => {
     today.scope = target.dataset.scope === "all" ? "all" : "mine";
     today.scopeChosen = true;
     try { window.localStorage.setItem(SCOPE_KEY, today.scope); } catch {}
+    if (today.blockFilter === "archive") return void Promise.all([loadArchive(), refreshQueueCounts()]).then(render);
     return void openToday();
   }
   if (act === "select") {

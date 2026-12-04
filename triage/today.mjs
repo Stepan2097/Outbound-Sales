@@ -14,7 +14,7 @@ import { adoptable } from "../warmup/people.mjs";
 import { loadAccount } from "../warmup/store.mjs";
 import { repliesOf, sameText } from "../warmup/outbox.mjs";
 import { acceptedRows, firstMarks } from "../warmup/first-messages.mjs";
-import { INVITE_ACCEPTED } from "../warmup/invites.mjs";
+import { INVITE_ACCEPTED, isRequestLine } from "../warmup/invites.mjs";
 import { accountName } from "../warmup/activities.mjs";
 import { acceptOpenDialogs, allRows, openDialogs, suggestOpenDialogs } from "./open-dialogs.mjs";
 import { OUTREACH_ACTIONS, dayOf, workEntries } from "./work-log.mjs";
@@ -22,7 +22,8 @@ import { CLOSING, DEFAULT_EXIT, EXIT_REASONS, LEAD_STATUSES, NOT_RELEVANT_FOLDER
 import {
   DEFAULT_COLD_PING_STEPS, DEFAULT_PING_STEPS, LATER_DAYS, PING_QUEUE, REASONS, blockOf, compareItems, currentPingSteps, dayIn, desiredPing, isPingSteps, laterPing, manualDueDay, ownCampaignSteps, usePingSteps,
   REPLIED_STATUS, leadReplied, newContactsAllowed, planPingChanges, reasonOfKey, repliedStatusDue, stripMarks, taskDescription, taskMarks, taskReason, zonedIso,
-  DEFAULT_CAPACITY, addCalendarDays, cleanCapacity, heldReply, levelPings, loadAhead, workday
+  DEFAULT_CAPACITY, addCalendarDays, cleanCapacity, heldReply, levelPings, loadAhead, workday,
+  ARCHIVE_CAUSES, ARCHIVE_SEARCH, PING_TTL_DAYS, archiveCause, archiveLine, archiveOf, pingFirstDueDay, replyKeyAt, withoutArchiveLine
 } from "./pings.mjs";
 
 const TASK_COLUMNS = "id,title,description,contact_id,owner_id,assigned_to,due_date,completed,status,task_type,queue,created_at,updated_at,ping_key,ping_superseded";
@@ -90,6 +91,15 @@ export function setReplyHoldStore(store) {
   if (store?.read && store?.write) replyHoldStore = store;
 }
 const replyHoldOf = (email) => replyHoldStore.read()[String(email || "").toLowerCase()] === true;
+
+// Архів пінгів (таск 225e173b): { on, since, by }. Перший перенос боргу в архів робить
+// адміністратор зі списку; відтоді звірка сама прибирає пінги, чий строк життя минув.
+let archiveStore = { read: () => ({}), write: async () => {} };
+export function setPingArchiveStore(store) {
+  if (store?.read && store?.write) archiveStore = store;
+}
+/** Більше за стільки пінгів за одну звірку сама система в архів не переносить: це вже пачка, її підтверджує людина. */
+export const ARCHIVE_AUTO_MAX = 50;
 
 /** «Не лід» (таск cdfe0440): статус CRM «Не ICP» і підстава — нотаткою в історії контакту. */
 export const NOT_LEAD_BASES = [
@@ -335,8 +345,9 @@ async function applyAction(action, { contactId, contact, owner, nowIso }) {
       owner_id: assignee,
       assigned_to: assignee,
       contact_id: contactId,
-      // Субота й неділя — понеділок (таск cdfe0440).
-      due_date: zonedIso(workday(desired.due)),
+      // Субота й неділя: понеділок (таск cdfe0440). Відповідь ліда стоїть на дні, коли прийшла:
+      // написав у суботу, у суботу й видно в черзі (таск 225e173b, А9).
+      due_date: zonedIso(desired.reason === "reply" ? desired.due : workday(desired.due)),
       completed: false,
       status: "todo",
       task_type: "To-do",
@@ -367,6 +378,25 @@ async function applyAction(action, { contactId, contact, owner, nowIso }) {
     return "reopened";
   }
   return null;
+}
+
+/**
+ * Кому з цих контактів у CRM уже записано наше повідомлення LinkedIn. Рядок про запит у друзі
+ * (`requestLine`) теж лежить там вихідною активністю LinkedIn, але повідомленням не є.
+ * CRM не відповіла: вважаємо, що не писали, і пінг ставиться, як ставився раніше.
+ */
+async function writtenTo(contactIds) {
+  const found = new Set();
+  for (const ids of chunks(contactIds, 20)) {
+    try {
+      const rows = await allRows(() => crm.from("activities").select("id,contact_id,content").eq("type", "linkedin").eq("direction", "outgoing")
+        .in("contact_id", ids).order("id"));
+      for (const row of rows) if (!isRequestLine(row.content)) found.add(String(row.contact_id));
+    } catch (error) {
+      console.error(`[pings] written-to: ${error.message}`);
+    }
+  }
+  return found;
 }
 
 /** Контакти зі статусом «Невдалий час» і день, коли його поставили (історія статусів CRM). */
@@ -412,12 +442,18 @@ export async function reconcilePings({ now = new Date() } = {}) {
     const ids = [...desired.keys()];
     const [tasks, contacts] = await Promise.all([tasksOf(ids), contactsOf(ids)]);
     const owner = await fallbackOwner(contacts);
-    const stats = { contacts: ids.length, created: 0, superseded: 0, reopened: 0, reassigned: 0, noReply: 0, responded: 0, failed: 0 };
+    const stats = { contacts: ids.length, created: 0, superseded: 0, reopened: 0, reassigned: 0, noReply: 0, responded: 0, failed: 0, firstSkipped: 0, archived: 0 };
     const todayDay = dayIn(now);
     const nowIso = now.toISOString();
+    const plans = new Map(ids.map((contactId) => [contactId, planPingChanges(desired.get(contactId), tasks.get(contactId) || [])]));
+    // «Перше повідомлення» не ставиться тому, кому вже писали (таск 225e173b): людина прийняла
+    // запит, їй написали прямо в LinkedIn чи з CRM, а розмова до контакту не прив'язалась.
+    const firstCreate = (action) => action.op === "create" && action.desired.reason === "first";
+    const written = await writtenTo(ids.filter((contactId) => plans.get(contactId).some(firstCreate)));
     for (const contactId of ids) {
       const next = desired.get(contactId);
-      const actions = planPingChanges(next, tasks.get(contactId) || []);
+      const actions = plans.get(contactId).filter((action) => !(firstCreate(action) && written.has(contactId)));
+      stats.firstSkipped += plans.get(contactId).length - actions.length;
       // Відкритий пінг акаунта, який хтось веде, — у того, хто веде: позначку
       // поставили чи змінили — пінги переходять за нею при наступній звірці.
       const leadgen = leadgenOf(next.accountId);
@@ -465,6 +501,24 @@ export async function reconcilePings({ now = new Date() } = {}) {
         console.error(`[pings] responded for ${contactId}: ${error.message}`);
       }
     }
+    // Строк життя пінга (таск 225e173b): працює після першого переносу в архів, який підтвердив
+    // адміністратор. Пачку понад ARCHIVE_AUTO_MAX звірка сама не переносить.
+    if (archiveStore.read()?.on) {
+      try {
+        const due = await archiveDue({ now, gathered });
+        if (due.length > ARCHIVE_AUTO_MAX) {
+          console.warn(`[pings] в архів проситься ${due.length} пінгів: це пачка, її підтверджує адміністратор в «Архіві».`);
+        } else {
+          for (const row of due) {
+            await archiveOne(row, { nowIso, today: todayDay });
+            stats.archived += 1;
+          }
+        }
+      } catch (error) {
+        stats.failed += 1;
+        console.error(`[pings] archive: ${error.message}`);
+      }
+    }
     // Денна ємність (таск cdfe0440): після всіх змін — розклад відкритих пінгів по днях.
     try {
       Object.assign(stats, await levelOpenPings({ now }));
@@ -474,7 +528,7 @@ export async function reconcilePings({ now = new Date() } = {}) {
     }
     lastRunAt = Date.now();
     lastStats = { ...stats, at: nowIso };
-    if (stats.created || stats.superseded || stats.reopened || stats.reassigned || stats.noReply || stats.responded || stats.moved || stats.failed) console.log(`[pings] ${JSON.stringify(lastStats)}`);
+    if (stats.created || stats.superseded || stats.reopened || stats.reassigned || stats.noReply || stats.responded || stats.moved || stats.failed || stats.archived) console.log(`[pings] ${JSON.stringify(lastStats)}`);
     return lastStats;
   })().finally(() => { running = null; });
   return running;
@@ -509,6 +563,161 @@ export async function levelOpenPings({ now = new Date() } = {}) {
     }
   }
   return { moved };
+}
+
+/* ── архів пінгів (таск 225e173b) ───────────────────────────────────────── */
+
+/** Відкриті пінги, яким час в архів, з причиною. Розмови беруться з останньої звірки. */
+async function archiveDue({ now = new Date(), gathered = lastGather } = {}) {
+  if (!gathered) return [];
+  const today = dayIn(now);
+  const open = await allRows(() => crm.from("tasks").select(TASK_COLUMNS).eq("queue", PING_QUEUE).eq("completed", false).order("id"));
+  return open.map((task) => ({ task, cause: archiveCause(task, { today, state: gathered.states.get(String(task.contact_id)) || null }) }))
+    .filter((row) => row.cause);
+}
+
+/**
+ * Пінг в архів: задача CRM закрита, у описі рядок «В архіві Outbound з … : причина». Ключ
+ * лишається, тож звірка не ставить той самий пінг удруге. Статус контакту не чіпається.
+ */
+async function archiveOne({ task, cause }, { nowIso, today }) {
+  await crm.from("tasks").update({
+    completed: true, status: "done", ping_superseded: false, ping_key: taskMarks(task).key,
+    description: `${withoutArchiveLine(stripMarks(task.description))}\n${archiveLine(cause, today)}`.trim(),
+    updated_at: nowIso
+  }).eq("id", task.id).eq("completed", false).rows();
+}
+
+/** Група для підсумку: імпорт діалогів з CRM окремо від кроків, які ставить сама система. */
+function archiveGroup(task) {
+  const [head] = String(taskMarks(task).key || "").split(":");
+  if (head === "import") return "import";
+  return taskReason(task);
+}
+const ARCHIVE_GROUPS = [
+  ["reply", "Відповісти"], ["silent", "Нагадати"], ["first", "Перше повідомлення"], ["later", "Повернутись"],
+  ["import", "Імпорт діалогів з CRM"], ["manual", "Поставлені вручну"], ["call", "Дзвінок"]
+];
+
+function archiveRow(task, { contact, emails, cause, day = null, state = null }) {
+  const reason = taskReason(task);
+  return {
+    pingId: task.id,
+    contactId: task.contact_id ? String(task.contact_id) : null,
+    name: contact?.name || task.title || "",
+    position: contact?.position || "",
+    company: contact?.company || "",
+    group: archiveGroup(task),
+    reasonTitle: String(task.title || "").includes(":") ? task.title.split(":")[0] : REASONS[reason]?.title || REASONS.manual.title,
+    cause,
+    causeText: ARCHIVE_CAUSES[cause] || "",
+    // З якого дня пінг чекає: від нього рахується строк життя.
+    firstDay: pingFirstDueDay(task, { steps: state?.steps || null }) || null,
+    archivedDay: day,
+    assignee: emails.get(task.assigned_to) || null,
+    crmUrl: task.contact_id ? `${CRM_CONTACT_URL}/contacts/${task.contact_id}` : null
+  };
+}
+
+/** Скільки архівованих пінгів показує екран: найновіші. */
+const ARCHIVE_SHOWN = 300;
+
+/**
+ * Архів для екрана: що вже в архіві (лідген бачить свої, адміністратор у «Усі» всі) і, для
+ * адміністратора, що туди проситься, з кількістю за причинами.
+ */
+export async function archiveView({ viewer, scope = "mine", now = new Date() }) {
+  const admin = viewer?.role === "admin";
+  if (!pingsConfigured()) return { configured: false, ttlDays: PING_TTL_DAYS, archived: [], archivedMore: false, due: null, auto: { on: false } };
+  const gathered = await freshGather();
+  const found = await (() => {
+    const query = crm.from("tasks").select(TASK_COLUMNS).eq("queue", PING_QUEUE).eq("completed", true).ilike("description", ARCHIVE_SEARCH);
+    return (admin && scope === "all" ? query : query.eq("assigned_to", viewer.id)).order("updated_at", { ascending: false }).order("id").limit(ARCHIVE_SHOWN + 1).rows();
+  })();
+  const due = admin ? await archiveDue({ now, gathered }) : [];
+  const tasks = [...found.slice(0, ARCHIVE_SHOWN), ...due.map((row) => row.task)];
+  const [contacts, emails] = await Promise.all([
+    contactsOf([...new Set(tasks.map((task) => task.contact_id).filter(Boolean).map(String))]),
+    emailsOf(tasks.map((task) => task.assigned_to))
+  ]);
+  const contactOf = (task) => contacts.get(String(task.contact_id)) || null;
+  const archived = found.slice(0, ARCHIVE_SHOWN).map((task) => {
+    const mark = archiveOf(task);
+    return mark ? archiveRow(task, { contact: contactOf(task), emails, cause: mark.cause, day: mark.day }) : null;
+  }).filter(Boolean);
+  const items = due.map(({ task, cause }) => archiveRow(task, { contact: contactOf(task), emails, cause, state: gathered?.states.get(String(task.contact_id)) || null }))
+    .sort((left, right) => String(left.firstDay || "").localeCompare(String(right.firstDay || "")));
+  const setting = archiveStore.read() || {};
+  return {
+    configured: true, ttlDays: PING_TTL_DAYS, autoMax: ARCHIVE_AUTO_MAX, scope: admin && scope === "all" ? "all" : "mine",
+    auto: { on: Boolean(setting.on), since: setting.since || null, by: setting.by || null },
+    archived, archivedMore: found.length > ARCHIVE_SHOWN,
+    due: admin ? {
+      total: items.length,
+      byGroup: ARCHIVE_GROUPS.map(([group, title]) => {
+        const own = items.filter((item) => item.group === group);
+        return { group, title, total: own.length, expired: own.filter((item) => item.cause === "expired").length, noDialog: own.filter((item) => item.cause === "no_dialog").length };
+      }).filter((row) => row.total),
+      items
+    } : null
+  };
+}
+
+/** По кілька записів у CRM поруч: пачка з кількох сотень пінгів іде секунди, а не хвилину. */
+async function inParallel(items, run, width = 6) {
+  let next = 0;
+  await Promise.all(Array.from({ length: Math.min(width, items.length) }, async () => {
+    while (next < items.length) await run(items[next++]);
+  }));
+}
+
+/**
+ * Перенести в архів пінги, які адміністратор побачив у списку. Переноситься лише те, що й зараз
+ * проситься в архів: пінг, з яким за цей час попрацювали, лишається. Перший перенос вмикає
+ * строк життя: далі звірка прибирає прострочене сама.
+ */
+export async function archiveApply({ pingIds, viewer, now = new Date() }) {
+  const wanted = new Set((Array.isArray(pingIds) ? pingIds : []).map(String).filter(Boolean));
+  if (!wanted.size) throw refuse("Немає пінгів для архіву.", 400);
+  const gathered = await freshGather({ force: true });
+  const due = (await archiveDue({ now, gathered })).filter((row) => wanted.has(String(row.task.id)));
+  const nowIso = now.toISOString();
+  const today = dayIn(now);
+  const done = { expired: 0, no_dialog: 0 };
+  const failed = [];
+  await inParallel(due, async (row) => {
+    try {
+      await archiveOne(row, { nowIso, today });
+      done[row.cause] += 1;
+    } catch (error) {
+      failed.push({ id: row.task.id, error: error.message });
+    }
+  });
+  const setting = archiveStore.read() || {};
+  if (!setting.on) await archiveStore.write({ on: true, since: nowIso, by: viewer?.email || "" });
+  return { archived: done.expired + done.no_dialog, expired: done.expired, noDialog: done.no_dialog, skipped: wanted.size - due.length, failed };
+}
+
+/**
+ * Повернути пінг з архіву: він знову відкритий, на сьогодні, і далі поводиться як поставлений
+ * людиною (строк життя рахується заново від цієї дати). У контакту вже є відкритий пінг: не повертаємо.
+ */
+export async function archiveRestore({ pingId, viewer, now = new Date() }) {
+  const task = await loadTask(pingId);
+  if (!mayTouch(task, viewer)) throw refuse("Це пінг іншого лідгена.", 403);
+  if (!archiveOf(task)) throw refuse("Цей пінг не в архіві.", 400);
+  const [open] = task.contact_id
+    ? await crm.from("tasks").select("id").eq("queue", PING_QUEUE).eq("contact_id", task.contact_id).eq("completed", false).limit(1).rows()
+    : [];
+  if (open) throw refuse("У цього контакту вже є відкритий пінг.", 409);
+  const nowIso = now.toISOString();
+  const dueDay = workday(dayIn(now));
+  await crm.from("tasks").update({
+    completed: false, status: "todo", ping_superseded: false, ping_key: `manual:${nowIso}`,
+    due_date: zonedIso(dueDay), updated_at: nowIso,
+    description: `${withoutArchiveLine(task.description)}\nПовернуто з архіву ${dueDay.split("-").reverse().join(".")}.`.trim()
+  }).eq("id", task.id).rows();
+  return { pingId: task.id, dueDay };
 }
 
 export function lastReconcile() {
@@ -576,6 +785,9 @@ function itemOf(task, { contact, state, today, now, emails, accounts = new Map()
     // прогріву немає (звірка не відповіла) — правило за причиною пінгу, як раніше.
     block: blockOf({ reason, dueDay, awaitingUs, dialog: state ? Boolean(thread) || Boolean(state.pending?.length) : undefined }, today),
     basisAt: next?.basisAt || null,
+    // Коли лід написав востаннє: за цим стоять «Відповіді», найсвіжіша перша. Без стану розмов
+    // час відповіді береться з ключа пінга «reply:<контакт>:<час>».
+    repliedAt: thread?.lastInboundStoredAt || replyKeyAt(taskMarks(task).key) || null,
     accountId: next?.accountId || thread?.accountId || state?.accepted?.accountId || null,
     accountName: accounts.get(next?.accountId || thread?.accountId || state?.accepted?.accountId) || null,
     threadKey: thread?.threadKey || null,
@@ -634,6 +846,8 @@ export async function todayList({ viewerId, viewerEmail = "", scope = "mine", no
     configured: true, today, scope, blocks, later, unlinked,
     load: { capacity, days: loadAhead(loadDays, { today }), moved },
     notLeadBases: NOT_LEAD_BASES, backlogDays: BACKLOG_DAYS,
+    // Адміністратору в «Усі»: скільки відкритих пінгів уже проситься в архів (таск 225e173b).
+    archiveDue: scope === "all" ? open.filter((task) => archiveCause(task, { today, state: gathered?.states.get(String(task.contact_id)) || null })).length : null,
     newContactsAllowed: newContactsAllowed(blocks),
     statuses: LEAD_STATUSES, exitReasons: EXIT_REASONS, closing: [...CLOSING], defaultExit: DEFAULT_EXIT,
     reconciledAt: lastStats?.at || null
@@ -1163,6 +1377,28 @@ export async function handleTodayApi({ request, response, url, sendJson, readJso
         sendJson(response, 200, result);
         return true;
       }
+    }
+    if (request.method === "GET" && path === "/api/today/archive") {
+      sendJson(response, 200, await archiveView({ viewer, scope: isAdmin && url.searchParams.get("scope") === "all" ? "all" : "mine" }));
+      return true;
+    }
+    if (request.method === "POST" && path === "/api/today/archive") {
+      if (!isAdmin) throw refuse("В архів переносить адміністратор.", 403);
+      const body = await readJson(request);
+      sendJson(response, 200, await archiveApply({ pingIds: body?.pingIds, viewer }));
+      return true;
+    }
+    if (request.method === "POST" && path === "/api/today/archive/restore") {
+      const body = await readJson(request);
+      const ids = Array.isArray(body?.pingIds) ? body.pingIds : [body?.pingId];
+      if (ids.length > 1 && !isAdmin) throw refuse("Пачкою повертає адміністратор.", 403);
+      // Один пінг: відмова йде зі своїм кодом (чужий, не в архіві, у контакту вже є відкритий).
+      const result = ids.length === 1
+        ? { done: [{ id: String(ids[0]), ...(await archiveRestore({ pingId: ids[0], viewer })) }], failed: [] }
+        : await forEachOf(ids, (pingId) => archiveRestore({ pingId, viewer }));
+      reconcileSoon(500);
+      sendJson(response, 200, result);
+      return true;
     }
     if (request.method === "POST" && path === "/api/today/status") {
       const body = await readJson(request);

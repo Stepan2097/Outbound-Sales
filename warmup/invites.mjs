@@ -543,6 +543,16 @@ export async function recordSent({ account, run = null, outreach, by, overQuota 
 export const OUTREACH_SENT = "outreach.sent";
 export const REQUEST_EVENT_TYPES = [INVITE_SENT, OUTREACH_SENT];
 
+const REQUEST_LINE_HEAD = "LinkedIn · Запит на контакт";
+/**
+ * Рядок хронології CRM про запит у друзі (`requestLine`), а не повідомлення. У CRM він лежить
+ * як вихідна активність LinkedIn, тож той, хто питає «чи писали цій людині», має його відсіяти
+ * (таск 225e173b: аудит порахував 86 таких рядків за 86 написаних повідомлень).
+ */
+export function isRequestLine(content) {
+  return String(content || "").startsWith(REQUEST_LINE_HEAD);
+}
+
 /**
  * The line a sent request becomes on the contact's CRM timeline.
  *
@@ -555,7 +565,7 @@ export const REQUEST_EVENT_TYPES = [INVITE_SENT, OUTREACH_SENT];
 export function requestLine(event, name) {
   const meta = event?.meta || {};
   const by = event?.type === OUTREACH_SENT || meta.by === "seller" ? "вручну" : meta.by === "agent" ? "агентом" : "";
-  const head = `LinkedIn · Запит на контакт надіслано з акаунта ${name}${by ? ` (${by})` : ""} · ${crmStamp(event?.created_at)}`;
+  const head = `${REQUEST_LINE_HEAD} надіслано з акаунта ${name}${by ? ` (${by})` : ""} · ${crmStamp(event?.created_at)}`;
   if (!Object.prototype.hasOwnProperty.call(meta, "note")) return clampContent(head);
   return clampContent(meta.note ? `${head}\nЗаписка: ${meta.note}` : `${head}\nБез записки.`);
 }

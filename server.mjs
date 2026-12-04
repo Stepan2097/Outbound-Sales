@@ -10,7 +10,7 @@ import { CHANNEL_RULES, LANGUAGES, buildFallbackDrafts, draftsPromptPayload, nor
 import { invalidateContactCaches, contactAsProspect, contactsConfigured, contactsMissingConfig, crmKeyKind, folderContactAt, listContactFolders, listFolderContacts, searchFolderContacts, readContact, supabaseKeyKind } from "./contacts/store.mjs";
 import { handleKnowledgeLibraryApi } from "./knowledge/api.mjs";
 import { handlePitchApi } from "./knowledge/pitch-api.mjs";
-import { handleTodayApi, todayList, reconcileSoon, setCapacityStore, setReplyHoldStore, setInboxLabelReader, setLeadgenStore, setReplyDraftReader, setNewContactPolicyStore, setPingStepsStore, startPingReconciler } from "./triage/today.mjs";
+import { handleTodayApi, todayList, reconcileSoon, setCapacityStore, setReplyHoldStore, setPingArchiveStore, setInboxLabelReader, setLeadgenStore, setReplyDraftReader, setNewContactPolicyStore, setPingStepsStore, startPingReconciler } from "./triage/today.mjs";
 import { setActivityAuthor } from "./warmup/activities.mjs";
 import { invitedOwnerId } from "./warmup/invite-owner.mjs";
 import { campaignsByContact, handleLeadCampaignApi, leadCampaigns, setCampaignSkipStore, setLeadCampaignStore } from "./triage/lead-campaigns.mjs";
@@ -357,6 +357,8 @@ const state = {
   // Кроки нагадувань тим, хто мовчить (власник 20.10); null — за замовчуванням [2, 3, 5, 7].
   pingSteps: null,
   pingReplyHold: {},
+  // Архів пінгів (таск 225e173b): { on, since, by }. Вмикається першим переносом боргу в архів.
+  pingArchive: {},
   // Мітки відповідей у звіті кампаній (етап 6/6): { contactId: { label, by: ai|human, basis, at } }.
   replyLabels: {},
   // «Вхідні» LinkedIn: мітка AI (чи людини) кожної розмови — warmup/inbox-labels.mjs (20.10).
@@ -953,6 +955,13 @@ server.listen(port, listenHost, () => {
     read: () => state.pingReplyHold || {},
     async write(value) {
       state.pingReplyHold = value;
+      await writePersistentWorkspaceState();
+    }
+  });
+  setPingArchiveStore({
+    read: () => state.pingArchive || {},
+    async write(value) {
+      state.pingArchive = value;
       await writePersistentWorkspaceState();
     }
   });
@@ -6190,6 +6199,9 @@ function applyPersistentWorkspaceState(saved = {}) {
   if (saved.pingReplyHold && typeof saved.pingReplyHold === "object" && !Array.isArray(saved.pingReplyHold)) {
     state.pingReplyHold = saved.pingReplyHold;
   }
+  if (saved.pingArchive && typeof saved.pingArchive === "object" && !Array.isArray(saved.pingArchive)) {
+    state.pingArchive = saved.pingArchive;
+  }
   // Один список (до 04.11) — кроки теплих; `{ cold, warm }` — обидва набори (таск fca90a3a).
   if (Array.isArray(saved.pingSteps) || (saved.pingSteps && typeof saved.pingSteps === "object")) {
     state.pingSteps = saved.pingSteps;
@@ -6493,6 +6505,7 @@ async function writeWorkspaceStateNow() {
       newContactPolicy: state.newContactPolicy,
       pingCapacity: state.pingCapacity,
       pingReplyHold: state.pingReplyHold,
+      pingArchive: state.pingArchive,
       pingSteps: state.pingSteps,
       replyLabels: state.replyLabels,
       inboxLabels: state.inboxLabels,

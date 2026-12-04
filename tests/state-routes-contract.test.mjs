@@ -120,6 +120,7 @@ const SAVED_AS = {
   newContactPolicy: "newContactPolicy",
   pingCapacity: "pingCapacity",
   pingReplyHold: "pingReplyHold",
+  pingArchive: "pingArchive",
   pingSteps: "pingSteps",
   replyLabels: "replyLabels",
   inboxLabels: "inboxLabels",

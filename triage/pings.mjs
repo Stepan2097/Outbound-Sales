@@ -77,6 +77,11 @@ export const LATER_DAYS = 30;
 export const WINDOW_DAYS = 14;
 /** О котрій годині дня пінгу стоїть задача в CRM — початок робочого дня. */
 export const DUE_HOUR = 9;
+/**
+ * Строк життя пінга (таск 225e173b, аудит А5): стільки календарних днів після дня, на який він
+ * був поставлений. Далі пінг іде в архів, щоб у черзі лишалась робота, яку ще варто робити.
+ */
+export const PING_TTL_DAYS = 21;
 
 export const REASONS = {
   reply: { title: "Відповісти", line: "лід відповів — відповісти" },
@@ -157,6 +162,99 @@ export function taskMarks(task) {
   const legacy = parseTaskMarks(task?.description);
   return { key: task?.ping_key || legacy.key, superseded: Boolean(task?.ping_superseded) || legacy.superseded };
 }
+
+/* ── строк життя й архів (таск 225e173b) ─────────────────────────────────── */
+
+/**
+ * День, на який пінг був поставлений уперше. Дата задачі в CRM для цього не годиться:
+ * вирівнювання щодня пересуває «перше повідомлення» і «мовчить» на сьогодні, і старий пінг
+ * виглядає свіжим (на 04.12 усі 450 «мовчить» мали дату не раніше сьогодні).
+ *   відповісти: день відповіді ліда, він у ключі;
+ *   перше повідомлення: день створення пінга (тоді людина прийняла запит);
+ *   мовчить: день створення плюс крок (з ключа видно, котре це наше повідомлення і чи відповідав лід);
+ *   повернутись: день статусу «Невдалий час» плюс місяць;
+ *   поставлений людиною, дзвінок, імпорт: дата задачі (її ставила людина). Імпортований
+ *   «мовчить» теж пересувається вирівнюванням, тож для нього день створення.
+ */
+export function pingFirstDueDay(task, { steps = null } = {}) {
+  const parts = String(taskMarks(task).key || "").split(":");
+  const created = dayIn(task?.created_at);
+  const due = dayIn(task?.due_date);
+  if (task?.task_type === "Call") return due || created;
+  if (parts[0] === "reply") return dayIn(parts.slice(2).join(":")) || created || due;
+  if (parts[0] === "first") return created || due;
+  if (parts[0] === "silent") {
+    if (!created) return due;
+    return silentNext(steps, Number(parts.at(-1)) || 1, task.created_at, { replied: parts[2] !== "none" }) || created;
+  }
+  if (parts[0] === "later") return /^\d{4}-\d{2}-\d{2}$/.test(parts[2] || "") ? addCalendarDays(parts[2], LATER_DAYS) : due || created;
+  if (parts[0] === "import" && parts[1] === "silent") return created || due;
+  return due || created;
+}
+
+/** Час відповіді ліда з ключа «reply:<контакт>:<час>». Інший ключ або не час: порожній рядок. */
+export function replyKeyAt(key) {
+  const [head, , ...rest] = String(key || "").split(":");
+  const at = rest.join(":");
+  return head === "reply" && Number.isFinite(Date.parse(at)) ? at : "";
+}
+
+/** Строк життя минув: від першого дня пінга пройшло більше за `ttlDays` календарних днів. */
+export function pingExpired(task, { today, steps = null, ttlDays = PING_TTL_DAYS }) {
+  const first = pingFirstDueDay(task, { steps });
+  return Boolean(first) && addCalendarDays(first, ttlDays) < today;
+}
+
+/** Чи є в інструменті розмова з контактом: тред (і перепризначений теж) або наше повідомлення в черзі. */
+export function hasDialog(state) {
+  return Boolean(state?.threads?.length || state?.pending?.length);
+}
+
+export const ARCHIVE_CAUSES = {
+  expired: `${PING_TTL_DAYS} день без дії`,
+  no_dialog: "немає розмови"
+};
+
+/**
+ * Чому відкритому пінгу час в архів, або null: лишається.
+ *   expired:   строк життя минув;
+ *   no_dialog: пінг про розмову, якої в інструменті немає (контакт об'єднали з іншим, розмову
+ *              прив'язали до іншої людини, імпорт діалогів з CRM). «Перше повідомлення» розмови
+ *              ще не має за означенням, а пінг, поставлений людиною, і «Повернутись» після
+ *              статусу «Невдалий час» це рішення людини: вони чекають свого строку.
+ */
+export function archiveCause(task, { today, state = null } = {}) {
+  if (task?.completed) return null;
+  if (pingExpired(task, { today, steps: state?.steps || null })) return "expired";
+  const [head] = String(taskMarks(task).key || "").split(":");
+  if (["reply", "silent", "import"].includes(head) && !hasDialog(state)) return "no_dialog";
+  return null;
+}
+
+const ARCHIVE_MARK = "В архіві Outbound";
+const ARCHIVE_LINE = /\n?В архіві Outbound з [^\n]*/g;
+const dayUa = (day) => String(day || "").split("-").reverse().join(".");
+
+/** Рядок в описі задачі CRM: за ним архівований пінг видно людині і знаходить система. */
+export function archiveLine(cause, day) {
+  return `${ARCHIVE_MARK} з ${dayUa(day)}: ${ARCHIVE_CAUSES[cause] || ARCHIVE_CAUSES.expired}.`;
+}
+
+export function withoutArchiveLine(description) {
+  return String(description || "").replace(ARCHIVE_LINE, "").trim();
+}
+
+/** Причина й день архіву з опису задачі, або null: задача не в архіві. */
+export function archiveOf(task) {
+  if (!task?.completed) return null;
+  const found = String(task.description || "").match(/В архіві Outbound з (\d{2})\.(\d{2})\.(\d{4}): ([^\n.]*)/);
+  if (!found) return null;
+  const cause = Object.keys(ARCHIVE_CAUSES).find((key) => ARCHIVE_CAUSES[key] === found[4]) || "expired";
+  return { cause, day: `${found[3]}-${found[2]}-${found[1]}` };
+}
+
+/** Як шукати архівовані пінги в CRM: `description=ilike.*<це>*`. */
+export const ARCHIVE_SEARCH = `*${ARCHIVE_MARK} з *`;
 
 /** Опис пінга для людини в CRM — без службових рядків: ключ живе в tasks.ping_key. */
 export function taskDescription(reason, note = "") {
@@ -314,6 +412,15 @@ export function desiredPing(contactId, state, { now = new Date() } = {}) {
 }
 
 /**
+ * Коли людина поставила пінг. Перенесення лишає задачі старий created_at, а час перенесення
+ * пише в ключ «manual:<час>»: за ним і рахуємо. Інакше це день створення задачі.
+ */
+function setByPersonAt(item) {
+  const [head, ...rest] = String(item.key || "").split(":");
+  return (head === "manual" && ms(rest.join(":"))) || ms(item.task.created_at);
+}
+
+/**
  * Що зробити з задачами CRM одного контакту, щоб вони відповідали наступному кроку.
  *
  * `tasks` — задачі черги Outbound цього контакту (відкриті й закриті).
@@ -326,11 +433,19 @@ export function planPingChanges(desired, tasks) {
   const parsed = tasks.map((task) => ({ task, ...taskMarks(task), open: !task.completed }));
   const closing = new Set();
 
+  // Наше повідомлення або тиша після нього: подія, яку людина знала, коли ставила дату наперед.
+  const ownMove = !desired.key || desired.reason === "silent";
   for (const item of parsed) {
     if (!item.open || (desired.key && item.key === desired.key)) continue;
-    // Системна задача іншого кроку — уже не актуальна. Поставлена людиною —
-    // лише коли після неї в діалозі сталося щось нове.
-    if (isSystemKey(item.key) || ms(desired.basisAt) > ms(item.task.created_at)) {
+    // Системна задача іншого кроку: уже не актуальна.
+    let replace = isSystemKey(item.key);
+    if (!replace && ms(desired.basisAt) > setByPersonAt(item)) {
+      // Поставлена людиною: лише коли після неї в діалозі сталося щось нове. Наше власне
+      // повідомлення знімає її, якщо її день уже настав (людина відпрацювала пінг). Пінг на
+      // пізніший день лишається: «нагадати 10.12» не зникає від того, що 05.12 ми написали (А10).
+      replace = !(ownMove && dayIn(item.task.due_date) > dayIn(desired.basisAt));
+    }
+    if (replace) {
       actions.push({ op: "supersede", task: item.task });
       closing.add(item.task.id);
     }
@@ -377,10 +492,19 @@ export function blockOf({ reason, dueDay, awaitingUs, dialog = reason !== "first
 // нагадування (прострочені й на сьогодні).
 export const BLOCK_ORDER = ["replies", "first", "overdue", "today"];
 
-/** Порядок у блоці: давніші перші — те, що чекає довше, іде вище. */
+/**
+ * Порядок у блоці. Відповіді: найсвіжіша перша (таск 225e173b): на свіжу відповідь лід ще чекає,
+ * і вона не має тонути під тими, що стоять тижнями. Решта блоків: давніші перші, те, що чекає
+ * довше, іде вище.
+ */
 export function compareItems(left, right) {
-  return BLOCK_ORDER.indexOf(left.block) - BLOCK_ORDER.indexOf(right.block)
-    || String(left.dueDay || "").localeCompare(String(right.dueDay || ""))
+  const block = BLOCK_ORDER.indexOf(left.block) - BLOCK_ORDER.indexOf(right.block);
+  if (block) return block;
+  if (left.block === "replies") {
+    return String(right.repliedAt || right.dueDay || "").localeCompare(String(left.repliedAt || left.dueDay || ""))
+      || String(right.dueDay || "").localeCompare(String(left.dueDay || ""));
+  }
+  return String(left.dueDay || "").localeCompare(String(right.dueDay || ""))
     || String(left.basisAt || "").localeCompare(String(right.basisAt || ""));
 }
 
@@ -480,8 +604,8 @@ export function heldReply(task) {
  * Нові дати відкритих пінгів одного лідгена: жоден робочий день від сьогодні не має
  * більше `capacity`, вихідних дат немає.
  *
- * Нерухомі (відповіді, дзвінки, ручні) лишаються на своєму дні — лише з вихідного на
- * понеділок — і займають ємність першими. Рухомі ніколи не стають раніше своєї дати;
+ * Нерухомі (відповіді, дзвінки, ручні) лишаються на своєму дні, дзвінки й ручні лише з
+ * вихідного на понеділок, і займають ємність першими. Рухомі ніколи не стають раніше своєї дати;
  * прострочені хочуть сьогодні. Кожен день заповнюється за чергою: «перше повідомлення»,
  * далі «мовчить»; усередині — хто довше чекає. Надлишок переходить на наступний робочий день.
  * Прострочені нерухомі ємності дня не займають: це бекліг, його розбирають окремо.
@@ -502,8 +626,9 @@ export function levelPings(tasks, { today, capacity = DEFAULT_CAPACITY, holdRepl
     if (!from) continue;
     const rank = moveRank(task);
     if (rank === null) {
-      // Із вихідного — на понеділок, і для старих теж: дата лишається минулою, але будньою.
-      const due = workday(from);
+      // Із вихідного на понеділок, і для старих теж: дата лишається минулою, але будньою.
+      // Відповідь ліда стоїть на дні, коли прийшла: написав у суботу, у суботу й видно (А9).
+      const due = heldReply(task) ? from : workday(from);
       if (due !== from) changes.push({ task, from, due });
       if (due >= start) fixed.set(due, (fixed.get(due) || 0) + 1);
       else if (holdReplies && heldReply(task)) fixed.set(start, (fixed.get(start) || 0) + 1);

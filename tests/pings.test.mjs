@@ -257,3 +257,138 @@ test("дата перенесення — лише повна, від сього
   assert.equal(manualDueDay("2028-01-01", "2026-10-19"), "", "далі року");
   assert.equal(manualDueDay("+3", "2026-10-19"), "2026-10-22");
 });
+
+// Таск 225e173b (аудит А5, А9, А10): строк життя пінга, архів, відповідь у вихідний, пінг,
+// поставлений людиною наперед, і порядок «Відповідей».
+import {
+  ARCHIVE_CAUSES, PING_TTL_DAYS, archiveCause, archiveLine, archiveOf, compareItems, hasDialog, levelPings, pingExpired, pingFirstDueDay, replyKeyAt, withoutArchiveLine
+} from "../triage/pings.mjs";
+
+test("перший день пінга: відповідь за ключем, «мовчить» за створенням і кроком, ручний за своєю датою", () => {
+  // Відповідь: день відповіді ліда з ключа, хоч би куди потім пересунули дату задачі.
+  assert.equal(pingFirstDueDay(task({ ping_key: "reply:c1:2026-10-03T09:30:00.000Z", due_date: "2026-10-05T06:00:00Z" })), "2026-10-03");
+  // «Перше повідомлення»: день, коли пінг створено, а не дата, на яку його пересунуло вирівнювання.
+  assert.equal(pingFirstDueDay(task({ ping_key: "first:c1:o1", created_at: "2026-10-02T10:00:00Z", due_date: "2026-12-04T07:00:00Z" })), "2026-10-02");
+  // «Мовчить»: створено в четвер 01.10, друге наше повідомлення холодному: крок 3 робочі дні, вівторок 06.10.
+  assert.equal(pingFirstDueDay(task({ ping_key: "silent:c1:none:2", created_at: "2026-10-01T10:00:00Z", due_date: "2026-12-04T07:00:00Z" })), "2026-10-06");
+  // Той, хто відповідав, іде за «теплими» кроками: третє повідомлення, 5 робочих днів.
+  assert.equal(pingFirstDueDay(task({ ping_key: "silent:c1:2026-09-30T08:00:00.000Z:3", created_at: "2026-10-01T10:00:00Z" })), "2026-10-08");
+  // Кампанія зі своїми кроками: 10 робочих днів після другого.
+  assert.equal(pingFirstDueDay(task({ ping_key: "silent:c1:none:2", created_at: "2026-10-01T10:00:00Z" }), { steps: [5, 10] }), "2026-10-15");
+  // «Повернутись»: день статусу плюс місяць.
+  assert.equal(pingFirstDueDay(task({ ping_key: "later:c1:2026-10-01", created_at: "2026-10-01T10:00:00Z" })), "2026-10-31");
+  // Поставлений людиною, дзвінок і імпортована відповідь: дата задачі.
+  assert.equal(pingFirstDueDay(task({ ping_key: "manual:2026-10-01T10:00:00Z", created_at: "2026-09-01T10:00:00Z", due_date: "2026-10-20T06:00:00Z" })), "2026-10-20");
+  assert.equal(pingFirstDueDay(task({ ping_key: "reply:c1:2026-10-03T09:30:00.000Z", task_type: "Call", due_date: "2026-10-22T06:00:00Z" })), "2026-10-22");
+  assert.equal(pingFirstDueDay(task({ ping_key: "import:reply:c1", created_at: "2026-10-16T10:00:00Z", due_date: "2026-10-19T06:00:00Z" })), "2026-10-19");
+  // Імпортований «мовчить» пересувається вирівнюванням, тож рахується від створення.
+  assert.equal(pingFirstDueDay(task({ ping_key: "import:silent:c1", created_at: "2026-10-16T10:00:00Z", due_date: "2026-12-04T07:00:00Z" })), "2026-10-16");
+  // Задача без ключа (хтось завів у CRM руками в черзі Outbound): її дата.
+  assert.equal(pingFirstDueDay(task({ due_date: "2026-10-09T06:00:00Z" })), "2026-10-09");
+});
+
+test("строк життя: 21 день після першого дня пінг ще живий, на 22-й іде в архів", () => {
+  const reply = task({ ping_key: "reply:c1:2026-10-03T09:30:00.000Z" });
+  assert.equal(PING_TTL_DAYS, 21);
+  assert.equal(pingExpired(reply, { today: "2026-10-24" }), false, "рівно 21 день: ще в черзі");
+  assert.equal(pingExpired(reply, { today: "2026-10-25" }), true);
+  // Вирівнювання ставить «мовчить» на сьогодні щодня: свіжа дата задачі строк не продовжує.
+  const silent = task({ ping_key: "silent:c1:none:1", created_at: "2026-10-01T10:00:00Z", due_date: "2026-12-04T07:00:00Z" });
+  assert.equal(pingExpired(silent, { today: "2026-12-04" }), true);
+  // Людина перенесла пінг: строк рахується від її дати.
+  const moved = task({ ping_key: "manual:2026-12-01T10:00:00Z", created_at: "2026-10-01T10:00:00Z", due_date: "2026-12-10T07:00:00Z" });
+  assert.equal(pingExpired(moved, { today: "2026-12-04" }), false);
+  assert.equal(pingExpired(moved, { today: "2027-01-01" }), true);
+});
+
+test("архів: строк минув або розмови немає; «Перше повідомлення» і поставлений людиною чекають строку", () => {
+  const today = "2026-12-04";
+  const fresh = "2026-12-01T10:00:00.000Z";
+  const withDialog = { threads: [thread()], pending: [] };
+  assert.equal(hasDialog(withDialog), true);
+  assert.equal(hasDialog({ threads: [], pending: [{ id: "q1" }] }), true, "наше повідомлення в черзі це вже розмова");
+  assert.equal(hasDialog({ threads: [], pending: [], accepted: { outreachId: "o1" } }), false);
+  assert.equal(hasDialog(null), false);
+
+  assert.equal(archiveCause(task({ ping_key: `reply:c1:${fresh}`, created_at: fresh }), { today, state: withDialog }), null, "свіжа відповідь з розмовою лишається");
+  assert.equal(archiveCause(task({ ping_key: "reply:c1:2026-10-20T10:00:00.000Z" }), { today, state: withDialog }), "expired");
+  // Розмови в інструменті немає: відповісти нема куди.
+  assert.equal(archiveCause(task({ ping_key: `reply:c1:${fresh}`, created_at: fresh }), { today, state: null }), "no_dialog");
+  assert.equal(archiveCause(task({ ping_key: "silent:c1:none:1", created_at: fresh }), { today, state: { threads: [], pending: [] } }), "no_dialog");
+  assert.equal(archiveCause(task({ ping_key: "import:silent:c1", created_at: fresh, due_date: fresh }), { today, state: null }), "no_dialog");
+  // «Перше повідомлення» розмови ще не має за означенням.
+  assert.equal(archiveCause(task({ ping_key: "first:c1:o1", created_at: fresh }), { today, state: { threads: [], pending: [], accepted: { outreachId: "o1" } } }), null);
+  assert.equal(archiveCause(task({ ping_key: "first:c1:o1", created_at: "2026-10-20T10:00:00Z" }), { today, state: null }), "expired");
+  // Поставлений людиною і «Повернутись»: без розмови теж чекають свого дня.
+  assert.equal(archiveCause(task({ ping_key: `manual:${fresh}`, due_date: "2026-12-10T07:00:00Z" }), { today, state: null }), null);
+  assert.equal(archiveCause(task({ ping_key: "later:c1:2026-11-20", created_at: "2026-11-20T10:00:00Z" }), { today, state: null }), null);
+  assert.equal(archiveCause(task({ ping_key: "later:c1:2026-10-01", created_at: "2026-10-01T10:00:00Z" }), { today, state: null }), "expired");
+  // Закрита задача в архів не проситься.
+  assert.equal(archiveCause(task({ completed: true, ping_key: "reply:c1:2026-10-20T10:00:00.000Z" }), { today, state: withDialog }), null);
+});
+
+test("рядок архіву в описі задачі: пишеться, читається назад і прибирається", () => {
+  const line = archiveLine("expired", "2026-12-04");
+  assert.equal(line, "В архіві Outbound з 04.12.2026: 21 день без дії.");
+  assert.equal(archiveLine("no_dialog", "2026-12-04"), "В архіві Outbound з 04.12.2026: немає розмови.");
+  const description = `Outbound Sales · пінг\n${line}`;
+  assert.deepEqual(archiveOf({ completed: true, description }), { cause: "expired", day: "2026-12-04" });
+  assert.deepEqual(archiveOf({ completed: true, description: `x\n${archiveLine("no_dialog", "2026-12-05")}` }), { cause: "no_dialog", day: "2026-12-05" });
+  assert.equal(archiveOf({ completed: false, description }), null, "повернутий пінг уже не в архіві");
+  assert.equal(archiveOf({ completed: true, description: "Закрито: статус «Не ICP»." }), null, "закритий людиною: не архів");
+  assert.equal(withoutArchiveLine(description), "Outbound Sales · пінг");
+  assert.deepEqual(Object.keys(ARCHIVE_CAUSES), ["expired", "no_dialog"]);
+});
+
+test("план: пінг, поставлений людиною на пізніший день, наше повідомлення не знімає; відповідь ліда знімає (А10)", () => {
+  // Людина 04.12 перенесла пінг на 10.12. Задача стара (створена 20.11): перенесення created_at не міняє.
+  const manual = task({ id: "m", created_at: "2026-11-20T09:00:00Z", ping_key: "manual:2026-12-04T10:00:00.000Z", due_date: "2026-12-10T07:00:00Z" });
+  const now = new Date("2026-12-05T15:00:00Z");
+  // 05.12 наше повідомлення доставлено: система хотіла б «Нагадати» через 2 робочі дні.
+  const ours = desiredPing("c1", { threads: [thread({ lastStoredAt: "2026-12-05T12:00:00Z", lastInboundStoredAt: "2026-12-03T08:00:00Z", lastMessage: { direction: "out", at: "2026-12-05T12:00:00Z" }, trailingOut: 1 })] }, { now });
+  assert.equal(ours.reason, "silent");
+  assert.deepEqual(planPingChanges(ours, [manual]), [], "пінг на 10.12 лишається, системний «Нагадати» поруч не ставиться");
+  // Тиша після останнього кроку («пінгу бути не повинно») теж його не знімає.
+  assert.deepEqual(planPingChanges({ key: null, basisAt: "2026-12-05T12:00:00Z" }, [manual]), []);
+  // День пінга настав, і людина написала з його картки: пінг відпрацьовано, далі кроки системи.
+  const dueToday = task({ id: "m2", created_at: "2026-11-20T09:00:00Z", ping_key: "manual:2026-12-04T10:00:00.000Z", due_date: "2026-12-05T07:00:00Z" });
+  assert.deepEqual(planPingChanges(ours, [dueToday]).map((action) => action.op), ["supersede", "create"]);
+  // Наше повідомлення, яке пішло ДО того, як людина поставила пінг, його не чіпає за жодної дати.
+  const setLater = task({ id: "m3", created_at: "2026-11-20T09:00:00Z", ping_key: "manual:2026-12-05T13:00:00.000Z", due_date: "2026-12-05T07:00:00Z" });
+  assert.deepEqual(planPingChanges(ours, [setLater]), []);
+  // Лід відповів 06.12: чекати 10.12 вже нема чого, пінг стає «Відповісти».
+  const reply = desiredPing("c1", { threads: [thread({ lastStoredAt: "2026-12-06T09:00:00Z", lastInboundStoredAt: "2026-12-06T09:00:00Z", lastMessage: { direction: "in", at: "2026-12-06T09:00:00Z" } })] }, { now: new Date("2026-12-06T10:00:00Z") });
+  assert.deepEqual(planPingChanges(reply, [manual]).map((action) => action.op), ["supersede", "create"]);
+});
+
+test("«Відповіді»: найсвіжіша перша; решта блоків, як і були, давніші перші", () => {
+  const item = (over) => ({ block: "replies", dueDay: "2026-12-01", basisAt: null, repliedAt: null, ...over });
+  const sorted = [
+    item({ id: "old", dueDay: "2026-11-10", repliedAt: "2026-11-10T09:00:00.000Z" }),
+    item({ id: "saturday", dueDay: "2026-12-05", repliedAt: "2026-12-05T08:00:00.000Z" }),
+    item({ id: "friday", dueDay: "2026-12-04", repliedAt: "2026-12-04T16:00:00.000Z" }),
+    item({ id: "no-state", dueDay: "2026-12-03" }),
+    item({ id: "overdue-old", block: "overdue", dueDay: "2026-11-20" }),
+    item({ id: "overdue-new", block: "overdue", dueDay: "2026-12-02" }),
+    item({ id: "first", block: "first", dueDay: "2026-12-01" })
+  ].sort(compareItems).map((entry) => entry.id);
+  assert.deepEqual(sorted, ["saturday", "friday", "no-state", "old", "first", "overdue-old", "overdue-new"]);
+  // Час відповіді з ключа: лише з «reply:<контакт>:<час>». Імпортований пінг часу в ключі не має.
+  assert.equal(replyKeyAt("reply:c1:2026-12-05T08:00:00.000Z"), "2026-12-05T08:00:00.000Z");
+  assert.equal(replyKeyAt("import:reply:c8"), "");
+  assert.equal(replyKeyAt("reply:y1:x"), "");
+  assert.equal(replyKeyAt("manual:2026-12-05T08:00:00.000Z"), "");
+});
+
+test("вирівнювання: відповідь ліда в суботу лишається на суботі, дзвінок і ручний пінг ідуть на понеділок (А9)", () => {
+  const saturday = "2026-12-05T08:00:00.000Z";
+  const tasks = [
+    task({ id: "reply", ping_key: `reply:c1:${saturday}`, due_date: "2026-12-05T07:00:00Z" }),
+    task({ id: "manual", ping_key: "manual:2026-12-01T10:00:00.000Z", due_date: "2026-12-05T07:00:00Z" }),
+    task({ id: "call", task_type: "Call", ping_key: "manual:2026-12-01T10:00:00.000Z", due_date: "2026-12-06T07:00:00Z" })
+  ];
+  const changes = levelPings(tasks, { today: "2026-12-05", capacity: 30 });
+  assert.deepEqual(changes.map((change) => [change.task.id, change.due]).sort(), [["call", "2026-12-07"], ["manual", "2026-12-07"]]);
+  // У суботу така відповідь стоїть у «Відповідях», а не в «пізніше».
+  assert.equal(blockOf({ reason: "reply", dueDay: "2026-12-05", awaitingUs: true }, "2026-12-05"), "replies");
+});

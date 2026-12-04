@@ -57,7 +57,8 @@ test("прострочені рухомі стають у чергу від сь
   assert.ok(placed.every(({ day }) => day >= TODAY));
 });
 
-test("відповіді, дзвінки й ручні пінги з вихідного — на понеділок; прострочені нерухомі не займають сьогодні", () => {
+// Таск 225e173b (аудит А9): відповідь ліда лишається на дні, коли прийшла, і у вихідний теж.
+test("дзвінки й ручні пінги з вихідного: на понеділок; відповідь ліда стоїть на своєму дні; прострочені нерухомі не займають сьогодні", () => {
   const tasks = [
     ping("reply:a:2026-11-07", "2026-11-07"),
     ping("manual:2026-11-01T00:00:00Z", "2026-11-08"),
@@ -67,14 +68,16 @@ test("відповіді, дзвінки й ручні пінги з вихід�
   ];
   const placed = after(tasks, levelPings(tasks, { today: TODAY, capacity: 30 }));
   const dayOf = (key) => placed.find(({ task }) => task.ping_key === key).day;
-  assert.equal(dayOf("reply:a:2026-11-07"), "2026-11-09");
+  assert.equal(dayOf("reply:a:2026-11-07"), "2026-11-07", "лід написав у суботу: у суботу його й видно");
   assert.equal(dayOf("manual:2026-11-01T00:00:00Z"), "2026-11-09");
   assert.equal(dayOf("silent:b:none:1"), "2026-11-09");
   assert.equal(dayOf("reply:old0:2026-10-20"), "2026-10-20", "бекліг відповідей не рухається — його розбирають окремо");
   const oldWeekend = [ping("reply:sat:2026-10-24", "2026-10-24")];
-  assert.equal(after(oldWeekend, levelPings(oldWeekend, { today: TODAY })).at(0).day, "2026-10-26", "стара відповідь із суботи — на понеділок, лишається в беклозі");
+  assert.equal(after(oldWeekend, levelPings(oldWeekend, { today: TODAY })).at(0).day, "2026-10-24", "стара відповідь із суботи стоїть на суботі й лишається в беклозі");
+  const weekendCall = [ping("reply:call:2026-11-07", "2026-11-07", { task_type: "Call" })];
+  assert.equal(after(weekendCall, levelPings(weekendCall, { today: TODAY })).at(0).day, "2026-11-09", "дзвінок із суботи: на понеділок");
   assert.equal(placed.filter(({ day }) => day === TODAY).length, 30, "старі відповіді не витісняють сьогоднішні нагадування");
-  assert.ok(placed.every(({ day }) => day < TODAY || !weekend(day)));
+  assert.ok(placed.every(({ task, day }) => day < TODAY || !weekend(day) || task.ping_key.startsWith("reply:")), "на вихідному лишається тільки відповідь ліда");
 });
 
 test("ємність — від 5 до 200, без значення — 30; повторне вирівнювання нічого не міняє", () => {
