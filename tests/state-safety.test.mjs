@@ -206,8 +206,16 @@ const BUDGETS = { monthlyWorkspaceBudgetUsd: 100, dailyWorkspaceBudgetUsd: 10, p
 
 /** Запис ламається й для root (тести деплою йдуть у контейнері під root): на місці файла стану стоїть непорожня тека. */
 async function breakStateWrites(statePath) {
-  await rm(statePath, { force: true });
-  await mkdir(statePath);
+  // Сервер може дописати стан між видаленням файла й створенням теки (EEXIST): тоді ще раз.
+  for (let attempt = 0; ; attempt += 1) {
+    await rm(statePath, { force: true, recursive: true });
+    try {
+      await mkdir(statePath);
+      break;
+    } catch (error) {
+      if (error.code !== "EEXIST" || attempt >= 50) throw error;
+    }
+  }
   await writeFile(join(statePath, "occupied"), "x");
 }
 
