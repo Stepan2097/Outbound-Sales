@@ -808,15 +808,35 @@ const server = createServer(async (request, response) => {
     // Outbound як конектор MCP для ChatGPT (27.11, state/mcp.mjs). Вхід — особистим ключем людини:
     // у заголовку Authorization: Bearer … або в адресі ?key=… (ChatGPT дає вставити лише адресу).
     // Кожен інструмент — запит до цього ж API з тим самим ключем, тож права й ліміти ті самі.
+    // RFC 9728: куди MCP-клієнту (ChatGPT) йти по вхід для /mcp — сервер входу CRM.
+    if (request.method === "GET" && url.pathname.startsWith("/.well-known/oauth-protected-resource")) {
+      let issuer = "";
+      try { issuer = supabaseAuthConfig().url; } catch { issuer = ""; }
+      sendJson(response, 200, {
+        resource: `${publicOrigin(request)}/mcp`,
+        authorization_servers: issuer ? [issuer] : [],
+        scopes_supported: ["openid", "email", "profile"],
+        bearer_methods_supported: ["header"],
+        resource_name: "Advantage: CRM і Outbound"
+      });
+      return;
+    }
+
     if (url.pathname === "/mcp") {
       if (request.method !== "POST") {
         response.writeHead(405, { Allow: "POST", "Content-Type": "application/json" });
         response.end(JSON.stringify({ error: "MCP over HTTP: POST JSON-RPC here" }));
         return;
       }
-      const key = presentedToken(request) || cleanText(url.searchParams.get("key") || "");
-      const auth = key.startsWith(TOKEN_PREFIX) ? await tokenAuth(key) : { refused: "Потрібен особистий ключ Outbound (Налаштування → ChatGPT)." };
+      // Вхід — особистим ключем Outbound або входом CRM (OAuth: ChatGPT сам відправляє людину
+      // на сторінку входу CRM і приносить її токен). Адреса CRM /api/mcp пересилає сюди ж.
+      const crmToken = presentedCrmToken(request);
+      const key = crmToken ? "" : presentedToken(request) || cleanText(url.searchParams.get("key") || "");
+      const auth = crmToken
+        ? await crmTokenAuth(crmToken)
+        : key.startsWith(TOKEN_PREFIX) ? await tokenAuth(key) : { refused: "Увійди акаунтом CRM або дай особистий ключ Outbound (Налаштування → ChatGPT)." };
       if (auth.refused) {
+        response.setHeader("WWW-Authenticate", `Bearer resource_metadata="${publicOrigin(request)}/.well-known/oauth-protected-resource/mcp", error="invalid_token"`);
         sendJson(response, 401, { jsonrpc: "2.0", id: null, error: { code: -32001, message: auth.refused } });
         return;
       }
@@ -830,11 +850,31 @@ const server = createServer(async (request, response) => {
         call: async (path, { method = "GET", body: payload } = {}) => {
           const answer = await fetch(`${base}${path}`, {
             method,
-            headers: { authorization: `Bearer ${key}`, "content-type": "application/json" },
+            headers: { authorization: `Bearer ${crmToken || key}`, "content-type": "application/json" },
             ...(payload === undefined ? {} : { body: JSON.stringify(payload) })
           });
           return { status: answer.status, data: await answer.json().catch(() => ({})) };
-        }
+        },
+        // База CRM: з токеном людини (RLS), а з особистим ключем — ключем сервера, записи
+        // підписуються id людини (state/crm-tools.mjs).
+        crm: async (path, { method = "GET", body: payload, prefer } = {}) => {
+          const config = supabaseAuthConfig();
+          const answer = await fetch(`${config.url}${path}`, {
+            method,
+            headers: {
+              apikey: config.apiKey,
+              authorization: `Bearer ${crmToken || config.apiKey}`,
+              "content-type": "application/json",
+              ...(prefer ? { prefer } : {})
+            },
+            ...(payload === undefined ? {} : { body: JSON.stringify(payload) })
+          });
+          const raw = await answer.text();
+          let data = null;
+          try { data = raw ? JSON.parse(raw) : null; } catch { data = { error: raw.slice(0, 300) }; }
+          return { status: answer.status, data };
+        },
+        me: { id: auth.profile.id, email: auth.profile.email }
       });
       const answer = await handle(body);
       // Кожен виклик інструмента — у журнал: хто, через що, що, з чим і чи вдалося (30.11).
@@ -5035,7 +5075,40 @@ function presentedToken(request) {
   return bearer.startsWith(TOKEN_PREFIX) ? bearer : "";
 }
 
+/** A CRM access token (JWT from our Auth server, e.g. ChatGPT signed in through OAuth) as Bearer. */
+function presentedCrmToken(request) {
+  const bearer = String(request.headers.authorization || "").replace(/^Bearer\s+/i, "").trim();
+  return /^eyJ[\w-]*\.[\w-]+\.[\w-]+$/.test(bearer) ? bearer : "";
+}
+
+/** Who a CRM access token belongs to — the same check as a browser session (approved CRM member). */
+async function crmTokenAuth(accessToken) {
+  let user = cachedAuthUser(accessToken);
+  try {
+    if (!user) user = await verifySupabaseAccessToken(accessToken);
+  } catch {
+    return { refused: "Вхід CRM недійсний або протермінований — увійди знову." };
+  }
+  try {
+    const profile = await admitWorkspaceUser(user);
+    if (profile.status === "disabled") return { refused: "Цей акаунт у робочому просторі вимкнено." };
+    return { user, profile, accessToken, tokenClient: "oauth" };
+  } catch (error) {
+    return { refused: error.message, status: Number(error?.statusCode) || 403 };
+  }
+}
+
 async function authenticateApiRequest(request, response, options = {}) {
+  const crmToken = presentedCrmToken(request);
+  if (crmToken) {
+    const auth = await crmTokenAuth(crmToken);
+    if (auth.refused) {
+      if (options.optional) return null;
+      sendJson(response, auth.status || 401, { error: auth.refused });
+      return null;
+    }
+    return auth;
+  }
   const presented = presentedToken(request);
   if (presented) {
     const auth = await tokenAuth(presented);
@@ -5970,6 +6043,12 @@ function clearAuthSessionCookies(request, response) {
     `${authAccessCookie}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0${secure}`,
     `${authRefreshCookie}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0${secure}`
   ]);
+}
+
+function publicOrigin(request) {
+  const protocol = String(request.headers["x-forwarded-proto"] || "http").split(",")[0].trim();
+  const host = cleanText(request.headers["x-forwarded-host"] || request.headers.host || "");
+  return `${protocol}://${host}`;
 }
 
 async function requestPasswordRecovery(emailValue, request) {

@@ -1,4 +1,5 @@
 import { FOREIGN_ACCOUNT_WRITE } from "../warmup/account-owner.mjs";
+import { CRM_TOOLS, crmTools, linkedinSlug } from "./crm-tools.mjs";
 
 /**
  * Outbound як конектор для ChatGPT (і будь-якого клієнта MCP) — власник 27.11: «щоб чат гпт
@@ -20,6 +21,7 @@ const INSTRUCTIONS = `Outbound — робочий простір продажі�
 Повідомлення не йде миттєво: воно стає в чергу акаунта, і агент надсилає його сам, з денними лімітами LinkedIn; відповідь інструмента каже, коли воно піде.
 Пиши мовою співрозмовника, коротко й по-людськи, без шаблонних фраз. Не надсилай нічого, про що людина не просила.
 Про кожну людину, з якою працюєш (розмова, перше повідомлення, чернетка), активно запропонуй: «Знайти її профіль у Facebook?». Якщо людина згодна, виклич find_facebook_profile (ім'я й посилання LinkedIn беруться з розмови), через хвилину-дві перевір get_facebook_profile і скажи результат: знайдений профіль з тим, чим підтверджено, або що певно знайти не вдалося. Нічого не вигадуй: «збігається ім'я й місто» — це ще не підтверджено.
+Те саме з'єднання — і до бази CRM: search_contacts знаходить людину, get_contact_context дає картку й усю історію (LinkedIn-експорт, Outbound, нотатки, хто з команди писав), get_company_context — компанію. Перш ніж радити наступний крок, прочитай історію людини і компанії. Запропонований текст зберігай save_draft (картка CRM, і поле відповіді розмови в Outbound, якщо вона є) — це чернетка, не надіслане. «Я надіслав» — mark_draft_sent.
 Перед тим як писати першим, подивись get_writing_rules (правила команди) і sent_openers (які перші повідомлення вже надсилали й чи відповіли). Якщо побачив, що працює, а що ні, — запропонуй людині правку правил і запиши її save_writing_rules тільки після її згоди.`;
 
 const text = (value) => String(value ?? "").replace(/\s+/g, " ").trim();
@@ -219,7 +221,7 @@ function clock(iso) {
  * that person's key and answers `{ status, data }`; `allowed(accountId)` says whether they may see
  * and write from the account.
  */
-export function mcpServer({ call, allowed, version = "1" }) {
+export function mcpServer({ call, allowed, version = "1", crm = null, me = null }) {
   const fail = (message) => ({ content: [{ type: "text", text: message }], isError: true });
   const ok = (data, summary) => ({ content: [{ type: "text", text: summary ? `${summary}\n\n${JSON.stringify(data, null, 1)}` : JSON.stringify(data, null, 1) }], structuredContent: data });
   const apiError = (answer) => answer?.data?.error || `Портал відповів ${answer?.status}`;
@@ -285,9 +287,11 @@ export function mcpServer({ call, allowed, version = "1" }) {
       });
       if (answer.status >= 400) return fail(apiError(answer));
       const draft = answer.data.draft || null;
-      return ok({ saved: Boolean(draft), sent: false, queued: false, draft },
+      // Та сама чернетка — і в картку людини в CRM (одна чернетка на обидва місця).
+      const inCrm = draft && crm ? await crmDraftForThread(args, String(args.text)) : null;
+      return ok({ saved: Boolean(draft), sent: false, queued: false, draft, ...(inCrm ? { crm_draft_id: inCrm } : {}) },
         draft
-          ? "Чернетку збережено: вона в полі відповіді цієї розмови в порталі. Нічого не надіслано й у чергу не поставлено."
+          ? `Чернетку збережено: вона в полі відповіді цієї розмови в порталі${inCrm ? " і в картці CRM" : ""}. Нічого не надіслано й у чергу не поставлено.`
           : "Чернетку прибрано. Нічого не надіслано.");
     },
 
@@ -386,6 +390,37 @@ export function mcpServer({ call, allowed, version = "1" }) {
     }
   };
 
+  /** The person's Outbound conversation with this LinkedIn profile gets the same draft. */
+  async function outboundDraft(slug, body) {
+    if (!slug) return null;
+    const answer = await call("/api/warmup/inbox");
+    if (answer.status >= 400) return null;
+    const thread = (answer.data.threads || []).find((row) => allowed(row.accountId) && linkedinSlug(`linkedin.com/in/${row.participant?.slug || ""}`) === slug);
+    if (!thread) return null;
+    const saved = await call("/api/warmup/inbox/draft", { method: "POST", body: { accountId: String(thread.accountId), threadKey: String(thread.threadKey), text: body, source: "mcp" } });
+    return saved.status < 400 ? `у полі відповіді розмови в Outbound (${thread.accountIdentity || thread.accountLabel || "акаунт"})` : null;
+  }
+
+  /** create_draft → the CRM card of the person in that conversation gets the same draft. */
+  async function crmDraftForThread(args, body) {
+    try {
+      const query = new URLSearchParams({ accountId: String(args.account_id || ""), threadKey: String(args.thread_key || "") });
+      const thread = await call(`/api/warmup/inbox/thread?${query}`);
+      const slug = thread.data?.thread?.participant?.slug;
+      if (!slug) return null;
+      const found = await crm("/rest/v1/rpc/find_contact_by_linkedin", { method: "POST", body: { p_url: `https://www.linkedin.com/in/${slug}` } });
+      const contact = Array.isArray(found.data) ? found.data[0] : null;
+      if (!contact?.id) return null;
+      const saved = await crm("/rest/v1/contact_drafts", { method: "POST", prefer: "return=representation", body: { contact_id: contact.id, body, channel: "linkedin", user_id: me.id, source: "mcp" } });
+      return saved.status < 400 ? (Array.isArray(saved.data) ? saved.data[0]?.id : saved.data?.id) || null : null;
+    } catch {
+      return null;
+    }
+  }
+
+  if (crm && me) Object.assign(tools, crmTools({ crm, me, ok, fail, outboundDraft }));
+  const toolList = crm && me ? [...TOOLS, ...CRM_TOOLS] : TOOLS;
+
   async function one(message) {
     const id = message?.id;
     const reply = (result) => ({ jsonrpc: "2.0", id, result });
@@ -399,14 +434,14 @@ export function mcpServer({ call, allowed, version = "1" }) {
         return reply({
           protocolVersion: PROTOCOL_VERSIONS.includes(asked) ? asked : PROTOCOL_VERSIONS[0],
           capabilities: { tools: { listChanged: false } },
-          serverInfo: { name: "outbound", title: "Outbound — LinkedIn", version },
+          serverInfo: { name: "outbound", title: "Advantage: CRM і Outbound", version },
           instructions: INSTRUCTIONS
         });
       }
       case "ping":
         return reply({});
       case "tools/list":
-        return reply({ tools: TOOLS });
+        return reply({ tools: toolList });
       case "tools/call": {
         const tool = tools[message.params?.name];
         if (!tool) return error(-32602, `Unknown tool: ${message.params?.name}`);
@@ -432,3 +467,4 @@ export function mcpServer({ call, allowed, version = "1" }) {
 }
 
 export const MCP_TOOL_NAMES = TOOLS.map((tool) => tool.name);
+export const MCP_ALL_TOOL_NAMES = [...TOOLS, ...CRM_TOOLS].map((tool) => tool.name);
