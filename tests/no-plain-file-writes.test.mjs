@@ -22,7 +22,8 @@ const WRITE = /\b(?:writeFile|writeFileSync|appendFile|appendFileSync|createWrit
 const ALLOWED = {
   "agent/run-account.mjs": "result.json — звіт одного запуску, його перезаписує наступний, читача в коді немає",
   "agent/launchagent.mjs": "plist для launchd — одноразова команда, яку можна просто запустити ще раз",
-  "state/mcp-log.mjs": "журнал дій ChatGPT і Claude лише дописується рядками; обірваний останній рядок читання пропускає, решта цілі"
+  "state/mcp-log.mjs": "журнал дій ChatGPT і Claude лише дописується рядками; обірваний останній рядок читання пропускає, решта цілі",
+  "state/draft-journal.mjs": "журнал чернеток лише дописується рядками (як mcp-log); обірваний останній рядок читання пропускає"
 };
 
 function sources() {

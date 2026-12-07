@@ -50,6 +50,7 @@ const SAVED_ELSEWHERE_OR_NOTHING = {
   "/api/openrouter/test": "результат перевірки з'єднання (providerHealth) перераховується при кожному старті",
   "/api/tasks/run": "симуляція прогону: її фальшиві рядки використання свідомо не потрапляють у файл (isRealUsageRow)",
   "/api/triage/skip": "черга «Пропустити» живе в браузері; сервер лише дописує рядок у журнал роботи (triage/work-log.mjs, work-log.jsonl поруч зі станом)",
+  "/api/drafts/sent": "стану робочого простору не змінює: дописує рядок у журнал чернеток (state/draft-journal.mjs, draft-journal.jsonl поруч зі станом)",
   "/api/account-alerts/recheck": "стану робочого простору не змінює: пише в журнал подій агента запит перевірки входу (login.recheck_requested), як посилання з Telegram-групи; відповідає вартовий входу (triage/account-alerts.mjs)"
 };
 

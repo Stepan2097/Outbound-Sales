@@ -83,5 +83,7 @@ test("відповідь у «Сьогодні» пишеться за сцен�
   const server = readFileSync(new URL("../server.mjs", import.meta.url), "utf8");
   const today = server.slice(server.indexOf("async function writeTodayDraft"), server.indexOf("/** The workspace lead that came from this CRM contact"));
   assert.match(today, /scenario: scenarioForPrompt\(campaign, state\.campaignSpine\)/);
-  assert.match(today, /follow scenario\.howToUse/);
+  // Сам текст запиту тепер у triage/draft-prompt.mjs (таск dae44e78).
+  const prompt = readFileSync(new URL("../triage/draft-prompt.mjs", import.meta.url), "utf8");
+  assert.match(prompt, /follow scenario\.howToUse/);
 });

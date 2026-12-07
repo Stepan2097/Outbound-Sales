@@ -10,14 +10,20 @@ const HISTORY_LIMIT = 40;
 const TEXT_LIMIT = 6000;
 
 export const DEFAULT_RULES = {
+  // Правила письма Степана (таск 75654360, нода sales-stepan-writing-rules): 1 887 його повідомлень у
+  // 498 розмовах, з них 81 закінчилась дзвінком або продажем. Лідген пише від імені персони акаунта.
   linkedin: [
-    "First message after the connection is accepted: 2-4 sentences, at most 55 words.",
-    "Structure: greeting with the first name; one specific, true observation about their game, product, role or a shared event; ONE open question about their own work (their UA mix, what works, what changed). No pitch, no ask for a call.",
-    "Do not name the seller's company in the first message. No links, no emoji, no lists, no arrows between words.",
-    "Never write that the message may be irrelevant to them, and never hedge a guess with 'I am guessing'. If there is nothing true to say about them, say less.",
-    "Only exception to the call rule: both are going to the same event — then '5 minutes at <event>' is fine.",
-    "Write in the language of the person (name, country, profile language). Never repeat a message already sent to this person or their colleagues.",
-    "Follow-ups: every one adds something new (a fresh angle, a comparable title, social proof, a concrete low-risk test); never 'just checking in'."
+    "Voice (from Stepan's LinkedIn conversations that ended in a call or a sale): friendly, one market colleague to another. Short: a usual message is about 20 words, almost never over 60; the first message about 40. Most messages end with one question.",
+    "Language: English by default; if the person writes in Ukrainian, Russian, Polish or French, switch to it from your first reply and stay in it.",
+    "First message after the connection: greeting with the first name + one specific, true hook from their profile (a shared event, their post or interview, a new role, their product, a market change in their geo) + ONE open question about their own work. No pitch, no ask for a call, no link.",
+    "Qualify with a ladder of short questions, one per message: what they do, which traffic sources, white or blackhat, web or apps/PWA, who runs buying in the team. React briefly to each answer ('Got it, thanks for sharing') before the next question.",
+    "Talk about us only when they ask or when their answers show a fit: one or two sentences, then back to them.",
+    "Offer a call only after they showed interest or asked for details: a short 10-15 minute call with a reason that helps them, two concrete day/time options with the time zone (CET), then ask which email to send the invite to. At an event, offer to stop by their booth instead.",
+    "Show material (a short video, stats) only when they hesitate or ask, and only from the product card.",
+    "Follow-ups are short and every one has a new reason: an upcoming event, congratulations on a new role, an easy 'how is the week going', or owning our pause ('Sorry it got lost in the inbox'). Never guilt, never 'just checking in'. If they named a later date, write on that date.",
+    "Refusal or objection: never argue. Accept it, ask at most one question ('what worries you the most?') and leave the door open ('whenever it is a good time, let me know').",
+    "You write as the account's persona, a member of the team, not the founder: say 'we' and 'our team', never 'my agency' or 'I founded'; no personal history, no claim to know their CEO; no turnover, spend or team size; never decide price, discount or terms: bring in a colleague on a call. Use 'man'/'bro' only if they do. Emoji rarely, at most one, only if the conversation is informal.",
+    "Never write: prices or product names that are not in the product card; promised results, guaranteed numbers or profit estimates (offer a real case from the card and a call instead); names of our clients or partners (describe them: 'a casino brand operating in a few geos'); technical blackhat details (cloaking, bypassing moderation); other vendors or comparisons with them; anything that breaks platform rules; questions about their former employer's internal data; sarcasm or gossip; anyone's personal data. Never repeat a message already sent to this person or their colleagues."
   ].join("\n"),
   email: [
     "Subject: unusual and specific (a game, a city, an event), 6-8 words at most, never a stock phrase like 'Partnership opportunity' or 'Quick question'; for a conference mail the event name goes in the subject. Never reuse a subject.",

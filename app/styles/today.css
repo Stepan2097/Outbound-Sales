@@ -408,3 +408,6 @@
   .today-archive-owner { display: none; }
   .today-archive-row > :last-child { grid-column: 2; grid-row: 1 / span 2; }
 }
+
+/* Частка чернеток без правок (таск dae44e78). */
+.today-usage { color: var(--muted); font-size: 12px; white-space: nowrap; font-variant-numeric: tabular-nums; }

@@ -409,6 +409,8 @@ async function archiveRestore(pingId) {
 const DRAFT_LABEL = { reply: "Чернетка відповіді", "follow-up": "Нагадування", first: "Перше повідомлення" };
 
 const today = {
+  // Чернетка моделі, яку лідген бачив (таск dae44e78): після відправки порівнюємо з надісланим.
+  modelDraft: null,
   data: null, error: "", loading: false,
   scope: readScope(),
   // Чіп блоку в шапці (аудит 16.10): показати лише «Прострочені», «На сьогодні»… — порожньо = усі.
@@ -548,6 +550,8 @@ async function openToday({ keepSelection = false } = {}) {
   render();
   try {
     today.data = await api(`/api/today?scope=${today.scope}`);
+    // Частка чернеток без правок за 30 днів (таск dae44e78): лідгену своя, адміну команди.
+    void api("/api/drafts/usage?days=30").then((payload) => { today.draftUsage = payload.usage || null; render(); }).catch(() => {});
     // Адмін без власних пінгів (власник 03.11: «тут чомусь по нулях» — усі пінги в лідгенів): одразу
     // пінги команди, доки сам не вибрав «Мої» на цьому екрані.
     if (today.data?.canSeeAll && today.scope === "mine" && !today.scopeChosen && !allItems().length && !(today.data.later || []).length) {
@@ -593,6 +597,7 @@ async function loadDetail(pingId) {
     const detail = await api(`/api/today/item?pingId=${encodeURIComponent(pingId)}`);
     if (today.selected !== pingId) return;
     today.detail = detail;
+    if (detail.draft?.text) today.modelDraft = { pingId, text: detail.draft.text, model: detail.draft.model || detail.draft.kind || null };
     if (today.textFor !== pingId) {
       today.text = today.drafts.get(pingId) || detail.draft?.text || "";
       today.textFor = pingId;
@@ -630,9 +635,11 @@ async function writeDraft(force) {
     if (item.channel === "first") {
       const payload = await api("/api/warmup/first-messages/draft", { method: "POST", body: JSON.stringify({ outreachId: item.outreachId, force }) });
       text = payload.draft?.text || "";
+      if (text) today.modelDraft = { pingId: item.pingId, text, model: payload.draft?.model || null };
     } else {
       const payload = await api("/api/today/draft", { method: "POST", body: JSON.stringify({ pingId: item.pingId, force }) });
       text = payload.draft?.text || "";
+      if (text) today.modelDraft = { pingId: item.pingId, text, model: payload.draft?.model || null };
     }
     if (today.selected === item.pingId && (force || !today.text)) {
       today.text = text;
@@ -661,12 +668,17 @@ async function send() {
   render();
   try {
     let reply;
+    const kind = item.channel === "first" ? "first" : (today.detail.messages.at(-1)?.direction !== "in" ? "follow-up" : "reply");
+    const shown = today.modelDraft?.pingId === item.pingId ? today.modelDraft : null;
     if (item.channel === "first") {
       reply = await api("/api/warmup/first-messages/send", { method: "POST", body: JSON.stringify({ outreachId: item.outreachId, text }) });
     } else {
       const followUp = today.detail.messages.at(-1)?.direction !== "in";
       reply = await api("/api/warmup/inbox/reply", { method: "POST", body: JSON.stringify({ accountId: item.accountId, threadKey: item.threadKey, text, followUp }) });
     }
+    // Що лідген зробив з чернеткою: надіслав як є, підправив чи написав сам (таск dae44e78).
+    void api("/api/drafts/sent", { method: "POST", body: JSON.stringify({ pingId: item.pingId, kind, accountId: item.accountId || null, model: shown?.model || null, draftText: shown?.text || "", sentText: text }) }).catch(() => {});
+    today.modelDraft = null;
     // Пінг закривається, наступний ставиться — звірка на сервері.
     await api("/api/today/refresh", { method: "POST", body: "{}" }).catch(() => {});
     const goes = warmupGoesOutText(reply);
@@ -1223,6 +1235,15 @@ async function saveStatus() {
   render();
 }
 
+/** «Без правок 4 з 10»: скільки чернеток моделі пішло слово в слово за 30 днів. */
+function draftUsageHtml() {
+  const usage = today.draftUsage;
+  if (!usage || !usage.withDraft) return "";
+  const share = Math.round((usage.unchanged / usage.withDraft) * 100);
+  const title = `За ${usage.days} днів надіслано з чернеткою моделі ${usage.withDraft}: без правок ${usage.unchanged}, дрібні правки ${usage.minorEdits}, переписано ${usage.rewritten}. Без чернетки ${usage.withoutDraft}.`;
+  return `<span class="today-usage" title="${escapeAttr(title)}">Чернетки без правок: ${usage.unchanged} з ${usage.withDraft} (${share}%)</span>`;
+}
+
 function render() {
   renderModeCounts();
   const host = root();
@@ -1268,6 +1289,7 @@ function render() {
           ${data.canSeeAll ? (today.importOpen
             ? `<button type="button" data-today="import-toggle">До пінгів</button>`
             : `<button type="button" class="icon-button" data-today="import-toggle" title="Відкриті діалоги з 01.08 — підтягнути в пінги" aria-label="Відкриті діалоги з 01.08"><i data-lucide="history"></i></button>`) : ""}
+          ${draftUsageHtml()}
           <button type="button" class="icon-button" data-today="reload" title="Оновити" aria-label="Оновити"><i data-lucide="refresh-cw"></i></button>
         </div>
       </header>

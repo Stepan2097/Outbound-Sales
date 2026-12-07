@@ -79,6 +79,9 @@ import { claimNext as claimFacebookLookup, emptyLookups, findLookup as findFaceb
 import { facebookNick, judgeCandidates as judgeFacebook, nameMatches as facebookNameMatches } from "./social/facebook-match.mjs";
 import { comparePhotos } from "./social/facebook-photos.mjs";
 import { sentOpeners } from "./warmup/inbox.mjs";
+import { nearestMoves } from "./knowledge/stepan.mjs";
+import { NO_PRODUCT_RULE, checkDraft, promptSummary, replyDraftMessages } from "./triage/draft-prompt.mjs";
+import { draftUsageSummary, logDraftPrompt, logDraftSent, readDraftJournal, useDraftJournal } from "./state/draft-journal.mjs";
 import { mcpServer } from "./state/mcp.mjs";
 import { sendJsonResponse } from "./state/json-response.mjs";
 import { shouldInvalidateContactReads } from "./contacts/invalidation.mjs";
@@ -95,6 +98,8 @@ useJournal(process.env.ESP_JOURNAL_PATH || join(dirname(stateFilePath), "esp-jou
 useWorkLog(process.env.WORK_LOG_PATH || join(dirname(stateFilePath), "work-log.jsonl"));
 // Що робили ChatGPT і Claude від імені людей (30.11) — теж поруч зі станом.
 useMcpLog(process.env.MCP_LOG_PATH || join(dirname(stateFilePath), "mcp-log.jsonl"));
+// Журнал чернеток (таск dae44e78): з чого складено запит і що лідген надіслав після чернетки.
+useDraftJournal(process.env.DRAFT_JOURNAL_PATH || join(dirname(stateFilePath), "draft-journal.jsonl"));
 // Усі друзі LinkedIn по акаунтах (14.10) — знімок, який агент читає раз на кілька днів.
 const linkedinNetwork = networkStore(process.env.LINKEDIN_NETWORK_PATH || join(dirname(stateFilePath), "linkedin-network.json"));
 // «Вхідні» LinkedIn, розібрані AI (20.10): мітка кожної розмови — у стані робочого простору.
@@ -2180,6 +2185,35 @@ async function handleApi(request, response, url) {
     if (!contactId) return sendJson(response, 400, { error: "Кого?" });
     const contact = contactId.startsWith("li:") || !contactsConfigured() ? null : await readContact(contactId, { cacheScope }).catch(() => null);
     return sendJson(response, 200, { success: true, known: contact ? knownFacebook(contact) || null : null, lookup: facebookLookupView(findFacebookLookup(state.facebookLookups, { contactId })) });
+  }
+  // Чернетки (таск dae44e78). Картка «До роботи» після «Погодити й надіслати» повідомляє, яку чернетку
+  // лідген бачив і що надіслав; сама відправка йде своїм маршрутом і цього не чекає.
+  if (request.method === "POST" && url.pathname === "/api/drafts/sent") {
+    const profile = request.auth?.profile;
+    if (!profile) return sendJson(response, 401, { error: "Увійдіть." });
+    const body = await readJson(request);
+    const kind = ["reply", "follow-up", "first"].includes(body?.kind) ? body.kind : "reply";
+    await logDraftSent({
+      by: String(profile.email || "").toLowerCase(), kind, pingId: cleanText(body?.pingId || "") || null,
+      accountId: cleanText(body?.accountId || "") || null, model: cleanText(body?.model || "") || null,
+      draftText: String(body?.draftText || "").slice(0, 4000), sentText: String(body?.sentText || "").slice(0, 4000)
+    });
+    return sendJson(response, 200, { success: true });
+  }
+  // Частка чернеток без правок: лідген бачить свою, адмін команди (або однієї людини через ?by=).
+  if (request.method === "GET" && url.pathname === "/api/drafts/usage") {
+    const profile = request.auth?.profile;
+    if (!profile) return sendJson(response, 401, { error: "Увійдіть." });
+    const admin = profile.role === "admin";
+    const by = admin ? cleanText(url.searchParams.get("by") || "").toLowerCase() : String(profile.email || "").toLowerCase();
+    const rows = (await readDraftJournal({ limit: 20000, type: "sent" })).filter((row) => !by || row.by === by);
+    const days = Math.min(365, Math.max(1, Number(url.searchParams.get("days")) || 30));
+    return sendJson(response, 200, { usage: draftUsageSummary(rows, { days }), scope: by || "team" });
+  }
+  // Журнал запитів чернеток: з чого складено кожен (правила, ходи, продукт). Лише адміну.
+  if (request.method === "GET" && url.pathname === "/api/drafts/journal") {
+    if (request.auth?.profile?.role !== "admin") return sendJson(response, 403, { error: "Журнал бачить лише адміністратор." });
+    return sendJson(response, 200, { entries: await readDraftJournal({ limit: Math.min(1000, Number(url.searchParams.get("limit")) || 200) }) });
   }
   if (request.method === "GET" && url.pathname === "/api/writing-rules") {
     const rules = effectiveRules(state.writingRules);
@@ -16352,7 +16386,7 @@ function draftProduct(productId = "") {
     brief: {},
     prompt: {
       catalog: pitchCatalogForPrompt(),
-      rule: "No single product was chosen for this conversation. Pick at most one product from the catalog that fits what the lead actually said; if none clearly fits, do not pitch any — ask one qualifying question instead. Never invent offers outside the catalog."
+      rule: NO_PRODUCT_RULE
     }
   };
 }
@@ -16545,7 +16579,12 @@ async function classifyReply({ person, messages = [] }) {
 async function winningOpeners(limit = 6) {
   try {
     const rows = await sentOpeners({ repliedOnly: true, limit: 60 });
+    // Д5 (аудит 12e73716): «відповів» ще не значить «вдало». Відповіді з міткою «відмова» чи
+    // «не наш клієнт» прикладом не беремо; кваліфіковані йдуть першими.
+    const labelOf = (row) => inboxLabels?.labelOf?.(row.accountId, row.threadKey) || null;
     return rows
+      .filter((row) => !["refusal", "not_icp"].includes(labelOf(row)))
+      .sort((left, right) => Number(labelOf(right) === "qualified") - Number(labelOf(left) === "qualified"))
       .filter((row) => row.text && row.text.trim().split(/\s+/).length <= 70)
       .slice(0, limit)
       .map((row) => ({ text: String(row.text).trim().slice(0, 600), theyWroteBack: row.theirMessages }));
@@ -16558,27 +16597,57 @@ async function writeTodayDraft({ contact, messages = [], kind = "reply", account
   if (!liveAiReady()) return { text: "", model: null };
   // Кампанія лідгена — за папкою CRM людини (WorkSpace, 16.10), а не за акаунтом прогріву.
   const campaign = contact?.id ? (await campaignsByContact([contact.id]).catch(() => new Map())).get(String(contact.id)) || null : null;
-  const product = draftProduct(campaign?.productId || "");
   const conversation = messages.slice(-20).map((message) => ({ from: message.direction === "in" ? "them" : "us", text: String(message.body || "").slice(0, 1500), at: message.sentAt || null }));
-  const { data, run } = await callOpenRouterJson({
-    model: outreachModelForProfile("balanced"),
-    taskType: "SEQUENCE_GENERATION",
-    profile: "balanced",
-    // Із запасом (16.10): з увімкненим міркуванням моделі 700 токенів обривали чернетку на півслові.
-    maxTokens: 1600,
-    messages: [
-      {
-        role: "system",
-        content: "You write the next LinkedIn message in an ongoing conversation for a lead-gen person at a team that runs and teaches iGaming media buying. Return only strict JSON {\"text\": \"...\"}. scenario holds the campaign's flow (steps with message templates, branches) and the spine every campaign shares (qualification ladder, where each lead goes, rules): follow scenario.howToUse. Write in the language of their last message (English if unclear). Plain, calm, one professional to another; no compliments, no 'hope you are well', no lists of adjectives. Never invent facts, prices, numbers or promises that are not in the product card (or, without one, the product catalog). When campaignApproach is given, write within that approach. `sellerRules` are the seller's own LinkedIn writing rules, edited by the team from what actually got replies: apply their voice and bans (length, no seller pitch, no links or emoji, no hedging, language of the person, never repeat, every follow-up adds something new, never 'just checking in') to this message; the first-message structure in them does not apply to a reply. `winningOpeners` are real first messages from our team that got an answer: take their voice and brevity, never their wording or facts. kind=reply: answer what they actually said first, then at most one qualifying question; when they show interest, offer a short 15-minute call. 30–90 words. kind=follow-up: they have not answered our last message — 15–45 words, refer to what we said, ask one easy question or offer an easy way out; no guilt, no 'just following up'."
-      },
-      {
-        role: "user",
-        // Підхід кампанії й номер нагадування (етап 3/6): з чим ми йдемо і котрий це дотик.
-        content: JSON.stringify({ kind, sellerRules: effectiveRules(state.writingRules).linkedin.text, winningOpeners: await winningOpeners(4), scenario: scenarioForPrompt(campaign, state.campaignSpine), campaignApproach: campaign?.approach || null, followUpNumber: kind === "follow-up" ? conversation.reduce((count, message) => (message.from === "us" ? count + 1 : 0), 0) : null, contact: { name: contact?.name || "", position: contact?.position || "", company: contact?.company || "", country: contact?.country || "" }, product: productForPrompt(product, contact?.company || ""), conversation })
-      }
-    ]
-  });
-  return { text: String(data?.text || "").trim(), model: run?.modelUsed || null };
+  // Від чийого імені пишемо (Д3): персона акаунта, з якого піде повідомлення.
+  const account = accountId ? await loadAccount(accountId).catch(() => null) : null;
+  const writingAs = { name: cleanText(account?.label || account?.name || "") };
+  const rules = effectiveRules(state.writingRules).linkedin;
+  const input = {
+    kind,
+    rules: rules.text,
+    moves: nearestMoves({ conversation, contact: contact || {}, kind, limit: 4 }),
+    scenario: scenarioForPrompt(campaign, state.campaignSpine),
+    campaignApproach: campaign?.approach || null,
+    followUpNumber: kind === "follow-up" ? conversation.reduce((count, message) => (message.from === "us" ? count + 1 : 0), 0) : null,
+    contact,
+    product: replyProductForPrompt(campaign?.productId || ""),
+    writingAs,
+    conversation
+  };
+  return draftWithCheck(input, { rulesIsDefault: rules.isDefault, campaignId: campaign?.id || null, accountId });
+}
+
+/**
+ * Картка продукту зі «Смислів» для відповіді (Д1): сама картка і короткий бриф з неї. Без обраного
+ * продукту: каталог і правило «не пропонуй, доки не ясно, що підходить».
+ */
+function replyProductForPrompt(productId = "") {
+  const product = draftProduct(productId);
+  if (product.source !== "pitch" || !product.id) return { id: "", name: product.name, ...product.prompt };
+  return { id: product.id, ...product.prompt, brief: briefForPrompt(product) };
+}
+
+/**
+ * Пише, перевіряє (checkDraft) і раз перепитує модель, якщо перевірка знайшла посилання не зі
+ * «Смислів», заповнювач чи чуже ім'я. Кожен запит лишає рядок у журналі чернеток.
+ */
+async function draftWithCheck(input, { rulesIsDefault = false, campaignId = null, accountId = "" } = {}) {
+  const messages = replyDraftMessages(input);
+  const call = (list) => callOpenRouterJson({ model: outreachModelForProfile("balanced"), taskType: "SEQUENCE_GENERATION", profile: "balanced", maxTokens: 1600, messages: list });
+  let { data, run } = await call(messages);
+  let text = String(data?.text || "").trim();
+  let issues = checkDraft(text, input);
+  let retried = false;
+  if (issues.length && text) {
+    retried = true;
+    ({ data, run } = await call([...messages, { role: "assistant", content: JSON.stringify({ text }) }, { role: "user", content: `Fix this and return the whole message again as strict JSON {"text": "..."}: ${issues.join(" ")}` }]));
+    text = String(data?.text || "").trim();
+    issues = checkDraft(text, input);
+  }
+  const summary = { ...promptSummary({ ...input, rulesIsDefault, campaignId }), accountId: accountId || null, model: run?.modelUsed || null, retried, issues };
+  console.log(`[draft-prompt] ${JSON.stringify(summary)}`);
+  await logDraftPrompt(summary);
+  return { text, model: run?.modelUsed || null, moves: summary.moves, issues };
 }
 
 /** The workspace lead that came from this CRM contact, if somebody took it. */
