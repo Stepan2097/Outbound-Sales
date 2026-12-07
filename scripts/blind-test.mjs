@@ -11,7 +11,8 @@
  *
  * --state: шлях до файла стану; каталог «Смислів» читається з pitch/index.json поруч із ним.
  */
-import { readFileSync, writeFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
+import { writeFileAtomic } from "../state/atomic-write.mjs";
 import { DEFAULT_RULES } from "../state/writing-rules.mjs";
 import { nearestMoves } from "../knowledge/stepan.mjs";
 import { NO_PRODUCT_RULE, checkDraft, replyDraftMessages } from "../triage/draft-prompt.mjs";
@@ -84,7 +85,7 @@ await Promise.all([0, 1, 2].map(async () => {
   }
 }));
 results.sort((left, right) => left.id.localeCompare(right.id));
-writeFileSync(args.out, results.map((row) => JSON.stringify(row)).join("\n") + "\n", "utf8");
+await writeFileAtomic(args.out, results.map((row) => JSON.stringify(row)).join("\n") + "\n", "utf8");
 console.log(JSON.stringify({
   model,
   situations: situations.length,
