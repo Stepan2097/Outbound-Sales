@@ -141,7 +141,25 @@ export async function facebookReady(page) {
   if (!state) return 'сторінка не відкрилась';
   const trouble = troubleOf(state);
   if (trouble) return trouble;
+  // 08.12: з чужої IP Facebook показав «Продовжити як … / Використати інший профіль» без поля пароля, а
+  // перевірка вище вважала це входом, і пошук віддавав «Not Found». Вхід — лише коли є сесія (c_user і xs).
+  const cookies = await page.context().cookies('https://www.facebook.com').catch(() => []);
+  const session = cookies.some((cookie) => cookie.name === 'c_user') && cookies.some((cookie) => cookie.name === 'xs');
+  if (!session || REMEMBERED.test(state.text)) return 'профіль не залогінений';
   return state.signedIn || !state.hasLogin ? '' : 'профіль не залогінений';
+}
+
+/** Екран «запам'ятаних» акаунтів: Facebook знає людину, але сесії нема. */
+const REMEMBERED = /Use another profile|Використати інший профіль|Использовать другой профиль|Log in to Facebook|Увійдіть на Facebook/i;
+
+/** Cookie Facebook, які були в профілі до візиту: їх і повертаємо, коли входу не виявилось. */
+export async function keepFacebookSession(context) {
+  const before = (await context.cookies('https://www.facebook.com').catch(() => [])).filter((cookie) => /facebook\.com$/.test(cookie.domain));
+  return async () => {
+    if (!before.length) return;
+    await context.clearCookies({ domain: /facebook\.com$/ }).catch(() => {});
+    await context.addCookies(before).catch(() => {});
+  };
 }
 
 /** Пошук людей: до `limit` профілів із підписами з картки. */

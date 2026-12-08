@@ -17,7 +17,7 @@ import { DEFAULT_PORTAL } from './lib/env.mjs';
 import { Portal } from './lib/portal.mjs';
 import { AntyApi } from './lib/anty-api.mjs';
 import { cloudFromEnv } from './lib/anty-cloud.mjs';
-import { facebookReady, lookup } from './lib/facebook.mjs';
+import { facebookReady, keepFacebookSession, lookup } from './lib/facebook.mjs';
 import { writeFileAtomicSync } from './lib/atomic-write.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -63,8 +63,12 @@ async function main() {
       held = path.join(RUNS, `fb-open-${session.profile.id}.json`);
       writeFileAtomicSync(held, JSON.stringify({ profileId: session.profile.id, ownerToken: session.ownerToken, account: profile.name, at: new Date().toISOString() }));
       const page = session.context.pages()[0] || await session.context.newPage();
+      // Профіль закривається з пушем сесії в хмару Anty: вилогінена сесія з сервера не має затерти
+      // робочу на десктопі власника (08.12 «fb 2»), тож при невдачі повертаємо cookie, з якими відкрили.
+      const restore = await keepFacebookSession(session.context);
       const problem = await facebookReady(page);
       if (problem) {
+        await restore();
         why.push(`${profile.name}: ${problem}`);
         rest(profile.id, /перевірка/.test(problem) ? 6 * 3600_000 : 30 * 60_000);
         log(`${profile.name}: ${problem}`);
