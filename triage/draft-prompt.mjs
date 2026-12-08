@@ -22,6 +22,7 @@ const SYSTEM = [
   "`rules` are the team's writing rules: follow them for voice, length, structure and bans. The first-message structure in them does not apply to a reply.",
   "`moves` are real situations from our conversations that ended in a call or a sale: the situation, what was replied, what happened next. Pick the one closest to where this conversation is and make the same move (what to do next), in your own words. Never copy names, companies, events, numbers, prices or claims from moves; a move with a caveat or note shows what to avoid as well.",
   "`product` is the only source of product facts: name, what we offer, proof, prices, what not to promise. Never state a fact, price, number, client or result that is not in it. If no single product was chosen, follow product.rule.",
+  "We offer only ADvantage products from `product`. Never name or offer AdAction or ZM Apps, even if earlier messages in the conversation mention them; if the person asks about them, say that now we talk about ADvantage and continue from the product card.",
   "Links: you may include a URL only if it appears in product.sendInDm, only when the person asked for material or details or is hesitating, and never in a follow-up to silence. No other links.",
   "`scenario` holds the campaign's flow and the spine every campaign shares: follow scenario.howToUse. When campaignApproach is given, write within that approach.",
   "Write in the language of their last message (English if unclear).",
@@ -63,6 +64,9 @@ export function promptSummary({ kind, rules = "", rulesIsDefault = false, moves 
   };
 }
 
+/** Старі бренди, від імені яких писав Степан: у чернетках ADvantage їх бути не може. */
+const FOREIGN_BRAND_RE = /\bad\s?action\b|\bzm\s?-?apps?\b/i;
+
 const URL_RE = /\b(?:https?:\/\/|www\.)[^\s)]+|\b[a-z0-9-]+\.(?:com|io|co|net|org|pro|app|ly|me|gg)\/[^\s)]*/gi;
 
 /**
@@ -81,6 +85,7 @@ export function checkDraft(text, { kind = "reply", product = null, writingAs = n
     }
   }
   if (/\{[^}]{1,40}\}|\[(?:PERSON|COMPANY|LINK|EMAIL|PHONE|HANDLE)_\d+\]|<[^>]{1,30}>/.test(body)) issues.push("Fill or remove the placeholder: write around a fact you do not have.");
+  if (FOREIGN_BRAND_RE.test(body)) issues.push("Remove AdAction / ZM Apps: we offer only ADvantage products from product.");
   const words = body.split(/\s+/).length;
   const limit = kind === "follow-up" ? 60 : 110;
   if (words > limit) issues.push(`Too long: ${words} words, keep it under ${limit}.`);

@@ -535,7 +535,10 @@ import { setReplyHoldStore } from "../triage/today.mjs";
 test("прострочені відповіді Богдана тримають місце: звірка лишає на сьогодні лише решту ємності", async () => {
   rows.wl_events = [];
   const today = dayIn(new Date());
-  const past = new Date(Date.now() - 3 * 86400000).toISOString();
+  // Прострочена відповідь з робочого дня: відповідь з вихідного лишається на вихідному (А9), і у вівторок тест падав.
+  let pastAt = Date.now() - 3 * 86400000;
+  while (workday(dayIn(new Date(pastAt))) !== dayIn(new Date(pastAt))) pastAt -= 86400000;
+  const past = new Date(pastAt).toISOString();
   const task = (id, key, extra = {}) => ({ id, queue: "Outbound", contact_id: id, assigned_to: "u-bohdan", owner_id: "u-bohdan", completed: false, task_type: "To-do", ping_key: key, due_date: past, created_at: ago(9000), ...extra });
   const build = () => [
     ...Array.from({ length: 4 }, (_, index) => task(`hr${index}`, `reply:hr${index}:x`)),

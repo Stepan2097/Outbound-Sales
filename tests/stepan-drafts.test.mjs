@@ -122,3 +122,12 @@ test("облік відправки нічого не надсилає: марш
   assert.match(writer, /logDraftPrompt\(/);
   assert.doesNotMatch(writer, /queueReply|sendMessage/);
 });
+
+test("чернетка лише про ADvantage: AdAction і ZM Apps ловить перевірка, у ходах їх немає", () => {
+  for (const text of ["We also run AdAction value exchange for apps.", "ZM Apps could help with that.", "Our ZM-Apps team"]) {
+    assert.ok(checkDraft(text, { kind: "reply" }).some((issue) => issue.includes("AdAction")), text);
+  }
+  assert.deepEqual(checkDraft("Got it, thanks. Which traffic sources do you run now?", { kind: "reply" }), []);
+  assert.ok(!/adaction|zm ?-?apps/i.test(JSON.stringify(STEPAN_MOVES)));
+  assert.match(replyDraftMessages({})[0].content, /Never name or offer AdAction or ZM Apps/);
+});
