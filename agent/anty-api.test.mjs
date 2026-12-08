@@ -48,6 +48,15 @@ test('does not start or stop foreign, busy or unproxied profiles', async () => {
   }
 });
 
+test('Facebook search may open a profile without a proxy; LinkedIn visits still may not', async () => {
+  const h = harness({ profile: { hasProxy: false } });
+  const session = await h.api.open('cloud-id', h.chromium, { direct: true });
+  assert.equal(h.calls[1].body.requireProxy, false);
+  await session.close();
+  const linkedin = harness({ profile: { hasProxy: false } });
+  await assert.rejects(linkedin.api.open('cloud-id', linkedin.chromium), /no proxy/);
+});
+
 test('failed connection cleans only the browser owned by this visit', async () => {
   const h = harness({ connectError: true });
   await assert.rejects(h.api.open('cloud-id', h.chromium), /connect failed/);

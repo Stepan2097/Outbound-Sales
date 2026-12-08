@@ -58,7 +58,8 @@ async function main() {
     let session = null;
     let held = null;
     try {
-      session = await api.open(profile.id, chromium);
+      // Власник 08.12: «Шукай без проксі» — профіль пошуку без проксі йде з IP сервера.
+      session = await api.open(profile.id, chromium, { direct: true });
       held = path.join(RUNS, `fb-open-${session.profile.id}.json`);
       writeFileAtomicSync(held, JSON.stringify({ profileId: session.profile.id, ownerToken: session.ownerToken, account: profile.name, at: new Date().toISOString() }));
       const page = session.context.pages()[0] || await session.context.newPage();

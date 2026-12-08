@@ -96,7 +96,11 @@ export class AntyApi {
     }
   }
 
-  async open(remoteId, chromium) {
+  /**
+   * `direct` — лише для пошуку у Facebook (власник 08.12 «Шукай без проксі»: у «fb 2» проксі нема ні на
+   * десктопі, ні в хмарі). Візити LinkedIn його не передають і без проксі не йдуть, як і раніше.
+   */
+  async open(remoteId, chromium, { direct = false } = {}) {
     let found;
     try {
       found = await this.request(`/api/profiles/by-remote/${encodeURIComponent(remoteId)}`);
@@ -110,7 +114,7 @@ export class AntyApi {
       throw new Error('Anty API resolved a different profile');
     }
     if (profile.running) throw new Error(`${profile.name} is already running in Anty`);
-    if (!profile.hasProxy) throw new Error(`${profile.name} has no proxy; refusing a direct LinkedIn visit`);
+    if (!profile.hasProxy && !direct) throw new Error(`${profile.name} has no proxy; refusing a direct LinkedIn visit`);
     const ownerToken = randomUUID();
     let browser;
     let closing;
@@ -131,7 +135,7 @@ export class AntyApi {
       return closing;
     };
     try {
-      const result = await this.request(`/api/profiles/${profile.id}/start`, { requireProxy: true, ownerToken });
+      const result = await this.request(`/api/profiles/${profile.id}/start`, { requireProxy: !direct, ownerToken });
       const endpoint = new URL(result.wsEndpoint);
       if (result.protocol !== 'cdp' || endpoint.protocol !== 'ws:' || endpoint.hostname !== '127.0.0.1' ||
           endpoint.username || endpoint.password || endpoint.search || endpoint.hash ||
