@@ -1401,8 +1401,10 @@ async function handleApi(request, response, url) {
     const body = await readJson(request);
     const item = findFacebookLookup(state.facebookLookups, { id: cleanText(body?.id || "") });
     if (!item) { sendJson(response, 404, { success: false, error: "Такого пошуку немає." }); return; }
-    // Вже закінчений пошук не перезаписуємо (сторож воркера міг спізнитись із «не встиг»).
-    if (item.state !== "running") { sendJson(response, 200, { success: true, ignored: true }); return; }
+    // Вже закінчений пошук не перезаписуємо (сторож воркера міг спізнитись із «не встиг»). Виняток —
+    // свідоме відкликання (retract) хибного «0 кандидатів»: 08.12 fb 2 шукав без входу у Facebook.
+    const retract = Boolean(body?.retract && body?.error && item.state === "done");
+    if (item.state !== "running" && !retract) { sendJson(response, 200, { success: true, ignored: true }); return; }
     if (body?.error) {
       finishFacebookLookup(state.facebookLookups, item.id, { error: String(body.error), profile: cleanText(body.profile || "") });
     } else {
