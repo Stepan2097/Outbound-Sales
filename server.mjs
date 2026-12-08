@@ -19,6 +19,7 @@ import { handleScenarioApi, scenarioForPrompt } from "./warmup/scenarios.mjs";
 import { loadPitchBook, pitchCardForPrompt, pitchCatalogForPrompt, pitchFallbackBrief, pitchProductList } from "./knowledge/pitch.mjs";
 import { allEntries, append as espAppend, useJournal } from "./esp/journal.mjs";
 import { channelsFor as triageChannels, nextContact as nextTriageContact } from "./triage/queue.mjs";
+import { walkAhead } from "./triage/ahead.mjs";
 import { AUTO_TACTIC, tacticData, tacticForPrompt, tacticLabel, tacticOptions } from "./triage/tactics.mjs";
 import { LINKEDIN_POSTS_ACTOR, SIGNAL_MODEL, SIGNAL_WINDOW_DAYS, collectSignals, postsToSignals, productKind } from "./triage/account-signals.mjs";
 import { GOOD_REPLY_LABELS, coldReplyTelegram, coldReplyText, digestDue, digestText, freshReplies, leadgenTelegram, replyText, troubleText } from "./triage/leadgen-notify.mjs";
@@ -1787,7 +1788,9 @@ async function handleApi(request, response, url) {
           tactic: cleanText(url.searchParams.get("tactic") || AUTO_TACTIC),
           event: cleanText(url.searchParams.get("event") || "")
         };
-        void prepareAhead({ folderId, answer, skip, decisions: state.triageDecisions, emailed: await emailedAddresses(), cacheScope, options: prepOptions })
+        // Facebook (власник 08.12): пошук ставиться сам, без кнопки, для цієї людини першою.
+        if (answer.contact && await queueTriageFacebook(answer.contact, profile)) await writePersistentWorkspaceState();
+        void prepareAhead({ folderId, answer, skip, decisions: state.triageDecisions, emailed: await emailedAddresses(), cacheScope, options: prepOptions, profile })
           .catch((error) => console.warn(`[triage] prepare ahead: ${error.message}`));
         sendJson(response, 200, {
           ...answer,
@@ -4261,19 +4264,35 @@ function trimContactDrafts() {
   state.contactDrafts = Object.fromEntries(kept);
 }
 
-/** The person on screen, and the two after them in the same queue, prepared in the background. */
-async function prepareAhead({ folderId, answer, skip, decisions, emailed, cacheScope, options }) {
+/**
+ * Пошук Facebook для людини з картки «Головної» (власник 08.12: «має перевірятися автоматично і 5 наперед»):
+ * ставиться сам, як прийшла картка; уже відомий, без LinkedIn чи вже шуканий за тиждень не ставиться вдруге.
+ * Повертає, чи в черзі з'явилось нове.
+ */
+async function queueTriageFacebook(contact, profile) {
+  try {
+    const answer = await requestFacebookLookup(contact, { by: profile?.email ? `${profile.email} · Головна` : "Головна" });
+    return Boolean(answer?.lookup && !answer.reused);
+  } catch (error) {
+    console.warn(`[facebook] пошук із «Головної» не поставлено: ${error.message}`);
+    return false;
+  }
+}
+
+/**
+ * The person on screen, and the two after them in the same queue, prepared in the background;
+ * Facebook is looked for five ahead (triage/ahead.mjs), so the next card opens with it already found.
+ */
+async function prepareAhead({ folderId, answer, skip, decisions, emailed, cacheScope, options, profile = null }) {
   if (!answer?.contact) return;
   prepareTriageContact(String(answer.contact.id), options, { cacheScope });
-  let cursor = answer.cursor;
-  const passed = [...skip, String(answer.contact.id)];
-  for (let ahead = 0; ahead < 2; ahead += 1) {
-    const next = await nextTriageContact({ folderId, cursor, skip: passed, decisions, emailed, cacheScope }).catch(() => null);
-    if (!next?.contact) return;
-    prepareTriageContact(String(next.contact.id), options, { cacheScope });
-    passed.push(String(next.contact.id));
-    cursor = next.cursor;
-  }
+  const { queued } = await walkAhead({
+    answer, skip,
+    next: (cursor, passed) => nextTriageContact({ folderId, cursor, skip: passed, decisions, emailed, cacheScope }),
+    prepare: (contact) => prepareTriageContact(String(contact.id), options, { cacheScope }),
+    facebook: (contact) => queueTriageFacebook(contact, profile)
+  });
+  if (queued) await writePersistentWorkspaceState();
 }
 
 // ── «По днях»: who did what, read off the routes (triage/work-log.mjs) ──────

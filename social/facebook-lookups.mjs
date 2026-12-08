@@ -120,3 +120,13 @@ export function lookupView(item) {
 }
 
 export { facebookNick };
+
+/**
+ * Профілі Anty, з яких агенту можна шукати у Facebook (власник 08.12: «fb 1», «fb 2»), а не всі
+ * Facebook-профілі команди: серед них рекламні акаунти колег. `list` — назви чи id через кому.
+ */
+export const FACEBOOK_SEARCH_PROFILES = "fb 1,fb 2";
+export function facebookSearchProfiles(rows, list = FACEBOOK_SEARCH_PROFILES) {
+  const allowed = new Set(String(list || FACEBOOK_SEARCH_PROFILES).split(",").map((value) => value.trim().toLowerCase()).filter(Boolean));
+  return rows.filter((row) => allowed.has(String(row.id).toLowerCase()) || allowed.has(String(row.name || "").trim().toLowerCase()));
+}
