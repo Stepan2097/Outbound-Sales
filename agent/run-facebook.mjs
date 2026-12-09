@@ -4,7 +4,8 @@
  *
  *   node agent/run-facebook.mjs --job <base64 {id, person}> --portal https://…
  *
- * Бере один із наших Facebook-профілів в Anty (по черзі, залогінений, без обмежень), відкриває його
+ * Бере один із наших Facebook-профілів в Anty (той, що довше не шукав, не зайнятий іншим пошуком —
+ * agent/lib/facebook-pool.mjs; воркер запускає до трьох пошуків одночасно), відкриває його
  * браузер, читає публічну сторінку LinkedIn людини й пошук людей у Facebook (agent/lib/facebook.mjs),
  * віддає кандидатів порталу й закриває браузер. Нічого не пише, нікого не додає, нічого не лайкає.
  * Профіль, на якому з'явилась перевірка чи обмеження, відпочиває 6 годин; не залогінений — пів години.
@@ -19,10 +20,14 @@ import { AntyApi } from './lib/anty-api.mjs';
 import { cloudFromEnv } from './lib/anty-cloud.mjs';
 import { facebookReady, keepFacebookSession, lookup } from './lib/facebook.mjs';
 import { writeFileAtomicSync } from './lib/atomic-write.mjs';
+import { busyProfiles, lockProfile, profileOrder } from './lib/facebook-pool.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const RUNS = path.join(here, 'runs');
 const COOLDOWN = path.join(RUNS, 'facebook-cooldown.json');
+const USAGE = path.join(RUNS, 'facebook-usage.json');
+/** Скільки чекати, поки звільниться профіль, зайнятий сусіднім пошуком чи щойно використаний. */
+const WAIT_FREE_MS = 4 * 60_000;
 const argv = process.argv.slice(2);
 const arg = (name, fallback = null) => { const i = argv.indexOf(`--${name}`); return i >= 0 && argv[i + 1] ? argv[i + 1] : fallback; };
 const log = (...a) => console.log(new Date().toISOString().replace('T', ' ').slice(0, 19), 'fb', ...a);
@@ -33,6 +38,25 @@ fs.mkdirSync(RUNS, { recursive: true });
 
 const readCooldown = () => { try { return JSON.parse(fs.readFileSync(COOLDOWN, 'utf8')); } catch { return {}; } };
 const rest = (id, ms) => { const all = readCooldown(); all[id] = Date.now() + ms; try { writeFileAtomicSync(COOLDOWN, JSON.stringify(all)); } catch { /* best effort */ } };
+const readUsage = () => { try { return JSON.parse(fs.readFileSync(USAGE, 'utf8')); } catch { return {}; } };
+const used = (id) => { const all = readUsage(); all[id] = Date.now(); try { writeFileAtomicSync(USAGE, JSON.stringify(all)); } catch { /* best effort */ } };
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/** Наступний вільний профіль під замком; чекає до WAIT_FREE_MS, якщо всі зайняті чи щойно шукали. */
+async function takeProfile(profiles, tried) {
+  const until = Date.now() + WAIT_FREE_MS;
+  for (;;) {
+    const left = profiles.filter((profile) => !tried.has(profile.id));
+    const { pool, ready, wait } = profileOrder(left, { cooldown: readCooldown(), usage: readUsage(), busy: busyProfiles(RUNS) });
+    if (!pool.length) return null;
+    for (const profile of ready) {
+      const release = lockProfile(RUNS, profile.id);
+      if (release) { used(profile.id); return { profile, release }; }
+    }
+    if (Date.now() + Math.min(wait, 15_000) > until) return null;
+    await sleep(Math.max(2_000, Math.min(wait, 15_000)));
+  }
+}
 
 async function main() {
   if (!job.id || !job.person?.name) throw new Error('немає завдання');
@@ -45,23 +69,27 @@ async function main() {
     await portal.facebookResult({ id: job.id, error: 'В Anty немає жодного Facebook-профілю: постав профілю тег facebook чи початкову сторінку facebook.com.' });
     return;
   }
-  const cooldown = readCooldown();
-  const ready = profiles.filter((profile) => !(cooldown[profile.id] > Date.now())).sort(() => Math.random() - 0.5);
-  if (!ready.length) {
+  if (!profileOrder(profiles, { cooldown: readCooldown() }).pool.length) {
     await portal.facebookResult({ id: job.id, error: 'Усі Facebook-профілі зараз відпочивають (перевірка, обмеження чи вихід з акаунта), спробуй пізніше.' });
     return;
   }
   const cloud = cloudFromEnv({ agentDir: here, log });
   const api = new AntyApi(process.env.WARMUP_ANTY_API, { cloud: cloud.enabled ? cloud : null, log });
   const why = [];
-  for (const profile of ready) {
+  const tried = new Set();
+  for (;;) {
+    const taken = await takeProfile(profiles, tried);
+    if (!taken) break;
+    const { profile, release } = taken;
+    tried.add(profile.id);
     let session = null;
     let held = null;
     try {
-      // Власник 08.12: «Шукай без проксі» — профіль пошуку без проксі йде з IP сервера.
-      session = await api.open(profile.id, chromium, { direct: true });
+      // Без проксі не шукаємо: 08.12 з IP сервера Facebook вилогінив fb 2, а 09.12 заблокував fb 1 і fb 2
+      // («могло бути зламано»). Профіль без проксі AntyApi відкривати відмовляється.
+      session = await api.open(profile.id, chromium);
       held = path.join(RUNS, `fb-open-${session.profile.id}.json`);
-      writeFileAtomicSync(held, JSON.stringify({ profileId: session.profile.id, ownerToken: session.ownerToken, account: profile.name, at: new Date().toISOString() }));
+      writeFileAtomicSync(held, JSON.stringify({ profileId: session.profile.id, ownerToken: session.ownerToken, account: profile.name, jobId: job.id, at: new Date().toISOString() }));
       const page = session.context.pages()[0] || await session.context.newPage();
       // Профіль закривається з пушем сесії в хмару Anty: вилогінена сесія з сервера не має затерти
       // робочу на десктопі власника (08.12 «fb 2»), тож при невдачі повертаємо cookie, з якими відкрили.
@@ -91,8 +119,10 @@ async function main() {
     } finally {
       try { await session?.close(); } catch (error) { log(`⚠️ ${profile.name}: браузер не закрився: ${error.message}`); }
       if (held && session) fs.rmSync(held, { force: true });
+      release();
     }
   }
+  if (!why.length) why.push('усі вільні профілі зайняті іншими пошуками');
   await portal.facebookResult({ id: job.id, error: `Facebook-профілі не відкрили пошук: ${why.join('; ')}`.slice(0, 300) });
 }
 

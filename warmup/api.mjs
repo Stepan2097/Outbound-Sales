@@ -3558,8 +3558,9 @@ export async function handleWarmupApi({ request, response, url, sendJson, readJs
       if (teamId) query = query.eq("team_id", teamId);
       const rows = await query.order("name").rows();
       // Лише профілі, які власник дав під пошук (08.12: «fb 1», «fb 2»), а не всі Facebook-профілі
-      // команди: серед них рекламні акаунти колег, і їх агент відкривати не має.
-      const picked = facebookSearchProfiles(rows.filter((row) => platformOf(row) === "facebook"), process.env.WARMUP_FACEBOOK_PROFILES);
+      // команди: серед них рекламні акаунти колег, і їх агент відкривати не має. Список явний, тож береться
+      // з усіх профілів: третій (09.12 «Fb3 …») не має ні тегу facebook, ні початкової сторінки facebook.com.
+      const picked = facebookSearchProfiles(rows, process.env.WARMUP_FACEBOOK_PROFILES);
       sendJson(response, 200, { success: true, profiles: picked.map((row) => ({ id: row.id, name: row.name })) });
       return true;
     }

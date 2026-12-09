@@ -48,7 +48,8 @@ test("агент шукає лише з профілів, які дав влас
     { id: "23754c1c-9938-47cb-82d2-d199dad22a29", name: "BC - BetBeast 1" },
     { id: "dde9b895-c619-45a9-8f37-f875fc73606a", name: "BLCloud_SD - 100037303445023 |23.09|" }
   ];
-  assert.deepEqual(facebookSearchProfiles(rows).map((row) => row.name), ["fb 1", "fb 2"]);
-  assert.deepEqual(facebookSearchProfiles(rows, "").map((row) => row.name), ["fb 1", "fb 2"], "порожнє налаштування — ті самі два");
+  rows.push({ id: "85733ab5-06de-4473-a78d-eeba52e23a61", name: "Fb3 gulajpoleamis@gmail.com stelemind" });
+  assert.deepEqual(facebookSearchProfiles(rows).map((row) => row.name), ["fb 1", "fb 2", "Fb3 gulajpoleamis@gmail.com stelemind"]);
+  assert.deepEqual(facebookSearchProfiles(rows, "").map((row) => row.name), ["fb 1", "fb 2", "Fb3 gulajpoleamis@gmail.com stelemind"], "порожнє налаштування — ті самі три");
   assert.deepEqual(facebookSearchProfiles(rows, "23754C1C-9938-47cb-82d2-d199dad22a29, fb 2").map((row) => row.name), ["fb 2", "BC - BetBeast 1"]);
 });

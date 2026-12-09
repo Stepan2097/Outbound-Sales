@@ -125,7 +125,8 @@ export { facebookNick };
  * Профілі Anty, з яких агенту можна шукати у Facebook (власник 08.12: «fb 1», «fb 2»), а не всі
  * Facebook-профілі команди: серед них рекламні акаунти колег. `list` — назви чи id через кому.
  */
-export const FACEBOOK_SEARCH_PROFILES = "fb 1,fb 2";
+// 09.12 третій — «Fb3 gulajpoleamis@gmail.com stelemind» (за id: назва довга й може мінятись).
+export const FACEBOOK_SEARCH_PROFILES = "fb 1,fb 2,85733ab5-06de-4473-a78d-eeba52e23a61";
 export function facebookSearchProfiles(rows, list = FACEBOOK_SEARCH_PROFILES) {
   const allowed = new Set(String(list || FACEBOOK_SEARCH_PROFILES).split(",").map((value) => value.trim().toLowerCase()).filter(Boolean));
   return rows.filter((row) => allowed.has(String(row.id).toLowerCase()) || allowed.has(String(row.name || "").trim().toLowerCase()));

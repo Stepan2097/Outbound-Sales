@@ -191,7 +191,7 @@ function loadToken() {
 let stopping = false;
 let wake = null;
 let child = null;
-let fbChild = null;
+const fbChildren = new Set();
 
 /**
  * Sleep, unless somebody asks us to stop.
@@ -218,7 +218,7 @@ for (const signal of ['SIGINT', 'SIGTERM']) {
     // the browser in its own `finally`, and killing it from outside without
     // letting it do that leaves an open session on the account's screen.
     child?.kill(signal);
-    fbChild?.kill(signal);
+    for (const fbChild of fbChildren) fbChild.kill(signal);
     wake?.();
   });
 }
@@ -507,22 +507,26 @@ async function syncProfiles() {
  * Пошук профілю Facebook за LinkedIn (власник 01.12): окремо від візитів LinkedIn, бо інші профілі й інша
  * робота. Раз на пів хвилини питаємо портал, чи є пошук у черзі; є, то його робить `run-facebook.mjs`
  * (дочірній процес, свій сторож). Не більше FB_DAY_CAP на добу, щоб не мучити Facebook-профілі.
+ * Власник 09.12: «шукай одночасно з 3 акаунтів» — до FB_PARALLEL пошуків разом, кожен на своєму профілі.
  */
 const FB_POLL_MS = 30_000;
 const FB_MAX_MS = 12 * 60_000;
 const FB_DAY_CAP = Number(process.env.WARMUP_FACEBOOK_DAILY_CAP || 40) || 40;
 const RUN_FACEBOOK = path.join(here, 'run-facebook.mjs');
-let fbBusy = false;
+const FB_PARALLEL = Number(process.env.WARMUP_FACEBOOK_PARALLEL || 3) || 3;
+let fbClaiming = false;
 let fbDay = { date: '', count: 0 };
 let fbLastError = '';
 
-async function closeFacebookLeftOpen() {
+/** `jobId` — лише браузер того пошуку: сусідні паралельні пошуки ще працюють. */
+async function closeFacebookLeftOpen(jobId = null) {
   if (!process.env.WARMUP_ANTY_API) return;
   const api = new AntyApi(process.env.WARMUP_ANTY_API);
   for (const name of fs.readdirSync(RUNS_DIR).filter((file) => /^fb-open-\d+\.json$/.test(file))) {
     const file = path.join(RUNS_DIR, name);
     try {
       const held = JSON.parse(fs.readFileSync(file, 'utf8'));
+      if (jobId && held?.jobId !== jobId) continue;
       if (held?.profileId && held.ownerToken && await stopLeftOpen(api, held)) log(`🧹 ${held.account || held.profileId}: Facebook-браузер лишився відкритим — закрив`);
       fs.rmSync(file, { force: true });
     } catch (error) {
@@ -532,35 +536,48 @@ async function closeFacebookLeftOpen() {
 }
 
 async function facebookTick() {
-  if (fbBusy || stopping || ONCE || !process.env.WARMUP_ANTY_API) return;
-  fbBusy = true;
-  let job = null;
+  if (fbClaiming || stopping || ONCE || !process.env.WARMUP_ANTY_API) return;
+  fbClaiming = true;
   try {
-    const day = new Date().toISOString().slice(0, 10);
-    if (fbDay.date !== day) fbDay = { date: day, count: 0 };
-    if (fbDay.count >= FB_DAY_CAP) return;
-    job = await portal.facebookNext();
-    if (!job) return;
-    fbDay.count += 1;
-    shout(`🔎 Facebook: шукаю ${job.person?.name || job.id}`);
-    const outcome = await new Promise((resolve) => {
-      const args = [RUN_FACEBOOK, '--portal', PORTAL, '--job', Buffer.from(JSON.stringify({ id: job.id, person: job.person })).toString('base64')];
-      let overdue = false;
-      fbChild = spawn(process.execPath, args, { cwd: repo, stdio: 'inherit' });
-      const dog = setTimeout(() => { overdue = true; fbChild?.kill('SIGTERM'); setTimeout(() => fbChild?.kill('SIGKILL'), 60_000).unref(); }, FB_MAX_MS);
-      fbChild.on('error', (error) => { clearTimeout(dog); resolve({ code: -1, note: error.message }); });
-      fbChild.on('close', (code) => { clearTimeout(dog); resolve({ code: overdue ? -1 : (code ?? -1), note: overdue ? `пошук Facebook довше ${FB_MAX_MS / 60000} хв` : null }); });
-    });
-    fbChild = null;
-    // Дочірній процес відповідає порталу сам; сюди дійде лише те, що він не встиг (сторож, збій запуску).
-    if (outcome.code !== 0 && outcome.note) await portal.facebookResult({ id: job.id, error: outcome.note }).catch(() => {});
-    await closeFacebookLeftOpen().catch((error) => log(`⚠️ ${error.message}`));
+    while (fbChildren.size < FB_PARALLEL && !stopping) {
+      const day = new Date().toISOString().slice(0, 10);
+      if (fbDay.date !== day) fbDay = { date: day, count: 0 };
+      if (fbDay.count >= FB_DAY_CAP) return;
+      const job = await portal.facebookNext();
+      if (!job) return;
+      fbDay.count += 1;
+      shout(`🔎 Facebook: шукаю ${job.person?.name || job.id}`);
+      void runFacebookJob(job);
+      // Сусідній пошук стартує трохи згодом: профілі беруть замки по черзі, а не всі в ту саму мить.
+      await new Promise((resolve) => setTimeout(resolve, 5_000));
+    }
   } catch (error) {
     if (fbLastError !== error.message) { fbLastError = error.message; log(`⚠️ пошук Facebook: ${error.message}`); }
   } finally {
-    fbBusy = false;
+    fbClaiming = false;
   }
 }
+
+async function runFacebookJob(job) {
+  const outcome = await new Promise((resolve) => {
+    const args = [RUN_FACEBOOK, '--portal', PORTAL, '--job', Buffer.from(JSON.stringify({ id: job.id, person: job.person })).toString('base64')];
+    let overdue = false;
+    const fbChild = spawn(process.execPath, args, { cwd: repo, stdio: 'inherit' });
+    fbChildren.add(fbChild);
+    const dog = setTimeout(() => { overdue = true; fbChild.kill('SIGTERM'); setTimeout(() => fbChild.kill('SIGKILL'), 60_000).unref(); }, FB_MAX_MS);
+    fbChild.on('error', (error) => { clearTimeout(dog); fbChildren.delete(fbChild); resolve({ code: -1, note: error.message }); });
+    fbChild.on('close', (code) => { clearTimeout(dog); fbChildren.delete(fbChild); resolve({ code: overdue ? -1 : (code ?? -1), note: overdue ? `пошук Facebook довше ${FB_MAX_MS / 60000} хв` : null }); });
+  });
+  try {
+    // Дочірній процес відповідає порталу сам; сюди дійде лише те, що він не встиг (сторож, збій запуску).
+    if (outcome.code !== 0 && outcome.note) await portal.facebookResult({ id: job.id, error: outcome.note }).catch(() => {});
+    await closeFacebookLeftOpen(job.id);
+  } catch (error) {
+    log(`⚠️ ${error.message}`);
+  }
+}
+// Браузери пошуків, що лишились від попереднього запуску воркера (дочірніх ще немає — закриваємо всі).
+void closeFacebookLeftOpen().catch((error) => log(`⚠️ ${error.message}`));
 setInterval(() => { void facebookTick(); }, FB_POLL_MS).unref();
 
 do {
