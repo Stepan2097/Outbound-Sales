@@ -29,15 +29,15 @@ export const CRM_TOOLS = [
   {
     name: "search_contacts",
     title: "Знайти ліда в CRM",
-    description: "Пошук контактів CRM за ім'ям, компанією, email чи посиланням LinkedIn. only_adaction — лише папка «AdAction Prospecting». id контакту — для get_contact_context і save_draft.",
+    description: "Пошук контактів CRM за ім'ям, компанією, email чи посиланням LinkedIn; без query віддає всіх по черзі, найновіших першими. only_adaction — лише папка «AdAction Prospecting». До 1000 за раз; has_more і next_offset кажуть, що є ще, далі гортай offset. id контакту — для get_contact_context і save_draft.",
     inputSchema: {
       type: "object",
       properties: {
-        query: { type: "string", minLength: 2 },
+        query: { type: "string", description: "Від 2 символів; порожній чи відсутній: усі контакти" },
         only_adaction: { type: "boolean" },
-        limit: { type: "integer", minimum: 1, maximum: 25 }
+        limit: { type: "integer", minimum: 1, maximum: 1000, description: "Скільки повернути (типово 10, найбільше 1000)" },
+        offset: { type: "integer", minimum: 0, description: "Скільки пропустити: так гортаються всі контакти" }
       },
-      required: ["query"],
       additionalProperties: false
     },
     annotations: { readOnlyHint: true }
@@ -178,10 +178,13 @@ export function crmTools({ crm, me, ok, fail, outboundDraft }) {
   return {
     async search_contacts(args) {
       const query = String(args.query || "").trim();
-      const limit = Math.min(25, Math.max(1, Number(args.limit) || 10));
+      if (query && query.length < 2) return fail("query: від 2 символів, або без нього, щоб перебрати всіх.");
+      const limit = Math.min(1000, Math.max(1, Number(args.limit) || 10));
+      const offset = Math.max(0, Math.floor(Number(args.offset) || 0));
       const fid = args.only_adaction ? await folderId(ADACTION_FOLDER) : null;
       if (args.only_adaction && !fid) return ok({ contacts: [] }, "Папки «AdAction Prospecting» немає.");
       let rows;
+      let more = false;
       if (LINKEDIN_RE.test(query)) {
         const found = await write("/rest/v1/rpc/find_contact_by_linkedin", "POST", { p_url: query });
         rows = [];
@@ -194,10 +197,15 @@ export function crmTools({ crm, me, ok, fail, outboundDraft }) {
         const pattern = `*${query.replace(/[%*_,()"]/g, " ")}*`;
         const select = fid ? `${CONTACT_FIELDS},contact_folder_memberships!inner(folder_id)` : CONTACT_FIELDS;
         const or = `(name.ilike.${pattern},company.ilike.${pattern},email.ilike.${pattern})`;
-        rows = await get(`/rest/v1/contacts?select=${enc(select)}&or=${enc(or)}${fid ? `&contact_folder_memberships.folder_id=eq.${fid}` : ""}&order=created_at.desc&limit=${limit}`);
+        // Одним рядком більше, ніж просили: так видно, чи є ще (база віддає не більше 1000 за запит).
+        const page = Math.min(limit, 999);
+        const found = await get(`/rest/v1/contacts?select=${enc(select)}${query ? `&or=${enc(or)}` : ""}${fid ? `&contact_folder_memberships.folder_id=eq.${fid}` : ""}&order=created_at.desc&limit=${page + 1}&offset=${offset}`);
+        more = found.length > page;
+        rows = found.slice(0, page);
       }
       const contacts = rows.map((row) => ({ id: row.id, name: row.name, company: row.company, position: row.position, linkedin: row.linkedin, lead_status: row.lead_status }));
-      return ok({ contacts }, contacts.length ? `${contacts.length} контактів` : "Нікого не знайдено.");
+      return ok({ offset, returned: contacts.length, has_more: more, ...(more ? { next_offset: offset + contacts.length } : {}), contacts },
+        contacts.length ? `${contacts.length} контактів${more ? `, є ще: offset=${offset + contacts.length}` : ""}` : "Нікого не знайдено.");
     },
 
     async get_contact_context(args) {

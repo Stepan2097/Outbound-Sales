@@ -83,3 +83,25 @@ test("crm_read: лише читання таблиць", async () => {
   assert.deepEqual(seen, ["/rest/v1/contacts?select=id&limit=5"]);
   assert.equal((await handle(tool("crm_read", { path: "rpc/anything" }))).result.isError, true);
 });
+
+test("search_contacts: без query всі контакти, до 1000 за раз, has_more й offset", async () => {
+  const all = Array.from({ length: 2300 }, (_, index) => ({ id: `c${index}`, name: `N${index}` }));
+  const paths = [];
+  const handle = mcpServer({
+    call: portal().call, allowed: () => true, me: { id: "u", email: "a@b.co" },
+    crm: async (path) => {
+      paths.push(path);
+      const query = new URL(path, "http://x").searchParams;
+      return { status: 200, data: all.slice(Number(query.get("offset")), Number(query.get("offset")) + Math.min(1000, Number(query.get("limit")))) };
+    }
+  });
+  const first = (await handle(tool("search_contacts", { limit: 1000 }))).result.structuredContent;
+  assert.equal(first.returned, 999, "999 і ще один, щоб знати про наступну сторінку");
+  assert.equal(first.has_more, true);
+  assert.equal(first.next_offset, 999);
+  assert.equal(paths[0].includes("or="), false, "без query фільтра за іменем немає");
+  const last = (await handle(tool("search_contacts", { limit: 1000, offset: 2000 }))).result.structuredContent;
+  assert.equal(last.returned, 300);
+  assert.equal(last.has_more, false);
+  assert.equal((await handle(tool("search_contacts", { query: "a" }))).result.isError, true);
+});
