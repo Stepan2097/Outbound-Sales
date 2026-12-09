@@ -22,7 +22,9 @@ const INSTRUCTIONS = `Outbound — робочий простір продажі�
 Пиши мовою співрозмовника, коротко й по-людськи, без шаблонних фраз. Не надсилай нічого, про що людина не просила.
 Про кожну людину, з якою працюєш (розмова, перше повідомлення, чернетка), активно запропонуй: «Знайти її профіль у Facebook?». Якщо людина згодна, виклич find_facebook_profile (ім'я й посилання LinkedIn беруться з розмови), через хвилину-дві перевір get_facebook_profile і скажи результат: знайдений профіль з тим, чим підтверджено, або що певно знайти не вдалося. Нічого не вигадуй: «збігається ім'я й місто» — це ще не підтверджено.
 Те саме з'єднання — і до бази CRM: search_contacts знаходить людину, get_contact_context дає картку й усю історію (LinkedIn-експорт, Outbound, нотатки, хто з команди писав), get_company_context — компанію. Перш ніж радити наступний крок, прочитай історію людини і компанії. Запропонований текст зберігай save_draft (картка CRM, і поле відповіді розмови в Outbound, якщо вона є) — це чернетка, не надіслане. «Я надіслав» — mark_draft_sent.
-Перед тим як писати першим, подивись get_writing_rules (правила команди) і sent_openers (які перші повідомлення вже надсилали й чи відповіли). Якщо побачив, що працює, а що ні, — запропонуй людині правку правил і запиши її save_writing_rules тільки після її згоди.`;
+Перед тим як писати першим, подивись get_writing_rules (правила команди) і sent_openers (які перші повідомлення вже надсилали й чи відповіли). Якщо побачив, що працює, а що ні, — запропонуй людині правку правил і запиши її save_writing_rules тільки після її згоди.
+Усі розмови, а не лише 100: list_conversations повертає total і has_more, далі гортай offset. list_accounts — усі акаунти з їхнім станом.
+Адміністратору доступне все, що вміє портал: portal_routes показує запити, portal_api виконує будь-який (контакти, кампанії, збагачення, статистика, прогрів, агент), crm_read читає будь-яку таблицю CRM. Права ті самі, що в екрані, кожен виклик лягає в «Журнал MCP». Змінюй дані лише за проханням людини.`;
 
 const text = (value) => String(value ?? "").replace(/\s+/g, " ").trim();
 const clip = (value, size) => {
@@ -40,10 +42,18 @@ const TOOLS = [
       properties: {
         unread_only: { type: "boolean", description: "Лише з непрочитаними повідомленнями" },
         search: { type: "string", description: "Ім'я, компанія чи слово з повідомлення" },
-        limit: { type: "integer", minimum: 1, maximum: 100, description: "Скільки розмов повернути (типово 25)" }
+        limit: { type: "integer", minimum: 1, maximum: 1000, description: "Скільки розмов повернути (типово 25, найбільше 1000)" },
+        offset: { type: "integer", minimum: 0, description: "Скільки найновіших пропустити: так гортаються всі розмови сторінками" }
       },
       additionalProperties: false
     },
+    annotations: { readOnlyHint: true, openWorldHint: false }
+  },
+  {
+    name: "list_accounts",
+    title: "Акаунти LinkedIn",
+    description: "Усі акаунти LinkedIn, які веде людина: назва, під ким увійшли, статус, здоров'я (ok, потрібен вхід, заблоковано) і прогрів. account_id звідси підходить до list_conversations і send_message.",
+    inputSchema: { type: "object", properties: {}, additionalProperties: false },
     annotations: { readOnlyHint: true, openWorldHint: false }
   },
   {
@@ -99,7 +109,7 @@ const TOOLS = [
     description: "Черга людини на сьогодні: кому відповісти, кому нагадати, кому написати перше повідомлення — з account_id, thread_key чи outreach_id для дії.",
     inputSchema: {
       type: "object",
-      properties: { limit: { type: "integer", minimum: 1, maximum: 100, description: "Скільки пунктів (типово 30)" } },
+      properties: { limit: { type: "integer", minimum: 1, maximum: 1000, description: "Скільки пунктів (типово 30, найбільше 1000)" } },
       additionalProperties: false
     },
     annotations: { readOnlyHint: true, openWorldHint: false }
@@ -135,7 +145,7 @@ const TOOLS = [
       type: "object",
       properties: {
         replied_only: { type: "boolean" },
-        limit: { type: "integer", minimum: 1, maximum: 100, description: "Скільки (типово 30)" }
+        limit: { type: "integer", minimum: 1, maximum: 1000, description: "Скільки (типово 30, найбільше 1000)" }
       },
       additionalProperties: false
     },
@@ -187,6 +197,66 @@ const TOOLS = [
   }
 ];
 
+/**
+ * Повний доступ для адміністратора (власник 09.12: «дай для мсп всі доступи що тільки можна, щоб
+ * чат міг робити все що захоче»). Це не окремі права: запит іде тим самим API порталу з ключем
+ * людини, тож роль і ліміти ті самі, що в екрані, і кожен виклик лягає в «Журнал MCP». Закрито
+ * лише те, що дає доступ до чужих облікових даних: вхід, паролі, ключі, налаштування інтеграцій,
+ * керування людьми й логіни акаунтів LinkedIn.
+ */
+export const PORTAL_API_BLOCKED = [
+  "/api/auth", "/api/account/tokens", "/api/account/password", "/api/account/users", "/api/account/role",
+  "/api/openrouter/key", "/api/openrouter/configure", "/api/integrations", "/api/mcp", "/mcp"
+];
+const PORTAL_METHODS = ["GET", "POST", "PATCH", "PUT", "DELETE"];
+
+export function portalPathRefusal(path, method) {
+  const clean = String(path || "");
+  if (!clean.startsWith("/api/") || clean.includes("..") || /[\s\\]/.test(clean)) return "path має починатися з /api/ і не містити пробілів чи «..».";
+  const bare = clean.split("?")[0].replace(/\/+$/, "");
+  if (PORTAL_API_BLOCKED.some((prefix) => bare === prefix || bare.startsWith(`${prefix}/`))) return "Цей розділ закритий для MCP: він дає доступ до входу, ключів чи чужих облікових даних. Це робить людина в самому порталі.";
+  if (bare === "/api/warmup/accounts" && method !== "GET") return "Логіни й паролі акаунтів LinkedIn через MCP не змінюються: це робить людина в «Прогріві».";
+  return "";
+}
+
+const POWER_TOOLS = [
+  {
+    name: "portal_routes",
+    title: "Список запитів порталу",
+    description: "Які запити знає портал (метод і адреса), щоб викликати їх через portal_api: усе, що вміє екран: контакти, папки, кампанії, збагачення, статистика, прогрів, агент. Лише адміністратор.",
+    inputSchema: { type: "object", properties: { contains: { type: "string", description: "Частина адреси, наприклад «campaign» чи «stats»" } }, additionalProperties: false },
+    annotations: { readOnlyHint: true, openWorldHint: false }
+  },
+  {
+    name: "portal_api",
+    title: "Будь-який запит до порталу",
+    description: "Робить будь-який запит до API порталу від імені людини: ті самі права й ліміти, що в екрані; те, що змінює дані, лягає в «Журнал MCP». Знайти адресу: portal_routes. Закрито лише вхід, паролі, ключі, налаштування інтеграцій і керування людьми. Лише адміністратор.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        method: { type: "string", enum: PORTAL_METHODS, description: "За замовчуванням GET" },
+        path: { type: "string", description: "Адреса з /api/…, разом із параметрами після ?" },
+        body: { type: "object", description: "Тіло запиту (JSON) для POST, PATCH, PUT" }
+      },
+      required: ["path"],
+      additionalProperties: false
+    },
+    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true }
+  },
+  {
+    name: "crm_read",
+    title: "Читання бази CRM",
+    description: "Читає будь-яку таблицю бази CRM (PostgREST, лише читання): path на кшталт «contacts?select=id,name,company&company=ilike.*acme*&limit=100». Запис робиться окремими інструментами. Лише адміністратор.",
+    inputSchema: {
+      type: "object",
+      properties: { path: { type: "string", description: "Таблиця з параметрами PostgREST, без /rest/v1/" } },
+      required: ["path"],
+      additionalProperties: false
+    },
+    annotations: { readOnlyHint: true, openWorldHint: false }
+  }
+];
+
 /** Результат пошуку Facebook для чату: що знайдено, чим підтверджено, що лише можливе. */
 function facebookView(lookup) {
   if (!lookup) return { state: "not_searched" };
@@ -221,7 +291,7 @@ function clock(iso) {
  * that person's key and answers `{ status, data }`; `allowed(accountId)` says whether they may see
  * and write from the account.
  */
-export function mcpServer({ call, allowed, version = "1", crm = null, me = null }) {
+export function mcpServer({ call, allowed, version = "1", crm = null, me = null, power = null }) {
   const fail = (message) => ({ content: [{ type: "text", text: message }], isError: true });
   const ok = (data, summary) => ({ content: [{ type: "text", text: summary ? `${summary}\n\n${JSON.stringify(data, null, 1)}` : JSON.stringify(data, null, 1) }], structuredContent: data });
   const apiError = (answer) => answer?.data?.error || `Портал відповів ${answer?.status}`;
@@ -231,13 +301,15 @@ export function mcpServer({ call, allowed, version = "1", crm = null, me = null 
       const answer = await call(`/api/warmup/inbox${args.unread_only ? "?unread=1" : ""}`);
       if (answer.status >= 400) return fail(apiError(answer));
       const terms = text(args.search).toLowerCase().split(" ").filter(Boolean);
-      const limit = Math.min(100, Math.max(1, Number(args.limit) || 25));
-      const rows = (answer.data.threads || [])
+      const limit = Math.min(1000, Math.max(1, Number(args.limit) || 25));
+      const offset = Math.max(0, Math.floor(Number(args.offset) || 0));
+      const matching = (answer.data.threads || [])
         .filter((thread) => allowed(thread.accountId))
         .filter((thread) => !terms.length || terms.every((term) => [thread.participant?.name, thread.participant?.headline, thread.lastMessage?.body]
           .map((part) => String(part || "").toLowerCase()).join(" ").includes(term)))
-        .sort((left, right) => String(right.lastMessage?.sentAt || "").localeCompare(String(left.lastMessage?.sentAt || "")))
-        .slice(0, limit)
+        .sort((left, right) => String(right.lastMessage?.sentAt || "").localeCompare(String(left.lastMessage?.sentAt || "")));
+      const rows = matching
+        .slice(offset, offset + limit)
         .map((thread) => ({
           account_id: thread.accountId,
           account: thread.accountIdentity || thread.accountLabel || "",
@@ -249,7 +321,26 @@ export function mcpServer({ call, allowed, version = "1", crm = null, me = null 
           label: thread.aiLabel?.label || null,
           last: thread.lastMessage ? { from: thread.lastMessage.direction === "out" ? "ми" : "людина", text: clip(thread.lastMessage.body, 300), at: thread.lastMessage.sentAt || null } : null
         }));
-      return ok({ conversations: rows }, rows.length ? `${rows.length} розмов` : "Розмов немає (або немає акаунтів, які ця людина веде).");
+      const more = offset + rows.length < matching.length;
+      return ok({ total: matching.length, offset, returned: rows.length, has_more: more, ...(more ? { next_offset: offset + rows.length } : {}), conversations: rows },
+        rows.length ? `${rows.length} розмов із ${matching.length}${more ? `, решта з offset=${offset + rows.length}` : ""}` : "Розмов немає (або немає акаунтів, які ця людина веде).");
+    },
+
+    async list_accounts() {
+      const answer = await call("/api/warmup/accounts");
+      if (answer.status >= 400) return fail(apiError(answer));
+      const rows = (answer.data.accounts || []).filter((account) => allowed(account.id)).map((account) => ({
+        account_id: account.id,
+        label: account.label,
+        signed_in_as: account.identity?.name || account.identity || null,
+        status: account.status,
+        health: account.health,
+        health_note: account.healthNote ? clip(account.healthNote, 200) : null,
+        health_since: account.healthChangedAt || null,
+        warmup: account.warmup || null,
+        note: account.note || null
+      }));
+      return ok({ accounts: rows }, `${rows.length} акаунтів`);
     },
 
     async read_conversation(args) {
@@ -311,7 +402,7 @@ export function mcpServer({ call, allowed, version = "1", crm = null, me = null 
       const answer = await call("/api/today?scope=mine");
       if (answer.status >= 400) return fail(apiError(answer));
       if (answer.data.configured === false) return fail("Черга пінгів на цьому сервері не налаштована.");
-      const limit = Math.min(100, Math.max(1, Number(args.limit) || 30));
+      const limit = Math.min(1000, Math.max(1, Number(args.limit) || 30));
       const titles = { replies: "Відповісти", overdue: "Прострочено", today: "На сьогодні", first: "Перші повідомлення" };
       const items = Object.entries(answer.data.blocks || {})
         .flatMap(([block, list]) => (list || []).map((item) => ({ block: titles[block] || block, item })))
@@ -349,7 +440,7 @@ export function mcpServer({ call, allowed, version = "1", crm = null, me = null 
     },
 
     async sent_openers(args) {
-      const query = new URLSearchParams({ limit: String(Math.min(100, Math.max(1, Number(args.limit) || 30))), ...(args.replied_only ? { replied: "1" } : {}) });
+      const query = new URLSearchParams({ limit: String(Math.min(1000, Math.max(1, Number(args.limit) || 30))), ...(args.replied_only ? { replied: "1" } : {}) });
       const answer = await call(`/api/sent-openers?${query}`);
       if (answer.status >= 400) return fail(apiError(answer));
       const rows = (answer.data.openers || []).filter((row) => allowed(row.accountId)).map((row) => ({
@@ -419,7 +510,38 @@ export function mcpServer({ call, allowed, version = "1", crm = null, me = null 
   }
 
   if (crm && me) Object.assign(tools, crmTools({ crm, me, ok, fail, outboundDraft }));
-  const toolList = crm && me ? [...TOOLS, ...CRM_TOOLS] : TOOLS;
+  // power: { routes(): [{method, path}] } — лише для адміністратора (server.mjs).
+  const powerTools = power ? {
+    async portal_routes(args) {
+      const needle = text(args.contains).toLowerCase();
+      const rows = (await power.routes()).filter((row) => !needle || row.path.toLowerCase().includes(needle)).filter((row) => !portalPathRefusal(row.path, row.method));
+      return ok({ routes: rows.map((row) => `${row.method} ${row.path}`) }, `${rows.length} запитів`);
+    },
+    async portal_api(args) {
+      const method = String(args.method || "GET").toUpperCase();
+      if (!PORTAL_METHODS.includes(method)) return fail("method: GET, POST, PATCH, PUT або DELETE.");
+      const refusal = portalPathRefusal(args.path, method);
+      if (refusal) return fail(refusal);
+      const answer = await call(String(args.path), { method, ...(method === "GET" || method === "DELETE" || args.body === undefined ? {} : { body: args.body }) });
+      const data = answer.data;
+      const raw = JSON.stringify(data);
+      const cut = raw.length > 200000;
+      return answer.status >= 400
+        ? fail(`${answer.status}: ${apiError(answer)}`)
+        : ok(cut ? { truncated: true, note: "Відповідь завелика: звузь запит параметрами.", head: raw.slice(0, 200000) } : data, `Портал відповів ${answer.status}`);
+    },
+    async crm_read(args) {
+      if (!crm) return fail("База CRM не підключена.");
+      const path = String(args.path || "").replace(/^\/+/, "");
+      if (!path || /^rpc\//i.test(path) || path.includes("..")) return fail("Лише читання таблиць: «таблиця?параметри».");
+      const answer = await crm(`/rest/v1/${path}`);
+      if (answer.status >= 400) return fail(`${answer.status}: ${JSON.stringify(answer.data).slice(0, 300)}`);
+      const rows = Array.isArray(answer.data) ? answer.data : answer.data ? [answer.data] : [];
+      return ok({ count: rows.length, rows: rows.slice(0, 1000) }, `${rows.length} рядків`);
+    }
+  } : null;
+  if (powerTools) Object.assign(tools, powerTools);
+  const toolList = [...TOOLS, ...(crm && me ? CRM_TOOLS : []), ...(power ? POWER_TOOLS : [])];
 
   async function one(message) {
     const id = message?.id;
@@ -468,3 +590,4 @@ export function mcpServer({ call, allowed, version = "1", crm = null, me = null 
 
 export const MCP_TOOL_NAMES = TOOLS.map((tool) => tool.name);
 export const MCP_ALL_TOOL_NAMES = [...TOOLS, ...CRM_TOOLS].map((tool) => tool.name);
+export const MCP_POWER_TOOL_NAMES = POWER_TOOLS.map((tool) => tool.name);

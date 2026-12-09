@@ -790,6 +790,24 @@ const SLOW_REQUEST_MS = Number(process.env.SLOW_REQUEST_MS || 700);
 // Requests that write nothing a screen shows: they leave the kept answers as they are.
 const NOT_A_CHANGE = new Set(["/api/account/heartbeat", "/api/today/translate", "/api/auth/status"]);
 
+// Список запитів порталу для MCP-інструмента portal_routes: читається з коду маршрутів один раз.
+let portalRouteList = null;
+async function portalRoutes() {
+  if (portalRouteList) return portalRouteList;
+  const found = new Set();
+  const scan = async (file, prefix, pattern) => {
+    const source = await readFile(join(root, file), "utf8").catch(() => "");
+    for (const match of source.matchAll(pattern)) found.add(`${match[1]} ${prefix}${match[2]}`);
+  };
+  await scan("server.mjs", "", /request\.method === "([A-Z]+)" && url\.pathname === "(\/api\/[^"]+)"/g);
+  await scan("warmup/api.mjs", "/api/warmup", /method === "([A-Z]+)" && path === "(\/[^"]*)"/g);
+  portalRouteList = [...found].sort().map((line) => {
+    const [method, path] = line.split(" ");
+    return { method, path };
+  });
+  return portalRouteList;
+}
+
 const server = createServer(async (request, response) => {
   const startedAt = performance.now();
   response.once("finish", () => {
@@ -880,7 +898,9 @@ const server = createServer(async (request, response) => {
           try { data = raw ? JSON.parse(raw) : null; } catch { data = { error: raw.slice(0, 300) }; }
           return { status: answer.status, data };
         },
-        me: { id: auth.profile.id, email: auth.profile.email }
+        me: { id: auth.profile.id, email: auth.profile.email },
+        // Адміністратору — усе, що вміє портал (власник 09.12); роль перевіряє й сам API на кожен запит.
+        power: admin ? { routes: portalRoutes } : null
       });
       const answer = await handle(body);
       // Кожен виклик інструмента — у журнал: хто, через що, що, з чим і чи вдалося (30.11).
@@ -895,6 +915,9 @@ const server = createServer(async (request, response) => {
           accountId: args.account_id || null, threadKey: args.thread_key || null, outreachId: args.outreach_id || null,
           ...(args.text ? { text: String(args.text).slice(0, 1000) } : {}),
           ...(args.search ? { search: String(args.search).slice(0, 100) } : {}),
+          // Повний доступ: що саме просили в порталі чи в базі, і з яким тілом.
+          ...(args.path ? { request: `${String(args.method || "GET").toUpperCase()} ${String(args.path).slice(0, 200)}` } : {}),
+          ...(args.body && message.params?.name === "portal_api" ? { body: JSON.stringify(args.body).slice(0, 1000) } : {}),
           ok: Boolean(reply?.result) && !reply.result.isError,
           note: String(reply?.result?.content?.[0]?.text || reply?.error?.message || "").split("\n")[0].slice(0, 200)
         });
