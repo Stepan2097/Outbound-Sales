@@ -1,5 +1,6 @@
 import { FOREIGN_ACCOUNT_WRITE } from "../warmup/account-owner.mjs";
 import { CRM_TOOLS, crmTools, linkedinSlug } from "./crm-tools.mjs";
+import { isPersonalAccount, personalAccounts } from "./personal-accounts.mjs";
 
 /**
  * Outbound як конектор для ChatGPT (і будь-якого клієнта MCP) — власник 27.11: «щоб чат гпт
@@ -24,6 +25,7 @@ const INSTRUCTIONS = `Outbound — робочий простір продажі�
 Те саме з'єднання — і до бази CRM: search_contacts знаходить людину, get_contact_context дає картку й усю історію (LinkedIn-експорт, Outbound, нотатки, хто з команди писав), get_company_context — компанію. Перш ніж радити наступний крок, прочитай історію людини і компанії. Запропонований текст зберігай save_draft (картка CRM, і поле відповіді розмови в Outbound, якщо вона є) — це чернетка, не надіслане. «Я надіслав» — mark_draft_sent.
 Перед тим як писати першим, подивись get_writing_rules (правила команди) і sent_openers (які перші повідомлення вже надсилали й чи відповіли). Якщо побачив, що працює, а що ні, — запропонуй людині правку правил і запиши її save_writing_rules тільки після її згоди.
 Що людина з тобою обговорює поза Outbound (лист у Gmail, підтвердження зустрічі, нотатка з дзвінка, матеріал із чату): знайди її картку (search_contacts) і запиши add_note з датою, каналом і суттю, щоб історія в CRM була повною. Запис лягає з джерелом «mcp». Не вигадуй те, чого немає в листі.
+Особистий акаунт LinkedIn людини, який не підключений до системи й не буде (розсилка з нього йде вручну), у списку акаунтів стоїть як account_id на personal:…: його розмови з експорту LinkedIn читаються як усі інші, але надіслати з нього система не може: готуй чернетку (create_draft чи save_draft).
 Усі розмови, а не лише 100: list_conversations повертає total і has_more, далі гортай offset. list_accounts — усі акаунти з їхнім станом.
 Адміністратору доступне все, що вміє портал: portal_routes показує запити, portal_api виконує будь-який (контакти, кампанії, збагачення, статистика, прогрів, агент), crm_read читає будь-яку таблицю CRM. Права ті самі, що в екрані, кожен виклик лягає в «Журнал MCP». Змінюй дані лише за проханням людини.`;
 
@@ -292,10 +294,14 @@ function clock(iso) {
  * that person's key and answers `{ status, data }`; `allowed(accountId)` says whether they may see
  * and write from the account.
  */
-export function mcpServer({ call, allowed, version = "1", crm = null, me = null, power = null }) {
+export function mcpServer({ call, allowed, version = "1", crm = null, me = null, power = null, admin = false }) {
   const fail = (message) => ({ content: [{ type: "text", text: message }], isError: true });
   const ok = (data, summary) => ({ content: [{ type: "text", text: summary ? `${summary}\n\n${JSON.stringify(data, null, 1)}` : JSON.stringify(data, null, 1) }], structuredContent: data });
   const apiError = (answer) => answer?.data?.error || `Портал відповів ${answer?.status}`;
+
+  // Особисті акаунти LinkedIn без підключення до системи: їхні розмови лежать у CRM (власник 09.12).
+  const personal = crm && me ? personalAccounts({ crm, me, admin: Boolean(admin) }) : null;
+  const PERSONAL_NO_SEND = "Це особистий акаунт LinkedIn, не підключений до системи: надіслати з нього система не може. Підготуй чернетку (create_draft чи save_draft), людина надішле її сама.";
 
   const tools = {
     async list_conversations(args) {
@@ -304,13 +310,8 @@ export function mcpServer({ call, allowed, version = "1", crm = null, me = null,
       const terms = text(args.search).toLowerCase().split(" ").filter(Boolean);
       const limit = Math.min(1000, Math.max(1, Number(args.limit) || 25));
       const offset = Math.max(0, Math.floor(Number(args.offset) || 0));
-      const matching = (answer.data.threads || [])
+      const outbound = (answer.data.threads || [])
         .filter((thread) => allowed(thread.accountId))
-        .filter((thread) => !terms.length || terms.every((term) => [thread.participant?.name, thread.participant?.headline, thread.lastMessage?.body]
-          .map((part) => String(part || "").toLowerCase()).join(" ").includes(term)))
-        .sort((left, right) => String(right.lastMessage?.sentAt || "").localeCompare(String(left.lastMessage?.sentAt || "")));
-      const rows = matching
-        .slice(offset, offset + limit)
         .map((thread) => ({
           account_id: thread.accountId,
           account: thread.accountIdentity || thread.accountLabel || "",
@@ -320,8 +321,17 @@ export function mcpServer({ call, allowed, version = "1", crm = null, me = null,
           unread: Boolean(thread.unread),
           answered: Boolean(thread.answered),
           label: thread.aiLabel?.label || null,
-          last: thread.lastMessage ? { from: thread.lastMessage.direction === "out" ? "ми" : "людина", text: clip(thread.lastMessage.body, 300), at: thread.lastMessage.sentAt || null } : null
+          last: thread.lastMessage ? { from: thread.lastMessage.direction === "out" ? "ми" : "людина", text: clip(thread.lastMessage.body, 300), at: thread.lastMessage.sentAt || null } : null,
+          _body: thread.lastMessage?.body
         }));
+      // Розмови особистих акаунтів із CRM (імпорт LinkedIn); непрочитаних у них не буває.
+      const imported = personal && !args.unread_only
+        ? (await personal.conversations().catch(() => [])).map((row) => ({ ...row, headline: clip(row.headline, 120), last: row.last ? { ...row.last, text: clip(row.last.text, 300) } : null, _body: row.last?.text }))
+        : [];
+      const matching = [...outbound, ...imported]
+        .filter((row) => !terms.length || terms.every((term) => [row.person, row.headline, row._body].map((part) => String(part || "").toLowerCase()).join(" ").includes(term)))
+        .sort((left, right) => String(right.last?.at || "").localeCompare(String(left.last?.at || "")));
+      const rows = matching.slice(offset, offset + limit).map(({ _body, ...row }) => row);
       const more = offset + rows.length < matching.length;
       return ok({ total: matching.length, offset, returned: rows.length, has_more: more, ...(more ? { next_offset: offset + rows.length } : {}), conversations: rows },
         rows.length ? `${rows.length} розмов із ${matching.length}${more ? `, решта з offset=${offset + rows.length}` : ""}` : "Розмов немає (або немає акаунтів, які ця людина веде).");
@@ -341,10 +351,15 @@ export function mcpServer({ call, allowed, version = "1", crm = null, me = null,
         warmup: account.warmup || null,
         note: account.note || null
       }));
-      return ok({ accounts: rows }, `${rows.length} акаунтів`);
+      const imported = personal ? await personal.accounts().catch(() => []) : [];
+      return ok({ accounts: [...rows, ...imported] }, `${rows.length + imported.length} акаунтів${imported.length ? `, з них особистих без підключення: ${imported.length}` : ""}`);
     },
 
     async read_conversation(args) {
+      if (isPersonalAccount(args.account_id)) {
+        const found = personal ? await personal.thread(args.account_id, args.thread_key).catch(() => null) : null;
+        return found ? ok(found) : fail("Такої розмови в цьому особистому акаунті немає.");
+      }
       if (!allowed(args.account_id)) return fail("Цей акаунт веде інша людина — його розмов тут не видно.");
       const query = new URLSearchParams({ accountId: String(args.account_id || ""), threadKey: String(args.thread_key || "") });
       const answer = await call(`/api/warmup/inbox/thread?${query}`);
@@ -372,6 +387,15 @@ export function mcpServer({ call, allowed, version = "1", crm = null, me = null,
     },
 
     async create_draft(args) {
+      if (isPersonalAccount(args.account_id)) {
+        const found = personal ? await personal.thread(args.account_id, args.thread_key).catch(() => null) : null;
+        if (!found) return fail("Такої розмови в цьому особистому акаунті немає.");
+        if (!text(args.text)) return fail("Порожню чернетку для особистого акаунта не зберігаю: нічого прибирати.");
+        const saved = await crm("/rest/v1/contact_drafts", { method: "POST", prefer: "return=representation", body: { contact_id: String(args.thread_key), body: String(args.text), channel: "linkedin", user_id: me.id, source: "mcp" } });
+        if (saved.status >= 400) return fail(saved.data?.message || saved.data?.error || `CRM відповіла ${saved.status}`);
+        const draft = Array.isArray(saved.data) ? saved.data[0] : saved.data;
+        return ok({ saved: true, sent: false, queued: false, crm_draft_id: draft?.id || null }, "Чернетку збережено в картці CRM. Нічого не надіслано: особистий акаунт не підключений, людина надішле її сама.");
+      }
       if (!allowed(args.account_id)) return fail("Цей акаунт веде інша людина — чернетку в його розмові зберегти не можна.");
       const answer = await call("/api/warmup/inbox/draft", {
         method: "POST",
@@ -388,6 +412,7 @@ export function mcpServer({ call, allowed, version = "1", crm = null, me = null,
     },
 
     async send_message(args) {
+      if (isPersonalAccount(args.account_id)) return fail(PERSONAL_NO_SEND);
       if (!allowed(args.account_id)) return fail(FOREIGN_ACCOUNT_WRITE);
       if (!text(args.text)) return fail("Порожнє повідомлення.");
       const answer = await call("/api/warmup/inbox/reply", {

@@ -105,3 +105,50 @@ test("search_contacts: без query всі контакти, до 1000 за ра
   assert.equal(last.has_more, false);
   assert.equal((await handle(tool("search_contacts", { query: "a" }))).result.isError, true);
 });
+
+test("особистий акаунт без підключення: розмови з імпорту видно, читаються, чернетка в CRM, надіслати не можна", async () => {
+  const CONTACT = "11111111-1111-4111-8111-111111111111";
+  const drafts = [];
+  const crm = async (path, options = {}) => {
+    if (path.startsWith("/rest/v1/activities")) {
+      assert.ok(path.includes("origin=like.linkedin_export*"), "лише повідомлення з експорту");
+      return { status: 200, data: [
+        { contact_id: CONTACT, user_id: "u-stepan", created_at: "2026-10-14T15:54:00Z", direction: "incoming", content: "Привет :)", contacts: { name: "Taisiia M", company: "Acme", position: "CEO", linkedin: "https://www.linkedin.com/in/taisiia" } },
+        { contact_id: CONTACT, user_id: "u-stepan", created_at: "2026-10-05T12:54:00Z", direction: "outgoing", content: "Привет!", contacts: { name: "Taisiia M", company: "Acme", position: "CEO", linkedin: "https://www.linkedin.com/in/taisiia" } }
+      ] };
+    }
+    if (path.startsWith("/rest/v1/profiles")) return { status: 200, data: [{ id: "u-stepan", email: "stepan@x.co" }] };
+    if (path === "/rest/v1/contact_drafts") { drafts.push(options.body); return { status: 201, data: [{ id: "d1" }] }; }
+    return { status: 200, data: [] };
+  };
+  const handle = mcpServer({ call: portal(3).call, allowed: () => true, crm, me: { id: "u-stepan", email: "stepan@x.co" }, admin: true });
+
+  const accounts = (await handle(tool("list_accounts", {}))).result.structuredContent.accounts;
+  const personal = accounts.find((row) => row.kind === "personal_import");
+  assert.equal(personal.account_id, "personal:u-stepan");
+  assert.equal(personal.can_send, false);
+  assert.equal(personal.conversations, 1);
+
+  const list = (await handle(tool("list_conversations", { limit: 1000 }))).result.structuredContent;
+  assert.equal(list.total, 4, "3 командних + 1 з імпорту");
+  const row = list.conversations.find((item) => item.account_id === "personal:u-stepan");
+  assert.equal(row.person, "Taisiia M");
+  assert.equal(row.thread_key, CONTACT);
+  const found = (await handle(tool("list_conversations", { search: "taisiia" }))).result.structuredContent;
+  assert.equal(found.total, 1);
+
+  const thread = (await handle(tool("read_conversation", { account_id: "personal:u-stepan", thread_key: CONTACT }))).result.structuredContent;
+  assert.deepEqual(thread.messages.map((message) => message.text), ["Привет!", "Привет :)"], "від найстарішого");
+
+  const sent = (await handle(tool("send_message", { account_id: "personal:u-stepan", thread_key: CONTACT, text: "hi" }))).result;
+  assert.equal(sent.isError, true);
+  const draft = (await handle(tool("create_draft", { account_id: "personal:u-stepan", thread_key: CONTACT, text: "Дякую!" }))).result;
+  assert.equal(draft.structuredContent.sent, false);
+  assert.deepEqual(drafts.map((item) => [item.contact_id, item.body, item.user_id]), [[CONTACT, "Дякую!", "u-stepan"]]);
+
+  // Лідген бачить лише свої імпорти: запит обмежений його user_id.
+  const seen = [];
+  const lead = mcpServer({ call: portal(0).call, allowed: () => false, crm: async (path) => { seen.push(path); return { status: 200, data: [] }; }, me: { id: "u-lead", email: "l@x.co" }, admin: false });
+  await lead(tool("list_accounts", {}));
+  assert.ok(seen.some((path) => path.includes("user_id=eq.u-lead")));
+});

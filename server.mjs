@@ -899,6 +899,7 @@ const server = createServer(async (request, response) => {
           return { status: answer.status, data };
         },
         me: { id: auth.profile.id, email: auth.profile.email },
+        admin,
         // Адміністратору — усе, що вміє портал (власник 09.12); роль перевіряє й сам API на кожен запит.
         power: admin ? { routes: portalRoutes } : null
       });
