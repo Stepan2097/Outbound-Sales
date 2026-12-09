@@ -51,6 +51,7 @@ import { humanReason, sessionRecord } from './lib/reasons.mjs';
 import { writeFileAtomicSync } from './lib/atomic-write.mjs';
 import { cloudFromEnv } from './lib/anty-cloud.mjs';
 import { Telegram } from './lib/telegram.mjs';
+import { profileOrder } from './lib/facebook-pool.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repo = path.resolve(here, '..');
@@ -539,7 +540,14 @@ async function facebookTick() {
   if (fbClaiming || stopping || ONCE || !process.env.WARMUP_ANTY_API) return;
   fbClaiming = true;
   try {
-    while (fbChildren.size < FB_PARALLEL && !stopping) {
+    // Не більше пошуків, ніж вільних профілів: зайвий чекав би на чужий профіль і падав («зайняті»).
+    const profiles = await portal.facebookProfiles().catch(() => []);
+    let cooldown = {};
+    try { cooldown = JSON.parse(fs.readFileSync(path.join(RUNS_DIR, 'facebook-cooldown.json'), 'utf8')); } catch { /* немає — ніхто не відпочиває */ }
+    const usable = profileOrder(profiles, { cooldown }).pool.length;
+    // Усі відпочивають — один пошук таки беремо: дочірній скаже людині чому, а не лишить його «у черзі».
+    const room = (usable ? Math.min(FB_PARALLEL, usable) : 1) - fbChildren.size;
+    for (let started = 0; started < room && !stopping; started += 1) {
       const day = new Date().toISOString().slice(0, 10);
       if (fbDay.date !== day) fbDay = { date: day, count: 0 };
       if (fbDay.count >= FB_DAY_CAP) return;
