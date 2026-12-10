@@ -73,22 +73,6 @@ export class Portal {
     const accounts = await this.accounts();
     return accounts.filter((a) => a.status === 'warming' && a.health === 'ok').map((a) => ({ name: a.label, accountId: a.id }));
   }
-  /** Наші Facebook-профілі в Anty (id, назва) — для пошуку людей за LinkedIn. */
-  async facebookProfiles() {
-    const answer = await this.#json(`${this.prefix}/facebook-profiles`);
-    if (!answer.success) throw new Error(answer.error || 'Could not list Facebook profiles');
-    return Array.isArray(answer.profiles) ? answer.profiles : [];
-  }
-  /** Наступний пошук профілю Facebook у черзі (береться одразу), або null. */
-  async facebookNext() {
-    const answer = await this.#json(`${this.prefix}/facebook/next`);
-    if (!answer.success) throw new Error(answer.error || 'Could not ask for a Facebook lookup');
-    return answer.job ?? null;
-  }
-  /** Що знайшов агент: { id, profile, linkedin, candidates } або { id, error }. */
-  facebookResult(payload) {
-    return this.#json(`${this.prefix}/facebook/result`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(payload), timeoutMs: 60000 });
-  }
   async supportsInbox() { return true; }
   async resolve(query) {
     const accounts = await this.accounts();

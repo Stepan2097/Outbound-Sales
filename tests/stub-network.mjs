@@ -50,6 +50,9 @@ globalThis.fetch = async (input, init = {}) => {
   let url;
   try { url = new URL(raw); } catch { return realFetch(input, init); }
 
+  // Сам сервер кличе себе (MCP-інструменти йдуть тим самим API): це не мережа, а петля.
+  if (url.hostname === "127.0.0.1" || url.hostname === "localhost") return realFetch(input, init);
+
   if (url.hostname === "api.apify.com") {
     // Запуск і очікування (таск 10b3bb63 — лише об'єкт запуску каже, скільки він коштував):
     //   POST /v2/acts/<actor~id>/runs?…&maxTotalChargeUsd=…&waitForFinish=…  → запуск

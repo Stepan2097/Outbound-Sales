@@ -79,6 +79,7 @@ import { CHANNELS as RULE_CHANNELS, effectiveRules, emptyRules, saveRules } from
 import { claimNext as claimFacebookLookup, emptyLookups, findLookup as findFacebookLookup, finishLookup as finishFacebookLookup, knownFacebook, lookupView as facebookLookupView, normalizeLookups, personFromContact, queueLookup as queueFacebookLookup } from "./social/facebook-lookups.mjs";
 import { facebookNick, judgeCandidates as judgeFacebook, nameMatches as facebookNameMatches } from "./social/facebook-match.mjs";
 import { comparePhotos } from "./social/facebook-photos.mjs";
+import { DEFAULT_FACEBOOK_SEARCH_ACTOR, candidatesFromResults as facebookCandidatesFromResults, searchInput as facebookSearchInput, searchQueries as facebookSearchQueries } from "./social/facebook-apify.mjs";
 import { sentOpeners } from "./warmup/inbox.mjs";
 import { nearestMoves } from "./knowledge/stepan.mjs";
 import { NO_PRODUCT_RULE, checkDraft, promptSummary, replyDraftMessages } from "./triage/draft-prompt.mjs";
@@ -1124,6 +1125,9 @@ server.listen(port, listenHost, () => {
     setTimeout(tick, 60_000).unref();
     setInterval(tick, 5 * 60_000).unref();
   }
+  // Пошуки Facebook через Apify: черга, яку урвав перезапуск, доробляється; нові беруться одразу при постановці.
+  setTimeout(() => void facebookApifyTick(), 20_000).unref();
+  setInterval(() => void facebookApifyTick(), 60_000).unref();
   // Дослідження, яке урвав перезапуск, доробляється саме — з тієї стадії, на
   // якій його застали. Після того, як порт уже слухається, щоб сторінка бачила
   // прогрес із першої ж секунди.
@@ -1414,30 +1418,14 @@ async function handleApi(request, response, url) {
     setActingUserProfile(auth.profile);
   }
 
-  // Агент Facebook-пошуку (01.12): бере наступний пошук і повертає кандидатів. Під тим самим токеном агента.
+  // Пошук Facebook більше не йде через агента й наші акаунти (таск c25283f7, 10.12): його робить сервер
+  // через Apify (facebookApifyTick). Стара адреса лишена, щоб агент зі старого образу тихо нічого не брав.
   if (url.pathname === "/api/warmup/agent/facebook/next" && request.method === "GET") {
-    const item = claimFacebookLookup(state.facebookLookups);
-    if (item) await writePersistentWorkspaceState();
-    sendJson(response, 200, { success: true, job: item ? { id: item.id, person: item.person } : null });
+    sendJson(response, 200, { success: true, job: null, via: "apify" });
     return;
   }
   if (url.pathname === "/api/warmup/agent/facebook/result" && request.method === "POST") {
-    const body = await readJson(request);
-    const item = findFacebookLookup(state.facebookLookups, { id: cleanText(body?.id || "") });
-    if (!item) { sendJson(response, 404, { success: false, error: "Такого пошуку немає." }); return; }
-    // Вже закінчений пошук не перезаписуємо (сторож воркера міг спізнитись із «не встиг»). Виняток —
-    // свідоме відкликання (retract) хибного «0 кандидатів»: 08.12 fb 2 шукав без входу у Facebook.
-    const retract = Boolean(body?.retract && body?.error && item.state === "done");
-    if (item.state !== "running" && !retract) { sendJson(response, 200, { success: true, ignored: true }); return; }
-    if (body?.error) {
-      finishFacebookLookup(state.facebookLookups, item.id, { error: String(body.error), profile: cleanText(body.profile || "") });
-    } else {
-      const result = await processFacebookReport(item, body || {});
-      finishFacebookLookup(state.facebookLookups, item.id, { result, profile: cleanText(body.profile || "") });
-      if (result.found) await saveFacebookToCrm(item.contactId, result.found);
-    }
-    await writePersistentWorkspaceState();
-    sendJson(response, 200, { success: true });
+    sendJson(response, 200, { success: true, ignored: true });
     return;
   }
 
@@ -3712,7 +3700,8 @@ async function processFacebookReport(item, report) {
   const verdict = judgeFacebook(person, candidates.map(({ avatar, ...rest }) => rest));
   const slim = (row) => row && { name: row.name, url: row.url, factors: row.factors, why: row.why, livesIn: row.livesIn, works: row.works };
   const notes = [];
-  if (!li) notes.push("Сторінку LinkedIn не вдалося прочитати без входу, тому звіряли лише з даними з бази.");
+  if (!li && report.profile !== "apify") notes.push("Сторінку LinkedIn не вдалося прочитати без входу, тому звіряли лише з даними з бази.");
+  if (report.profile === "apify") notes.push("Шукали через Google (Apify) за іменем і компанією з бази; фото не порівнювали.");
   if (!candidates.length) notes.push("Facebook нічого не показав за цим іменем.");
   else if (!verdict.found && verdict.ambiguous) notes.push("Є кілька однаково схожих профілів, тому жодного не обрано.");
   else if (!verdict.found && !verdict.possible.length) notes.push("Збігів за іменем нема.");
@@ -3745,7 +3734,53 @@ async function requestFacebookLookup(contact, { by = "", force = false } = {}) {
   const person = personFromContact(contact);
   if (!person.name || !person.slug) return { skipped: "no-linkedin" };
   const { item, reused } = queueFacebookLookup(state.facebookLookups, { contactId: String(contact.id), person, by, force });
+  if (!reused) void facebookApifyTick();
   return { lookup: facebookLookupView(item), reused };
+}
+
+/**
+ * Пошук Facebook через Apify (таск c25283f7): беремо чергу по одному, питаємо Google Search Scraper
+ * («site:facebook.com» з іменем і компанією), кандидатів звіряємо з даними людини так само, як раніше.
+ * Ключ береться з секретів сервера (state.apifyVault) і ніде не пишеться; вартість запуску лишається в
+ * результаті пошуку. Без ключа пошук закінчується зрозумілою помилкою, а не висить у черзі.
+ */
+let facebookApifyBusy = false;
+async function facebookApifyTick() {
+  if (facebookApifyBusy) return;
+  facebookApifyBusy = true;
+  try {
+    for (let guard = 0; guard < 50; guard += 1) {
+      const item = claimFacebookLookup(state.facebookLookups);
+      if (!item) break;
+      await writePersistentWorkspaceState();
+      await runFacebookLookupViaApify(item);
+      await writePersistentWorkspaceState();
+    }
+  } catch (error) {
+    console.warn(`[facebook] черга Apify: ${error.message}`);
+  } finally {
+    facebookApifyBusy = false;
+  }
+}
+
+async function runFacebookLookupViaApify(item) {
+  const failed = (message) => finishFacebookLookup(state.facebookLookups, item.id, { error: message, profile: "apify" });
+  if (!state.integrations.apify.configured || !state.apifyVault) return failed("Apify не налаштовано: потрібен ключ APIFY_API_TOKEN у секретах сервера.");
+  const queries = facebookSearchQueries(item.person);
+  if (!queries.length) return failed("Немає імені, за яким шукати.");
+  try {
+    const actorId = normalizeApifyActorId(process.env.APIFY_FACEBOOK_SEARCH_ACTOR_ID || DEFAULT_FACEBOOK_SEARCH_ACTOR);
+    // Актор Apify бере мінімум 0,5 дол. ліміту на запуск; платимо лише за те, що він реально витратив.
+    const items = await runApifyActor(actorId, facebookSearchInput(queries), Math.max(0.5, Number(state.integrations.apify.maxChargeUsd) || 0.5), { timeoutMs: 60_000 });
+    const candidates = facebookCandidatesFromResults(items);
+    const result = await processFacebookReport(item, { profile: "apify", candidates });
+    result.searched = { ...result.searched, via: "apify", queries: queries.length, costUsd: items.run?.costUsd ?? null };
+    finishFacebookLookup(state.facebookLookups, item.id, { result, profile: "apify" });
+    if (result.found) await saveFacebookToCrm(item.contactId, result.found);
+    addEvent("enrichment", `Facebook (Apify): ${item.person?.name || item.contactId}: ${result.found ? "знайдено" : "не знайдено"}${result.searched.costUsd != null ? `, $${result.searched.costUsd}` : ""}.`);
+  } catch (error) {
+    failed(String(error?.message || error).replace(/token=[^&\s]+/gi, "token=***").slice(0, 280));
+  }
 }
 
 /**
@@ -10885,11 +10920,11 @@ function isEmptyApifyValue(value) {
  * ({ id, status, costUsd }) — callers that only want the items read them as before.
  * A run still going at the timeout is aborted, so it stops costing money.
  */
-async function runApifyActor(actorId, input, maxChargeUsd) {
+async function runApifyActor(actorId, input, maxChargeUsd, { timeoutMs: ownTimeoutMs = 0 } = {}) {
   const token = decryptSecret(state.apifyVault);
   const auth = `token=${encodeURIComponent(token)}`;
   const safeActorId = encodeURIComponent(String(actorId || "").replace("/", "~"));
-  const timeoutMs = apifyTimeoutMs();
+  const timeoutMs = ownTimeoutMs || apifyTimeoutMs();
   const waitSeconds = Math.min(60, Math.max(5, Math.ceil(timeoutMs / 1000)));
   const call = async (url, init = {}) => {
     const controller = new AbortController();

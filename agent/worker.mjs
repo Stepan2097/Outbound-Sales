@@ -51,7 +51,6 @@ import { humanReason, sessionRecord } from './lib/reasons.mjs';
 import { writeFileAtomicSync } from './lib/atomic-write.mjs';
 import { cloudFromEnv } from './lib/anty-cloud.mjs';
 import { Telegram } from './lib/telegram.mjs';
-import { profileOrder } from './lib/facebook-pool.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repo = path.resolve(here, '..');
@@ -192,7 +191,6 @@ function loadToken() {
 let stopping = false;
 let wake = null;
 let child = null;
-const fbChildren = new Set();
 
 /**
  * Sleep, unless somebody asks us to stop.
@@ -219,7 +217,6 @@ for (const signal of ['SIGINT', 'SIGTERM']) {
     // the browser in its own `finally`, and killing it from outside without
     // letting it do that leaves an open session on the account's screen.
     child?.kill(signal);
-    for (const fbChild of fbChildren) fbChild.kill(signal);
     wake?.();
   });
 }
@@ -504,89 +501,8 @@ async function syncProfiles() {
 }
 
 
-/**
- * Пошук профілю Facebook за LinkedIn (власник 01.12): окремо від візитів LinkedIn, бо інші профілі й інша
- * робота. Раз на пів хвилини питаємо портал, чи є пошук у черзі; є, то його робить `run-facebook.mjs`
- * (дочірній процес, свій сторож). Не більше FB_DAY_CAP на добу, щоб не мучити Facebook-профілі.
- * Власник 09.12: «шукай одночасно з 3 акаунтів» — до FB_PARALLEL пошуків разом, кожен на своєму профілі.
- */
-const FB_POLL_MS = 30_000;
-const FB_MAX_MS = 12 * 60_000;
-const FB_DAY_CAP = Number(process.env.WARMUP_FACEBOOK_DAILY_CAP || 40) || 40;
-const RUN_FACEBOOK = path.join(here, 'run-facebook.mjs');
-const FB_PARALLEL = Number(process.env.WARMUP_FACEBOOK_PARALLEL || 3) || 3;
-let fbClaiming = false;
-let fbDay = { date: '', count: 0 };
-let fbLastError = '';
-
-/** `jobId` — лише браузер того пошуку: сусідні паралельні пошуки ще працюють. */
-async function closeFacebookLeftOpen(jobId = null) {
-  if (!process.env.WARMUP_ANTY_API) return;
-  const api = new AntyApi(process.env.WARMUP_ANTY_API);
-  for (const name of fs.readdirSync(RUNS_DIR).filter((file) => /^fb-open-\d+\.json$/.test(file))) {
-    const file = path.join(RUNS_DIR, name);
-    try {
-      const held = JSON.parse(fs.readFileSync(file, 'utf8'));
-      if (jobId && held?.jobId !== jobId) continue;
-      if (held?.profileId && held.ownerToken && await stopLeftOpen(api, held)) log(`🧹 ${held.account || held.profileId}: Facebook-браузер лишився відкритим — закрив`);
-      fs.rmSync(file, { force: true });
-    } catch (error) {
-      log(`⚠️ Facebook-браузер не закривається: ${error.message}`);
-    }
-  }
-}
-
-async function facebookTick() {
-  if (fbClaiming || stopping || ONCE || !process.env.WARMUP_ANTY_API) return;
-  fbClaiming = true;
-  try {
-    // Не більше пошуків, ніж вільних профілів: зайвий чекав би на чужий профіль і падав («зайняті»).
-    const profiles = await portal.facebookProfiles().catch(() => []);
-    let cooldown = {};
-    try { cooldown = JSON.parse(fs.readFileSync(path.join(RUNS_DIR, 'facebook-cooldown.json'), 'utf8')); } catch { /* немає — ніхто не відпочиває */ }
-    const usable = profileOrder(profiles, { cooldown }).pool.length;
-    // Усі відпочивають — один пошук таки беремо: дочірній скаже людині чому, а не лишить його «у черзі».
-    const room = (usable ? Math.min(FB_PARALLEL, usable) : 1) - fbChildren.size;
-    for (let started = 0; started < room && !stopping; started += 1) {
-      const day = new Date().toISOString().slice(0, 10);
-      if (fbDay.date !== day) fbDay = { date: day, count: 0 };
-      if (fbDay.count >= FB_DAY_CAP) return;
-      const job = await portal.facebookNext();
-      if (!job) return;
-      fbDay.count += 1;
-      shout(`🔎 Facebook: шукаю ${job.person?.name || job.id}`);
-      void runFacebookJob(job);
-      // Сусідній пошук стартує трохи згодом: профілі беруть замки по черзі, а не всі в ту саму мить.
-      await new Promise((resolve) => setTimeout(resolve, 5_000));
-    }
-  } catch (error) {
-    if (fbLastError !== error.message) { fbLastError = error.message; log(`⚠️ пошук Facebook: ${error.message}`); }
-  } finally {
-    fbClaiming = false;
-  }
-}
-
-async function runFacebookJob(job) {
-  const outcome = await new Promise((resolve) => {
-    const args = [RUN_FACEBOOK, '--portal', PORTAL, '--job', Buffer.from(JSON.stringify({ id: job.id, person: job.person })).toString('base64')];
-    let overdue = false;
-    const fbChild = spawn(process.execPath, args, { cwd: repo, stdio: 'inherit' });
-    fbChildren.add(fbChild);
-    const dog = setTimeout(() => { overdue = true; fbChild.kill('SIGTERM'); setTimeout(() => fbChild.kill('SIGKILL'), 60_000).unref(); }, FB_MAX_MS);
-    fbChild.on('error', (error) => { clearTimeout(dog); fbChildren.delete(fbChild); resolve({ code: -1, note: error.message }); });
-    fbChild.on('close', (code) => { clearTimeout(dog); fbChildren.delete(fbChild); resolve({ code: overdue ? -1 : (code ?? -1), note: overdue ? `пошук Facebook довше ${FB_MAX_MS / 60000} хв` : null }); });
-  });
-  try {
-    // Дочірній процес відповідає порталу сам; сюди дійде лише те, що він не встиг (сторож, збій запуску).
-    if (outcome.code !== 0 && outcome.note) await portal.facebookResult({ id: job.id, error: outcome.note }).catch(() => {});
-    await closeFacebookLeftOpen(job.id);
-  } catch (error) {
-    log(`⚠️ ${error.message}`);
-  }
-}
-// Браузери пошуків, що лишились від попереднього запуску воркера (дочірніх ще немає — закриваємо всі).
-void closeFacebookLeftOpen().catch((error) => log(`⚠️ ${error.message}`));
-setInterval(() => { void facebookTick(); }, FB_POLL_MS).unref();
+// Пошук профілю Facebook більше не йде через агента й наші Facebook-профілі: сервер шукає через Apify
+// (таск c25283f7, 10.12). Файли agent/run-facebook.mjs і agent/lib/facebook*.mjs лишені без виклику.
 
 do {
   await syncProfiles().catch((error) => log(`⚠️ перенесення профілів: ${error.message}`));
