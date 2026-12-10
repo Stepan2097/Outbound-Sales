@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { candidatesFromResults, factsFromSnippet, nameFromTitle, profileUrl, searchInput, searchQueries } from "../social/facebook-apify.mjs";
+import { candidatesFromResults, enrichCandidate, factsFromSnippet, linkedinFromRow, linkedinReadInput, nameFromTitle, profileReadInput, profileUrl, searchInput, searchQueries } from "../social/facebook-apify.mjs";
 
 /** Таск c25283f7: видача Google (Apify) → кандидати Facebook. Лише профілі людей, без пошуку в мережі. */
 test("адреси: профілі людей так, групи, сторінки й пости ні", () => {
@@ -43,4 +43,26 @@ test("запити: не більше трьох, компанія й місто
   assert.deepEqual(searchQueries({ name: "" }), []);
   assert.equal(searchInput(queries).queries.split("\n").length, 3);
   assert.equal(searchInput(queries).maxPagesPerQuery, 1);
+});
+
+test("сторінка кандидата й LinkedIn: робота, освіта, місто, фото", () => {
+  const candidate = { name: "Agata R", url: "https://www.facebook.com/agata.r", nick: "agata.r", about: "Poland", works: [], education: [], livesIn: "", from: "", avatar: "" };
+  const enriched = enrichCandidate(candidate, {
+    work: ["Works at Trener Personalny Bodymade"], workHistory: [{ organization: "Trener Personalny Bodymade" }, { text: "Founder at Akademia" }],
+    educationHistory: [{ text: "Studied at Warsaw University" }], currentCity: "Warsaw, Poland", hometown: { name: "Gdansk" }, bio: "Champion", profilePictureUrl: "https://img/x.jpg"
+  });
+  assert.deepEqual(enriched.works, ["Trener Personalny Bodymade", "Akademia"]);
+  assert.deepEqual(enriched.education, ["Warsaw University"]);
+  assert.equal(enriched.livesIn, "Warsaw, Poland");
+  assert.equal(enriched.from, "Gdansk");
+  assert.equal(enriched.avatar, "https://img/x.jpg");
+  assert.match(enriched.about, /Champion/);
+  assert.deepEqual(enrichCandidate(candidate, null), candidate, "порожній рядок нічого не міняє");
+
+  const li = linkedinFromRow({ firstName: "Agata", lastName: "R", headline: "Trainer", location: { parsed: { city: "Warsaw" } }, education: [{ schoolName: "WSE" }], experience: [{ companyName: "BODYMADE" }, { companyName: "Akfits" }], photo: "https://li/p.jpg" });
+  assert.deepEqual(li, { name: "Agata R", city: "Warsaw", schools: ["WSE"], employers: ["BODYMADE", "Akfits"], headline: "Trainer", photo: "https://li/p.jpg" });
+  assert.equal(linkedinFromRow({}), null);
+  assert.equal(linkedinFromRow(undefined), null);
+  assert.equal(profileReadInput(["a", "b", "c", "d", "a"]).startUrls.length, 3, "не більше трьох сторінок за раз");
+  assert.equal(linkedinReadInput("https://www.linkedin.com/in/x").urls[0], "https://www.linkedin.com/in/x");
 });

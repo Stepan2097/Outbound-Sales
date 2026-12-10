@@ -96,3 +96,60 @@ export function searchQueries(person = {}) {
 export function searchInput(queries) {
   return { queries: queries.join("\n"), maxPagesPerQuery: 1, resultsPerPage: 10, languageCode: "en", mobileResults: false };
 }
+
+/**
+ * Другий крок (таск c25283f7, правка судді): Google в уривках майже не показує ні роботодавця, ні міста,
+ * тому з 21 людини підтверджувалась одна. Тепер, коли в видачі є кандидат із тим самим іменем, його
+ * публічну сторінку читає окремий актор Apify, а LinkedIn людини читає ще один: звіряються справжні дані
+ * (робота, освіта, місто, фото), а не уривок видачі.
+ */
+export const DEFAULT_FACEBOOK_PROFILE_ACTOR = "memo23/facebook-profile-scraper";
+export const DEFAULT_LINKEDIN_PROFILE_ACTOR = "harvestapi/linkedin-profile-scraper";
+const LINKEDIN_MODE = "Profile details no email ($4 per 1k)";
+
+const uniq = (list) => [...new Set(list.map(clean).filter(Boolean))];
+const label = (value) => (value && typeof value === "object" ? clean(value.name || value.text || value.title || "") : clean(value));
+const afterAt = (text) => clean(String(text || "").replace(/^.*?\b(?:at|@)\s+/i, ""));
+
+/** Вхід актора, що читає публічні сторінки Facebook (не більше трьох за раз). */
+export function profileReadInput(urls) {
+  const list = uniq(urls).slice(0, 3);
+  return { startUrls: list.map((url) => ({ url })), maxItems: list.length, accountType: "all" };
+}
+
+/** Вхід актора, що читає LinkedIn-профіль людини. */
+export function linkedinReadInput(url) {
+  return { urls: [clean(url)], profileScraperMode: LINKEDIN_MODE };
+}
+
+/** Рядок актора Facebook → доповнений кандидат: робота, освіта, місто, фото, про себе. */
+export function enrichCandidate(candidate, row = {}) {
+  if (!row || typeof row !== "object") return candidate;
+  const history = (list) => (Array.isArray(list) ? list : []).map((item) => label(item?.organization) || label(item?.school) || afterAt(item?.text));
+  const works = uniq([...history(row.workHistory), ...(Array.isArray(row.work) ? row.work.map(afterAt) : [])]).slice(0, 8);
+  const education = uniq([...history(row.educationHistory), ...(Array.isArray(row.education) ? row.education.map(label) : [])]).slice(0, 8);
+  return {
+    ...candidate,
+    works: uniq([...(candidate.works || []), ...works]),
+    education: uniq([...(candidate.education || []), ...education]),
+    livesIn: label(row.currentCity) || candidate.livesIn || "",
+    from: label(row.hometown) || candidate.from || "",
+    about: clean(`${candidate.about || ""} ${clean(row.bio)}`).slice(0, 300),
+    avatar: typeof row.profilePictureUrl === "string" ? row.profilePictureUrl : candidate.avatar || ""
+  };
+}
+
+/** Рядок актора LinkedIn → те, що звіряємо: місто, школи, всі місця роботи, заголовок, фото. */
+export function linkedinFromRow(row = {}) {
+  if (!row || typeof row !== "object" || !row.firstName) return null;
+  const place = row.location && typeof row.location === "object" ? row.location : {};
+  const text = clean(place.parsed?.text || place.linkedinText || "");
+  return {
+    name: clean(`${row.firstName} ${row.lastName || ""}`),
+    city: clean(place.parsed?.city) || clean(text.split(",")[0]),
+    schools: uniq((Array.isArray(row.education) ? row.education : []).map((item) => item?.schoolName)).slice(0, 8),
+    employers: uniq((Array.isArray(row.experience) ? row.experience : []).map((item) => item?.companyName)).slice(0, 12),
+    headline: clean(row.headline),
+    photo: typeof row.photo === "string" ? row.photo : ""
+  };
+}

@@ -79,7 +79,7 @@ import { CHANNELS as RULE_CHANNELS, effectiveRules, emptyRules, saveRules } from
 import { claimNext as claimFacebookLookup, emptyLookups, findLookup as findFacebookLookup, finishLookup as finishFacebookLookup, knownFacebook, lookupView as facebookLookupView, normalizeLookups, personFromContact, queueLookup as queueFacebookLookup } from "./social/facebook-lookups.mjs";
 import { facebookNick, judgeCandidates as judgeFacebook, nameMatches as facebookNameMatches } from "./social/facebook-match.mjs";
 import { comparePhotos } from "./social/facebook-photos.mjs";
-import { DEFAULT_FACEBOOK_SEARCH_ACTOR, candidatesFromResults as facebookCandidatesFromResults, searchInput as facebookSearchInput, searchQueries as facebookSearchQueries } from "./social/facebook-apify.mjs";
+import { DEFAULT_FACEBOOK_PROFILE_ACTOR, DEFAULT_FACEBOOK_SEARCH_ACTOR, DEFAULT_LINKEDIN_PROFILE_ACTOR, candidatesFromResults as facebookCandidatesFromResults, enrichCandidate as facebookEnrichCandidate, linkedinFromRow, linkedinReadInput, profileReadInput, searchInput as facebookSearchInput, searchQueries as facebookSearchQueries } from "./social/facebook-apify.mjs";
 import { sentOpeners } from "./warmup/inbox.mjs";
 import { nearestMoves } from "./knowledge/stepan.mjs";
 import { NO_PRODUCT_RULE, checkDraft, promptSummary, replyDraftMessages } from "./triage/draft-prompt.mjs";
@@ -3701,7 +3701,7 @@ async function processFacebookReport(item, report) {
   const slim = (row) => row && { name: row.name, url: row.url, factors: row.factors, why: row.why, livesIn: row.livesIn, works: row.works };
   const notes = [];
   if (!li && report.profile !== "apify") notes.push("Сторінку LinkedIn не вдалося прочитати без входу, тому звіряли лише з даними з бази.");
-  if (report.profile === "apify") notes.push("Шукали через Google (Apify) за іменем і компанією з бази; фото не порівнювали.");
+  if (report.profile === "apify") notes.push(li ? "Шукали через Google (Apify), публічні сторінки кандидатів і LinkedIn людини читали окремими акторами." : "Шукали через Google (Apify) за іменем і компанією з бази.");
   if (!candidates.length) notes.push("Facebook нічого не показав за цим іменем.");
   else if (!verdict.found && verdict.ambiguous) notes.push("Є кілька однаково схожих профілів, тому жодного не обрано.");
   else if (!verdict.found && !verdict.possible.length) notes.push("Збігів за іменем нема.");
@@ -3771,10 +3771,47 @@ async function runFacebookLookupViaApify(item) {
   try {
     const actorId = normalizeApifyActorId(process.env.APIFY_FACEBOOK_SEARCH_ACTOR_ID || DEFAULT_FACEBOOK_SEARCH_ACTOR);
     // Актор Apify бере мінімум 0,5 дол. ліміту на запуск; платимо лише за те, що він реально витратив.
-    const items = await runApifyActor(actorId, facebookSearchInput(queries), Math.max(0.5, Number(state.integrations.apify.maxChargeUsd) || 0.5), { timeoutMs: 150_000 });
-    const candidates = facebookCandidatesFromResults(items);
-    const result = await processFacebookReport(item, { profile: "apify", candidates });
-    result.searched = { ...result.searched, via: "apify", queries: queries.length, costUsd: items.run?.costUsd ?? null };
+    const cap = Math.max(0.5, Number(state.integrations.apify.maxChargeUsd) || 0.5);
+    let cost = 0;
+    const addCost = (rows) => { cost += Number(rows?.run?.costUsd) || 0; return rows; };
+    const items = addCost(await runApifyActor(actorId, facebookSearchInput(queries), cap, { timeoutMs: 150_000 }));
+    let candidates = facebookCandidatesFromResults(items);
+    const notes = [];
+
+    // Крок 2а: LinkedIn людини: місто, школи, всі місця роботи, фото. Без нього звіряємо лише з даними з бази.
+    let linkedin = null;
+    if (item.person?.linkedin && candidates.some((row) => facebookNameMatches(item.person.name, row.name))) {
+      try {
+        const rows = addCost(await runApifyActor(normalizeApifyActorId(process.env.APIFY_LINKEDIN_PROFILE_ACTOR_ID || state.integrations.apify.actorIds.linkedinProfile || DEFAULT_LINKEDIN_PROFILE_ACTOR), linkedinReadInput(item.person.linkedin), cap, { timeoutMs: 150_000 }));
+        // Чужий профіль (інше ім'я) не звіряємо: краще без LinkedIn, ніж із даними не тієї людини.
+        const row = linkedinFromRow(rows[0]);
+        linkedin = row && facebookNameMatches(item.person.name, row.name) ? row : null;
+        if (!linkedin) notes.push("LinkedIn повернув профіль з іншим іменем: його не враховано.");
+      } catch (error) {
+        notes.push(`LinkedIn не прочитано: ${String(error?.message || error).replace(/token=[^&\s]+/gi, "token=***").slice(0, 100)}.`);
+      }
+    }
+
+    // Крок 2б: публічні сторінки кандидатів із тим самим іменем (не більше трьох): робота, освіта, місто, фото.
+    const toRead = candidates.filter((row) => facebookNameMatches(item.person.name, row.name)).slice(0, 3);
+    if (toRead.length) {
+      try {
+        const rows = addCost(await runApifyActor(normalizeApifyActorId(process.env.APIFY_FACEBOOK_PROFILE_ACTOR_ID || DEFAULT_FACEBOOK_PROFILE_ACTOR), profileReadInput(toRead.map((row) => row.url)), cap, { timeoutMs: 150_000 }));
+        const byNick = new Map(rows.map((row) => [String(row?.username || "").toLowerCase(), row]));
+        const byId = new Map(rows.map((row) => [String(row?.profileId || ""), row]));
+        candidates = candidates.map((row) => {
+          if (!toRead.includes(row)) return row;
+          const found = byNick.get(String(row.nick || "").toLowerCase()) || byId.get((row.url.match(/(\d{5,})\/?$/) || [])[1] || "");
+          return found ? facebookEnrichCandidate(row, found) : row;
+        });
+      } catch (error) {
+        notes.push(`Сторінки кандидатів не прочитано: ${String(error?.message || error).replace(/token=[^&\s]+/gi, "token=***").slice(0, 100)}.`);
+      }
+    }
+
+    const result = await processFacebookReport(item, { profile: "apify", candidates, ...(linkedin ? { linkedin } : {}) });
+    result.searched = { ...result.searched, via: "apify", queries: queries.length, profilesRead: toRead.length, costUsd: cost ? Number(cost.toFixed(4)) : null };
+    if (notes.length) result.note = `${result.note || ""} ${notes.join(" ")}`.trim();
     finishFacebookLookup(state.facebookLookups, item.id, { result, profile: "apify" });
     if (result.found) await saveFacebookToCrm(item.contactId, result.found);
     addEvent("enrichment", `Facebook (Apify): ${item.person?.name || item.contactId}: ${result.found ? "знайдено" : "не знайдено"}${result.searched.costUsd != null ? `, $${result.searched.costUsd}` : ""}.`);

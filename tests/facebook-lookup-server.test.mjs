@@ -17,10 +17,14 @@ import { listeningOrigin } from "./server-origin.mjs";
 const STUB = fileURLToPath(new URL("./stub-network.mjs", import.meta.url));
 const ACTOR = "apify/google-search-scraper";
 const SECRET = "test-apify-token-xyz";
+// Публічна сторінка кандидата (актор Facebook) і LinkedIn людини (актор LinkedIn): те, чого немає в Google.
+const FACEBOOK_PROFILE = { username: "maria.shevchyk.ua", name: "Maria Shevchyk", work: ["Head of UA at Digitalbeat"], workHistory: [{ organization: "Digitalbeat" }], education: [], currentCity: "Kyiv", profilePictureUrl: "" };
+const LINKEDIN_PROFILE = { firstName: "Maria", lastName: "Shevchyk", headline: "Head of UA", location: { parsed: { city: "Kyiv" } }, education: [{ schoolName: "KNU" }], experience: [{ companyName: "Digitalbeat" }, { companyName: "OldCo" }], photo: "" };
 
 const PAGE = {
   organicResults: [
-    { url: "https://www.facebook.com/maria.shevchyk.ua", title: "Maria Shevchyk - Head of UA | Facebook", description: "Works at Digitalbeat · Lives in Kyiv" },
+    // У видачі роботодавця немає: його знайде лише читання сторінки кандидата.
+    { url: "https://www.facebook.com/maria.shevchyk.ua", title: "Maria Shevchyk | Facebook", description: "Lives in Kyiv" },
     { url: "https://www.facebook.com/maria.kovalenko", title: "Maria Kovalenko | Facebook", description: "Lives in Kyiv, Ukraine" },
     { url: "https://www.facebook.com/groups/ua-marketers", title: "Maria Shevchyk community", description: "Group" }
   ]
@@ -36,7 +40,7 @@ async function withServer(env, run) {
     env: {
       ...process.env, PORT: "0", STATE_FILE_PATH: statePath, MCP_LOG_PATH: join(directory, "mcp-log.jsonl"), AUTH_DEV_BYPASS: "1",
       WARMUP_SCHEDULER_DISABLED: "1", WARMUP_AGENT_TOKEN: "agent-secret", ANTHROPIC_API_KEY: "", OPENROUTER_API_KEY: "", APIFY_API_TOKEN: "",
-      NODE_OPTIONS: `--import ${STUB}`, STUB_NETWORK_LOG: logPath, STUB_APIFY_ITEMS: JSON.stringify({ [ACTOR]: [PAGE] }), STUB_APIFY_RUN_USD: "0.0125", ...env
+      NODE_OPTIONS: `--import ${STUB}`, STUB_NETWORK_LOG: logPath, STUB_APIFY_ITEMS: JSON.stringify({ [ACTOR]: [PAGE], "memo23/facebook-profile-scraper": [FACEBOOK_PROFILE], "harvestapi/linkedin-profile-scraper": [LINKEDIN_PROFILE] }), STUB_APIFY_RUN_USD: "0.0125", ...env
     },
     stdio: ["ignore", "pipe", "ignore"]
   });
@@ -77,19 +81,21 @@ test("пошук Facebook через Apify: від чату до результ�
     const link = "https://www.linkedin.com/in/maria-shevchyk-4a1b2c3d";
     assert.equal((await rpc(4, "get_facebook_profile", { linkedin_url: link })).body.result.structuredContent.state, "not_searched");
 
-    // Роботодавець у лінкедині (Digitalbeat) є в уривку Google лише в Шевчик: підтверджено, без акаунтів Facebook.
+    // Роботодавець (Digitalbeat) є лише на сторінці Шевчик, яку читає окремий актор: підтверджено, без акаунтів Facebook.
     await rpc(5, "find_facebook_profile", { name: "Maria Shevchyk", linkedin_url: link, company: "Digitalbeat", city: "Kyiv" });
     const done = await settled(rpc, 10, { linkedin_url: link });
     assert.equal(done.state, "done");
     assert.equal(done.found.url, "https://www.facebook.com/maria.shevchyk.ua");
     assert.match(done.found.confirmed_by[0], /роботодавець/);
-    assert.match(done.note, /Apify/, "сказано, чим шукали і що фото не порівнювали");
+    assert.match(done.note, /Apify/, "сказано, чим шукали");
 
-    // Вартість і кількість кандидатів лежать у результаті пошуку (група Facebook в кандидатів не потрапила).
+    // Вартість трьох запусків (Google, LinkedIn, сторінка кандидата) і кількість кандидатів лежать у результаті пошуку.
     const raw = (await json(`/api/facebook/lookup?linkedin=${encodeURIComponent(link)}`)).body.lookup;
     assert.equal(raw.searched.via, "apify");
-    assert.equal(raw.searched.costUsd, 0.0125);
+    assert.equal(raw.searched.costUsd, 0.0375);
     assert.equal(raw.searched.candidates, 2);
+    assert.equal(raw.searched.profilesRead, 1, "сторінку читаємо лише в тих, чиє імʼя збіглося");
+    assert.equal(raw.searched.linkedinRead, true);
 
     // Лише місто (Kyiv) збігається в Коваленко: цього мало, знайденим не стає.
     const link2 = "https://www.linkedin.com/in/maria-kovalenko-77";
