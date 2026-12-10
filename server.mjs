@@ -3675,6 +3675,22 @@ async function emailedAddresses() {
 
 const facebookList = (value) => (Array.isArray(value) ? value : []).map((row) => cleanText(row || "")).filter(Boolean).slice(0, 12);
 
+/** Фото за адресою (лише CDN LinkedIn і Facebook, до 2 МБ) у base64 для порівняння; не вийшло: "". */
+async function facebookImageData(source) {
+  const value = String(source || "");
+  if (!/^https:\/\//i.test(value)) return value;
+  try {
+    const host = new URL(value).hostname;
+    if (!/(^|\.)(fbcdn\.net|licdn\.com|fbsbx\.com|facebook\.com)$/i.test(host)) return "";
+    const response = await fetch(value, { signal: AbortSignal.timeout(15000) });
+    if (!response.ok || !/^image\//i.test(response.headers.get("content-type") || "")) return "";
+    const bytes = Buffer.from(await response.arrayBuffer());
+    return bytes.length && bytes.length <= 2 * 1024 * 1024 ? bytes.toString("base64") : "";
+  } catch {
+    return "";
+  }
+}
+
 /** Агент приніс кандидатів: звести з LinkedIn, порівняти фото, записати знайдене в CRM. */
 async function processFacebookReport(item, report) {
   const person = { ...item.person, employers: [...(item.person.employers || [])], schools: [...(item.person.schools || [])] };
@@ -3695,7 +3711,9 @@ async function processFacebookReport(item, report) {
   for (const candidate of candidates) {
     if (compared >= 4 || !li?.photo || !candidate.avatar || !facebookNameMatches(person.name, candidate.name)) continue;
     compared += 1;
-    candidate.photoSame = await comparePhotos({ linkedin: li.photo, facebook: candidate.avatar });
+    // Apify дає адреси фото, агент колись давав готовий base64: адреси завантажуємо, base64 лишаємо як є.
+    const [linkedinImage, facebookImage] = await Promise.all([facebookImageData(li.photo), facebookImageData(candidate.avatar)]);
+    candidate.photoSame = linkedinImage && facebookImage ? await comparePhotos({ linkedin: linkedinImage, facebook: facebookImage }) : "unsure";
   }
   const verdict = judgeFacebook(person, candidates.map(({ avatar, ...rest }) => rest));
   const slim = (row) => row && { name: row.name, url: row.url, factors: row.factors, why: row.why, livesIn: row.livesIn, works: row.works };
