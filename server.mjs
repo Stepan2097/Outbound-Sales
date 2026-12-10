@@ -3811,10 +3811,17 @@ async function runFacebookLookupViaApify(item) {
     }
 
     // Крок 2б: публічні сторінки кандидатів із тим самим іменем (не більше трьох): робота, освіта, місто, фото.
-    const toRead = candidates.filter((row) => facebookNameMatches(item.person.name, row.name)).slice(0, 3);
+    const toRead = candidates.filter((row) => facebookNameMatches(item.person.name, row.name)).slice(0, 4);
     if (toRead.length) {
       try {
-        const rows = addCost(await runApifyActor(normalizeApifyActorId(process.env.APIFY_FACEBOOK_PROFILE_ACTOR_ID || DEFAULT_FACEBOOK_PROFILE_ACTOR), profileReadInput(toRead.map((row) => row.url)), cap, { timeoutMs: 150_000 }));
+        // Актор сторінок Facebook інколи падає чи віддає сторінку помилки: один повтор (на 20 контактах було 2 збої).
+        const readActor = normalizeApifyActorId(process.env.APIFY_FACEBOOK_PROFILE_ACTOR_ID || DEFAULT_FACEBOOK_PROFILE_ACTOR);
+        let rows;
+        try {
+          rows = addCost(await runApifyActor(readActor, profileReadInput(toRead.map((row) => row.url)), cap, { timeoutMs: 150_000 }));
+        } catch {
+          rows = addCost(await runApifyActor(readActor, profileReadInput(toRead.map((row) => row.url)), cap, { timeoutMs: 150_000 }));
+        }
         const byNick = new Map(rows.map((row) => [String(row?.username || "").toLowerCase(), row]));
         const byId = new Map(rows.map((row) => [String(row?.profileId || ""), row]));
         candidates = candidates.map((row) => {

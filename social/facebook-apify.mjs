@@ -111,9 +111,9 @@ const uniq = (list) => [...new Set(list.map(clean).filter(Boolean))];
 const label = (value) => (value && typeof value === "object" ? clean(value.name || value.text || value.title || "") : clean(value));
 const afterAt = (text) => clean(String(text || "").replace(/^.*?\b(?:at|@)\s+/i, ""));
 
-/** Вхід актора, що читає публічні сторінки Facebook (не більше трьох за раз). */
+/** Вхід актора, що читає публічні сторінки Facebook (не більше чотирьох за раз). */
 export function profileReadInput(urls) {
-  const list = uniq(urls).slice(0, 3);
+  const list = uniq(urls).slice(0, 4);
   return { startUrls: list.map((url) => ({ url })), maxItems: list.length, accountType: "all" };
 }
 

@@ -63,6 +63,6 @@ test("сторінка кандидата й LinkedIn: робота, освіт�
   assert.deepEqual(li, { name: "Agata R", city: "Warsaw", schools: ["WSE"], employers: ["BODYMADE", "Akfits"], headline: "Trainer", photo: "https://li/p.jpg" });
   assert.equal(linkedinFromRow({}), null);
   assert.equal(linkedinFromRow(undefined), null);
-  assert.equal(profileReadInput(["a", "b", "c", "d", "a"]).startUrls.length, 3, "не більше трьох сторінок за раз");
+  assert.equal(profileReadInput(["a", "b", "c", "d", "e", "a"]).startUrls.length, 4, "не більше чотирьох сторінок за раз");
   assert.equal(linkedinReadInput("https://www.linkedin.com/in/x").urls[0], "https://www.linkedin.com/in/x");
 });
