@@ -3771,7 +3771,7 @@ async function runFacebookLookupViaApify(item) {
   try {
     const actorId = normalizeApifyActorId(process.env.APIFY_FACEBOOK_SEARCH_ACTOR_ID || DEFAULT_FACEBOOK_SEARCH_ACTOR);
     // Актор Apify бере мінімум 0,5 дол. ліміту на запуск; платимо лише за те, що він реально витратив.
-    const items = await runApifyActor(actorId, facebookSearchInput(queries), Math.max(0.5, Number(state.integrations.apify.maxChargeUsd) || 0.5), { timeoutMs: 60_000 });
+    const items = await runApifyActor(actorId, facebookSearchInput(queries), Math.max(0.5, Number(state.integrations.apify.maxChargeUsd) || 0.5), { timeoutMs: 150_000 });
     const candidates = facebookCandidatesFromResults(items);
     const result = await processFacebookReport(item, { profile: "apify", candidates });
     result.searched = { ...result.searched, via: "apify", queries: queries.length, costUsd: items.run?.costUsd ?? null };
@@ -10943,12 +10943,21 @@ async function runApifyActor(actorId, input, maxChargeUsd, { timeoutMs: ownTimeo
       clearTimeout(timeout);
     }
   };
-  const started = await call(`https://api.apify.com/v2/acts/${safeActorId}/runs?${auth}&maxTotalChargeUsd=${encodeURIComponent(maxChargeUsd)}&timeout=${waitSeconds}&waitForFinish=${waitSeconds}`, {
+  // Власний ліміт часу (пошук Facebook): актор працює до нього, а не до хвилини; чекаємо опитуванням.
+  const runSeconds = ownTimeoutMs ? Math.max(5, Math.ceil(ownTimeoutMs / 1000)) : waitSeconds;
+  const started = await call(`https://api.apify.com/v2/acts/${safeActorId}/runs?${auth}&maxTotalChargeUsd=${encodeURIComponent(maxChargeUsd)}&timeout=${runSeconds}&waitForFinish=${waitSeconds}`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(input)
   });
   let run = started?.data || {};
+  if (ownTimeoutMs) {
+    const deadline = Date.now() + ownTimeoutMs;
+    while (!APIFY_DONE.has(run.status) && Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 3000));
+      run = (await call(`https://api.apify.com/v2/actor-runs/${encodeURIComponent(run.id || "")}?${auth}`).catch(() => null))?.data || run;
+    }
+  }
   if (!APIFY_DONE.has(run.status)) {
     await call(`https://api.apify.com/v2/actor-runs/${encodeURIComponent(run.id || "")}/abort?${auth}`, { method: "POST" }).catch(() => null);
     throw Object.assign(new Error(`Apify actor ${actorId} timed out after ${waitSeconds}s`), { apifyRun: apifyRunView(run) });
