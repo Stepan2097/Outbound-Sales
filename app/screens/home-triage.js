@@ -492,7 +492,7 @@ function facebookHtml() {
   const factors = (rows) => (rows || []).map((row) => escapeHtml(row.text)).join("; ");
   if (lookup.found) return `<div class="triage-facebook is-found">${head} <a href="${escapeAttr(lookup.found.url)}" target="_blank" rel="noreferrer noopener">${escapeHtml(lookup.found.name)}</a> <span class="pill tone-good">підтверджено</span><p class="triage-muted">${factors(lookup.found.factors)}. Записано в базу.</p></div>`;
   const possible = (lookup.possible || []).map((row) => `<li><a href="${escapeAttr(row.url)}" target="_blank" rel="noreferrer noopener">${escapeHtml(row.name)}</a> <span class="triage-muted">— ${escapeHtml(row.why)}${row.factors?.length ? `: ${factors(row.factors)}` : ""}</span></li>`).join("");
-  return `<div class="triage-facebook">${head} <span class="triage-muted">Певно не знайшли.${lookup.ambiguous ? " Є кілька однаково схожих профілів." : ""} ${escapeHtml(lookup.note || "")}</span> ${button("Шукати ще раз", true)}${possible ? `<details class="triage-enrich-more"><summary>Можливі, але не підтверджені (${(lookup.possible || []).length})</summary><ul>${possible}</ul></details>` : ""}</div>`;
+  return `<div class="triage-facebook">${head} <span class="triage-muted">Не знайдено.${lookup.ambiguous ? " Є кілька однаково схожих профілів." : ""} ${escapeHtml(lookup.note || "")}</span> ${button("Шукати ще раз", true)}${possible ? `<details class="triage-enrich-more"><summary>Можливі, але не підтверджені (${(lookup.possible || []).length})</summary><ul>${possible}</ul></details>` : ""}</div>`;
 }
 
 /** Поки агент шукає, раз на 8 секунд питаємо, як іде: без перемальовування всієї картки, коли нічого не змінилось. */
