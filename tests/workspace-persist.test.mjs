@@ -20,3 +20,10 @@ test("після перезавантаження відкривається т�
   assert.match(source, /if \(today\.restoreSelected && known\.some\(\(item\) => item\.pingId === today\.restoreSelected\)\)/);
   assert.match(source, /function render\(\) \{\n  persistWorkspace\(\);/);
 });
+
+test("модуль екрана завантажується: збережене читається вже після оголошень (11.12 прод показав порожню сторінку через TDZ)", () => {
+  const read = source.indexOf("const savedWorkspace = readWorkspace();");
+  const use = source.indexOf("if (savedWorkspace) {");
+  assert.ok(read > 0 && use > read, "if (savedWorkspace) стоїть після const savedWorkspace");
+  assert.ok(source.indexOf("const WORKSPACE_KEY") < read && source.indexOf("const DRAFT_KEEP_MS") < read && source.indexOf("const today = {") < use);
+});

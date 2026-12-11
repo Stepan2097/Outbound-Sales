@@ -435,11 +435,6 @@ const today = {
   stepsOpen: false, steps: null, stepsDraft: { cold: [], warm: [] }, canEditSteps: false, stepsLaterDays: 30, stepsSaving: false, stepsError: "", stepsNote: ""
 };
 
-if (savedWorkspace) {
-  Object.assign(today, { account: savedWorkspace.account, search: savedWorkspace.search, blockFilter: savedWorkspace.blockFilter, restoreSelected: savedWorkspace.selected });
-  today.drafts = savedWorkspace.drafts;
-}
-
 const ORDINAL = ["Перший", "Другий", "Третій", "Четвертий", "П'ятий", "Шостий"];
 
 const STEP_SETS = [
@@ -541,6 +536,11 @@ function readWorkspace() {
 
 const savedWorkspace = readWorkspace();
 const draftsAt = savedWorkspace?.draftsAt || new Map();
+
+if (savedWorkspace) {
+  Object.assign(today, { account: savedWorkspace.account, search: savedWorkspace.search, blockFilter: savedWorkspace.blockFilter, restoreSelected: savedWorkspace.selected });
+  today.drafts = savedWorkspace.drafts;
+}
 
 function persistWorkspace() {
   try {
