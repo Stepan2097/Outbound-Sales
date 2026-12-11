@@ -1802,8 +1802,14 @@ async function handleApi(request, response, url) {
           tactic: cleanText(url.searchParams.get("tactic") || AUTO_TACTIC),
           event: cleanText(url.searchParams.get("event") || "")
         };
-        // Facebook (власник 08.12): пошук ставиться сам, без кнопки, для цієї людини першою.
-        if (answer.contact && await queueTriageFacebook(answer.contact, profile)) await writePersistentWorkspaceState();
+        // Facebook (власник 08.12): пошук ставиться сам, без кнопки, для цієї людини першою. Черга міняється
+        // одразу (requestFacebookLookup до першого await синхронний), тож картка вже бачить «у черзі»; запис стану
+        // на диск у фоні, як у prepareAhead: картка не чекає серіалізації й fsync усього стану (суддя 11.12).
+        if (answer.contact) {
+          void queueTriageFacebook(answer.contact, profile)
+            .then((queued) => (queued ? writePersistentWorkspaceState() : null))
+            .catch((error) => console.warn(`[facebook] запис черги з «Головної»: ${error.message}`));
+        }
         void prepareAhead({ folderId, answer, skip, decisions: state.triageDecisions, emailed: await emailedAddresses(), cacheScope, options: prepOptions, profile })
           .catch((error) => console.warn(`[triage] prepare ahead: ${error.message}`));
         sendJson(response, 200, {

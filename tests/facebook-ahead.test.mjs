@@ -53,3 +53,11 @@ test("агент шукає лише з профілів, які дав влас
   assert.deepEqual(facebookSearchProfiles(rows, "").map((row) => row.name), ["fb 1", "fb 2", "Fb3 gulajpoleamis@gmail.com stelemind"], "порожнє налаштування — ті самі три");
   assert.deepEqual(facebookSearchProfiles(rows, "23754C1C-9938-47cb-82d2-d199dad22a29, fb 2").map((row) => row.name), ["fb 2", "BC - BetBeast 1"]);
 });
+
+test("картка «Головної» не чекає запису стану на диск через пошук Facebook (суддя 11.12)", async () => {
+  const { readFile } = await import("node:fs/promises");
+  const source = await readFile(new URL("../server.mjs", import.meta.url), "utf8");
+  const route = source.slice(source.indexOf("пошук ставиться сам, без кнопки, для цієї людини першою"), source.indexOf("void prepareAhead({ folderId, answer"));
+  assert.ok(route.includes("queueTriageFacebook"), "пошук для відкритої картки ставиться");
+  assert.doesNotMatch(route, /await\s+(queueTriageFacebook|writePersistentWorkspaceState)/, "відповідь картки не чекає ні черги, ні запису стану");
+});
