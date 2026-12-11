@@ -57,7 +57,9 @@ export function queueLookup(store, { contactId, person, by = "", force = false }
   const id = clean(contactId);
   const existing = store.items.find((row) => row.contactId === id && (row.state === "queued" || row.state === "running"));
   if (existing) return { item: existing, reused: true };
-  const fresh = store.items.find((row) => row.contactId === id && row.state === "done" && now - new Date(row.finishedAt) < REUSE_MS);
+  // Готовий результат з наших акаунтів Facebook в Anty (до 10.12) не береться: 09.12 ці акаунти Facebook
+  // заблокував, а їхні «збігів нема» не перевірені. Свіжий лише той, що шукав Apify (таск c25283f7).
+  const fresh = store.items.find((row) => row.contactId === id && row.state === "done" && row.result?.searched?.via === "apify" && now - new Date(row.finishedAt) < REUSE_MS);
   if (fresh && !force) return { item: fresh, reused: true };
   const item = {
     id: `fb_${now.getTime().toString(36)}${Math.random().toString(36).slice(2, 7)}`,

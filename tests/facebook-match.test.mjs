@@ -116,10 +116,20 @@ test("черга: одна людина — один активний пошук
   assert.equal(job.id, first.item.id);
   assert.equal(job.state, "running");
   assert.equal(claimNext(store), null);
-  finishLookup(store, job.id, { result: { found: null, possible: [], ambiguous: false, searched: { candidates: 0 }, note: "" } });
+  finishLookup(store, job.id, { result: { found: null, possible: [], ambiguous: false, searched: { candidates: 0, via: "apify" }, note: "" } });
   assert.equal(queueLookup(store, { contactId: "c1", person: {} }).reused, true);
   const again = queueLookup(store, { contactId: "c1", person: personFromContact(contact), force: true });
   assert.equal(again.reused, false);
+});
+
+test("черга: готовий результат з наших акаунтів Facebook (не Apify) не береться, пошук ставиться заново", () => {
+  const store = emptyLookups();
+  const { item } = queueLookup(store, { contactId: "c3", person: {} });
+  claimNext(store);
+  finishLookup(store, item.id, { result: { found: null, possible: [], ambiguous: false, searched: { profile: "fb 1", candidates: 8 }, note: "Збігів за іменем нема." }, profile: "fb 1" });
+  const again = queueLookup(store, { contactId: "c3", person: {} });
+  assert.equal(again.reused, false);
+  assert.notEqual(again.item.id, item.id);
 });
 
 test("черга: завислий пошук повертається вдруге, а далі стає «не вийшло»", () => {
