@@ -2129,7 +2129,9 @@ async function handleApi(request, response, url) {
   }
 
   if (request.method === "GET" && url.pathname === "/api/state") {
-    sendJson(response, 200, publicState());
+    // ?lite=1 — для самої сторінки (Павло 11.12: «перезапуск триває дуже довго»): інтерфейс не читає з цієї
+    // відповіді ні лідів, ні рядків витрат, а це 3,5 МБ із 3,9 і 1,7 с передачі на кожне перезавантаження.
+    sendJson(response, 200, publicState({ lite: url.searchParams.get("lite") === "1" }));
     return;
   }
 
@@ -6992,7 +6994,7 @@ function nonSecretIntegrationSettings(settings = {}) {
 
 let publicInteractionGroups = null;
 
-function publicState() {
+function publicState({ lite = false } = {}) {
   const previousGroups = publicInteractionGroups;
   try {
     publicInteractionGroups = new Map();
@@ -7047,7 +7049,7 @@ function publicState() {
       selectedProductId: state.selectedProductId,
       selectedProduct,
       mcpSync: state.mcpSync,
-      prospects: state.prospects.map((prospect) => {
+      prospects: lite ? [] : state.prospects.map((prospect) => {
         const hasResearchForProduct = hasProductResearchForProspect(prospect, selectedProduct);
         const analysis = hasResearchForProduct
           ? analyzeLead(prospect, selectedProduct)
@@ -7071,7 +7073,7 @@ function publicState() {
       interactions: state.interactions,
       followUpTasks: state.followUpTasks,
       aiActions: state.aiActions.slice(0, 25),
-      usage: state.usage,
+      usage: lite ? [] : state.usage,
       usageSummary,
       events: state.events.slice(0, 12)
     };

@@ -43,3 +43,20 @@ test("позначка «прочитано» й прив'язка контак�
   assert.match(body("markContact"), /forgetThreadList\(\)/);
   assert.match(source, /cachedAnswer\(`threads\|\$\{accountId \|\| "\*"\}`[\s\S]{0,400}\{ everyWrite: false \}\)/);
 });
+
+test("сторінка бере легкий /api/state: без лідів і рядків витрат, яких інтерфейс не читає (3,5 МБ із 3,9)", async () => {
+  const core = await readFile(new URL("../app/core.js", import.meta.url), "utf8");
+  assert.match(core, /api\("\/api\/state\?lite=1"\)/);
+  assert.doesNotMatch(core, /api\("\/api\/state"\)/);
+  const server = await readFile(new URL("../server.mjs", import.meta.url), "utf8");
+  assert.match(server, /publicState\(\{ lite: url\.searchParams\.get\("lite"\) === "1" \}\)/);
+  assert.match(server, /prospects: lite \? \[\] : state\.prospects\.map/);
+  assert.match(server, /usage: lite \? \[\] : state\.usage,/);
+  // Інтерфейс справді не читає їх зі стану.
+  const { readdir } = await import("node:fs/promises");
+  const files = ["app/core.js", "app/main.js", ...(await readdir(new URL("../app/screens/", import.meta.url))).filter((name) => name.endsWith(".js")).map((name) => `app/screens/${name}`)];
+  for (const file of files) {
+    const text = await readFile(new URL(`../${file}`, import.meta.url), "utf8");
+    assert.doesNotMatch(text, /state\??\.(prospects|usage)\b/, file);
+  }
+});

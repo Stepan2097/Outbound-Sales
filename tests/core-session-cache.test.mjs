@@ -39,7 +39,7 @@ test("boot establishes user/workspace cache scope before opening screens with on
       : { prospects: [] });
   });
   await h.get("bootApplication")();
-  assert.deepEqual(requests, ["/api/auth/status", "/api/state"]);
+  assert.deepEqual(requests, ["/api/auth/status", "/api/state?lite=1"]);
   assert.deepEqual(JSON.parse(h.openedScopes[0]), ["https://workspace.example", "w-1", "u-1", "seller"]);
   assert.equal(h.renders(), 1);
 });

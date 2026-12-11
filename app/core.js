@@ -161,7 +161,8 @@ export async function api(path, options = {}) {
 }
 
 async function refresh() {
-  state = await api("/api/state");
+  // Легка відповідь: ліди й рядки витрат інтерфейс бере зі своїх екранів, не звідси (11.12).
+  state = await api("/api/state?lite=1");
   render();
 }
 
