@@ -9,6 +9,7 @@
 // ESP з усіма перевірками (/api/esp/send-one). Сервер: /api/triage/*.
 
 import { api, escapeAttr, escapeHtml, refreshIcons } from "../core.js";
+import { getCacheScope } from "../cache.js";
 // Продукт для текстів — картки «Смислів» (16.10), як і в кампаніях.
 import { loadPitchProducts, pitchProducts } from "../pitch-products.js";
 import { pitchProductChoices } from "../pitch-options.js";
@@ -66,6 +67,50 @@ function save(key, value) {
 const rootEl = () => document.getElementById("triageRoot");
 const shortDate = (iso) => (iso ? new Date(iso).toLocaleDateString("uk-UA", { day: "2-digit", month: "2-digit", year: "2-digit" }) : "");
 
+// «Головна» переживає перезавантаження (Павло 11.12: «після перезавантаження зникає людина з якою я
+// взаємодіяв … дивися ширше»): місце в папці, кого пропустили, і виправлені руками тексти картки.
+// Те саме місце в папці дає ту саму людину, доки її не розібрали.
+const TRIAGE_KEY = "outbound.triage.v1";
+let triageSaved = null;
+try { triageSaved = JSON.parse(window.localStorage.getItem(TRIAGE_KEY) || "null"); } catch { triageSaved = null; }
+let triageApplied = false;
+
+function applySavedTriage() {
+  if (triageApplied) return;
+  triageApplied = true;
+  const saved = triageSaved;
+  if (!saved || typeof saved !== "object" || (saved.scope && saved.scope !== getCacheScope())) { triageSaved = null; return; }
+  if (saved.folderId && saved.folderId === triage.folderId) {
+    triage.cursor = Number(saved.cursor) || 0;
+    triage.skip = Array.isArray(saved.skip) ? saved.skip.map(String).slice(-300) : [];
+  }
+}
+
+function persistTriage() {
+  if (triageSaved && !triageApplied) return;
+  try {
+    const contactId = triage.item?.contact?.id ? String(triage.item.contact.id) : "";
+    // Тексти — лише виправлені руками і лише цієї людини: модельні прийдуть із сервера самі.
+    const texts = contactId && triage.dirty.size ? { contactId, fields: Object.fromEntries([...triage.dirty].map((field) => [field, triage.texts[field] || ""])) } : null;
+    window.localStorage.setItem(TRIAGE_KEY, JSON.stringify({
+      scope: getCacheScope(), folderId: triage.folderId, cursor: triage.cursor, skip: triage.skip.slice(-300),
+      texts: texts || (triageSaved?.texts && triageSaved.texts.contactId === contactId ? triageSaved.texts : null)
+    }));
+  } catch { /* без сховища — без збереження */ }
+}
+
+/** Виправлене руками до перезавантаження повертається в поля тієї самої людини. */
+function restoreSavedTexts(contactId) {
+  const texts = triageSaved?.texts;
+  if (!texts || texts.contactId !== String(contactId || "")) return;
+  for (const [field, value] of Object.entries(texts.fields || {})) {
+    if (!["linkedin", "subject", "body"].includes(field)) continue;
+    triage.texts[field] = String(value);
+    triage.dirty.add(field);
+  }
+  triageSaved = { ...triageSaved, texts: null };
+}
+
 function readSavedFolder() {
   try { return window.localStorage.getItem(FOLDER_KEY) || ""; } catch { return ""; }
 }
@@ -103,6 +148,7 @@ export async function openTriage() {
     renderTriage();
   });
   void loadRecent();
+  applySavedTriage();
   if (triage.folderId && !triage.item) await loadNext();
   else renderTriage();
 }
@@ -167,6 +213,7 @@ async function loadNext() {
     triage.prep = item.prep || null;
     triage.facebook = item.facebook || null;
     fillTexts(item);
+    restoreSavedTexts(item.contact?.id);
     tickConfirmed(true);
   } catch (error) {
     triage.item = null;
@@ -821,6 +868,7 @@ function cardHtml(item) {
 }
 
 export function renderTriage() {
+  persistTriage();
   const root = rootEl();
   if (!root) return;
   const item = triage.item;
@@ -1138,6 +1186,7 @@ root?.addEventListener("input", (event) => {
   const field = event.target.dataset?.triageText;
   if (field) {
     triage.texts[field] = event.target.value; triage.dirty.add(field);
+    persistTriage();
     if (field === "linkedin") { triage.uk.for = ""; scheduleTranslation("en"); }
   }
 });
