@@ -789,7 +789,10 @@ void crmProfilesByEmail().catch(() => {});
 // інтерфейс має літати»): метод, шлях без параметрів, статус і час. Лише час — без даних і людей.
 const SLOW_REQUEST_MS = Number(process.env.SLOW_REQUEST_MS || 700);
 // Requests that write nothing a screen shows: they leave the kept answers as they are.
-const NOT_A_CHANGE = new Set(["/api/account/heartbeat", "/api/today/translate", "/api/auth/status"]);
+// Чернетки від моделі теж не зміна (Павло 11.12: «сторінка Workspace довго завантажується після перезавантаження»):
+// Workspace сам просить чернетку для першої розмови щоразу, як відкривається, і цей POST викидав кеш усіх
+// екранів, тож список розмов складався заново, до 3 с.
+const NOT_A_CHANGE = new Set(["/api/account/heartbeat", "/api/today/translate", "/api/auth/status", "/api/today/draft", "/api/warmup/first-messages/draft"]);
 
 // Список запитів порталу для MCP-інструмента portal_routes: читається з коду маршрутів один раз.
 let portalRouteList = null;
