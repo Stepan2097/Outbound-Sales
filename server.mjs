@@ -1866,6 +1866,35 @@ async function handleApi(request, response, url) {
         return;
       }
 
+      // «Це та людина» (Павло 11.12: «тут треба додати кнопку це та людина … щоб зявилося вікно і згенерувався
+      // текст для цієї людини»): людина сама підтверджує одного з можливих профілів Facebook. Профіль іде в базу
+      // (лише коли там порожньо), пошук стає «знайдено», і модель пише перше повідомлення в Messenger.
+      if (request.method === "POST" && url.pathname === "/api/triage/facebook-confirm") {
+        const body = await readJson(request);
+        const contact = await readContact(cleanText(body.contactId || ""), { cacheScope, fresh: true });
+        if (!contact) { sendJson(response, 404, { error: "Контакт не знайдено в базі." }); return; }
+        const lookup = findFacebookLookup(state.facebookLookups, { contactId: String(contact.id) });
+        const picked = (lookup?.result?.possible || []).find((row) => row.url === cleanText(body.url || ""));
+        if (!picked) { sendJson(response, 400, { error: "Цього профілю немає серед можливих: оновіть картку." }); return; }
+        lookup.result = { ...lookup.result, found: { ...picked, factors: [...(picked.factors || []), { text: `підтвердив ${profile.email}` }] }, possible: lookup.result.possible.filter((row) => row !== picked), ambiguous: false };
+        const saved = await saveFacebookToCrm(contact.id, picked);
+        await logWork(profile, { action: "enriched", contactId: contact.id, name: contact.name, detail: `Facebook підтверджено: ${picked.url}` });
+        await writePersistentWorkspaceState();
+        sendJson(response, 200, { success: true, saved, known: saved ? picked.url : knownFacebook(contact) || picked.url, lookup: facebookLookupView(lookup) });
+        return;
+      }
+      if (request.method === "POST" && url.pathname === "/api/triage/facebook-draft") {
+        const body = await readJson(request);
+        const contact = await readContact(cleanText(body.contactId || ""), { cacheScope, fresh: true });
+        if (!contact) { sendJson(response, 404, { error: "Контакт не знайдено в базі." }); return; }
+        try {
+          sendJson(response, 200, { success: true, draft: await facebookDraft(contact, { productId: cleanText(body.productId || ""), language: cleanText(body.language || ""), facebookName: cleanText(body.name || "") }) });
+        } catch (error) {
+          sendJson(response, 502, { error: `Модель не написала текст: ${error.message}` });
+        }
+        return;
+      }
+
       // «Про компанію»: the company researched once (sites, news, apps — the
       // dossier the rest of the app keeps per company), and a short brief by
       // the connected model. A colleague at the same company is read from it.
@@ -4386,6 +4415,44 @@ function prepareTriageContact(contactId, options = {}, { redraft = false, cacheS
     job.finishedAt = new Date().toISOString();
   });
   return job;
+}
+
+/**
+ * Перше повідомлення в Facebook Messenger людині з картки «Головної» (11.12). Ті самі джерела, що й лист
+ * чи LinkedIn: запис контакту, зібране про компанію, продукт і правила письма команди; готовий текст для
+ * LinkedIn — за зразок, щоб людина не отримала дві різні історії. Без моделі — помилка, не вигадка.
+ */
+async function facebookDraft(contact, { productId = "", language = "", facebookName = "" } = {}) {
+  if (!liveAiReady()) throw new Error("модель не підключена");
+  const saved = state.contactDrafts[String(contact.id)] || null;
+  const product = draftProduct(productId || saved?.productId || "");
+  const code = normalizeLanguage(language || saved?.language || "en");
+  const rules = effectiveRules(state.writingRules);
+  const { data, run } = await callOpenRouterJson({
+    model: outreachModelForProfile("balanced"),
+    taskType: "SEQUENCE_GENERATION",
+    profile: "balanced",
+    maxTokens: 700,
+    messages: [
+      {
+        role: "system",
+        content: "You write one first message for Facebook Messenger from a salesperson to a person they found on Facebook. Return only strict JSON: {\"text\": string}. Plain text, 2–4 short sentences, no subject, no links unless the product says to send one, no greeting clichés, no compliments, no request for a call. Say briefly why you are writing to them on Facebook (you saw their work on LinkedIn). Never invent a fact about the person or the company: the contact record, the research and the product are the only sources. Follow the team's writing rules over your own habits."
+      },
+      {
+        role: "user",
+        content: JSON.stringify({
+          language: code,
+          person: { name: contact.name, facebookName: facebookName || null, title: contact.position, company: contact.company, location: contact.country, notes: contact.description || null },
+          product: productForPrompt(product, contact.company || ""),
+          linkedinDraftForReference: saved?.linkedin?.body || null,
+          sellerRules: rules.linkedin?.text || null
+        })
+      }
+    ]
+  });
+  const text = String(data?.text || "").trim();
+  if (!text) throw new Error("порожня відповідь");
+  return { text, model: run.modelUsed, language: code };
 }
 
 /** A workspace does not need last year's drafts, and the file they are saved in is read on every boot. */

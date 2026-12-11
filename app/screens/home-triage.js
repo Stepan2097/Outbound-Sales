@@ -491,8 +491,105 @@ function facebookHtml() {
   if (lookup.state === "failed") return `<div class="triage-facebook">${head} <span class="esp-notice is-bad">Не вийшло: ${escapeHtml(lookup.error || "агент не відповів")}</span> ${button("Спробувати ще раз", true)}</div>`;
   const factors = (rows) => (rows || []).map((row) => escapeHtml(row.text)).join("; ");
   if (lookup.found) return `<div class="triage-facebook is-found">${head} <a href="${escapeAttr(lookup.found.url)}" target="_blank" rel="noreferrer noopener">${escapeHtml(lookup.found.name)}</a> <span class="pill tone-good">підтверджено</span><p class="triage-muted">${factors(lookup.found.factors)}. Записано в базу.</p></div>`;
-  const possible = (lookup.possible || []).map((row) => `<li><a href="${escapeAttr(row.url)}" target="_blank" rel="noreferrer noopener">${escapeHtml(row.name)}</a> <span class="triage-muted">— ${escapeHtml(row.why)}${row.factors?.length ? `: ${factors(row.factors)}` : ""}</span></li>`).join("");
+  // «Це та людина» (Павло 11.12): людина сама підтверджує профіль — він іде в базу, і відкривається вікно з текстом.
+  const possible = (lookup.possible || []).map((row) => `<li><a href="${escapeAttr(row.url)}" target="_blank" rel="noreferrer noopener">${escapeHtml(row.name)}</a> <span class="triage-muted">— ${escapeHtml(row.why)}${row.factors?.length ? `: ${factors(row.factors)}` : ""}</span> <button type="button" class="text-button" data-triage-fb-pick="${escapeAttr(row.url)}" data-name="${escapeAttr(row.name)}"><i data-lucide="user-check"></i><span>Це та людина</span></button></li>`).join("");
   return `<div class="triage-facebook">${head} <span class="triage-muted">Не знайдено.${lookup.ambiguous ? " Є кілька однаково схожих профілів." : ""} ${escapeHtml(lookup.note || "")}</span> ${button("Шукати ще раз", true)}${possible ? `<details class="triage-enrich-more"><summary>Можливі, але не підтверджені (${(lookup.possible || []).length})</summary><ul>${possible}</ul></details>` : ""}</div>`;
+}
+
+// ── «Це та людина»: профіль Facebook підтверджено, текст для Messenger (Павло 11.12) ──────────────────
+// Вікно живе поза карткою: картка перемальовується, а вікно з текстом, який людина правит, лишається.
+
+const fbDraft = { contactId: "", url: "", name: "", text: "", model: "", busy: "", error: "", copied: false };
+
+async function pickFacebook(url, name) {
+  const contact = triage.item?.contact;
+  if (!contact || fbDraft.busy) return;
+  Object.assign(fbDraft, { contactId: String(contact.id), url, name, text: "", model: "", busy: "confirm", error: "", copied: false });
+  showFacebookDialog();
+  try {
+    const answer = await api("/api/triage/facebook-confirm", { method: "POST", body: JSON.stringify({ contactId: contact.id, url }) });
+    if (String(triage.item?.contact?.id) === fbDraft.contactId) {
+      const known = answer.known || url;
+      triage.facebook = { known, lookup: answer.lookup || null };
+      triage.item.contact.custom_fields = { ...(triage.item.contact.custom_fields || {}), facebook: known };
+      renderTriage();
+    }
+  } catch (error) {
+    Object.assign(fbDraft, { busy: "", error: error.message || "Не вдалося записати профіль." });
+    return showFacebookDialog();
+  }
+  fbDraft.busy = "";
+  await writeFacebookText();
+}
+
+async function writeFacebookText() {
+  if (fbDraft.busy) return;
+  Object.assign(fbDraft, { busy: "draft", error: "", copied: false });
+  showFacebookDialog();
+  try {
+    const { draft } = await api("/api/triage/facebook-draft", {
+      method: "POST",
+      body: JSON.stringify({ contactId: fbDraft.contactId, productId: triage.productId || "", language: triage.language, name: fbDraft.name })
+    });
+    Object.assign(fbDraft, { text: draft?.text || "", model: draft?.model || "" });
+  } catch (error) {
+    fbDraft.error = error.message || "Модель не написала текст.";
+  }
+  fbDraft.busy = "";
+  showFacebookDialog();
+}
+
+function facebookDialogHtml() {
+  const status = fbDraft.busy === "confirm" ? "Записуємо профіль у базу…"
+    : fbDraft.busy === "draft" ? "Модель пише текст…"
+      : fbDraft.error ? "" : "Профіль записано в базу. Перевірте текст і надішліть у Messenger.";
+  return `<form method="dialog" class="acc-dialog-head">
+      <div>
+        <h2>Повідомлення у Facebook</h2>
+        <p class="acc-muted"><a href="${escapeAttr(fbDraft.url)}" target="_blank" rel="noreferrer noopener">${escapeHtml(fbDraft.name || fbDraft.url)}</a></p>
+      </div>
+      <button class="icon-button" value="close" aria-label="Закрити"><i data-lucide="x"></i></button>
+    </form>
+    <div class="triage-fb-body">
+      ${status ? `<p class="triage-muted" role="status">${status}</p>` : ""}
+      ${fbDraft.error ? `<p class="esp-notice is-bad">${escapeHtml(fbDraft.error)}</p>` : ""}
+      <textarea id="triageFbText" rows="7" placeholder="Текст з'явиться тут" ${fbDraft.busy ? "disabled" : ""}>${escapeHtml(fbDraft.text)}</textarea>
+      <div class="triage-fb-actions">
+        <button type="button" class="primary-button" data-fb-dialog="send" ${fbDraft.busy || !fbDraft.text.trim() ? "disabled" : ""}><i data-lucide="${fbDraft.copied ? "check" : "send"}"></i><span>${fbDraft.copied ? "Скопійовано, Facebook відкрито" : "Скопіювати й відкрити Facebook"}</span></button>
+        <button type="button" class="text-button" data-fb-dialog="redraft" ${fbDraft.busy ? "disabled" : ""}><i data-lucide="refresh-cw"></i><span>Написати ще раз</span></button>
+      </div>
+      ${fbDraft.model ? `<p class="triage-muted">Модель: ${escapeHtml(fbDraft.model)}</p>` : ""}
+    </div>`;
+}
+
+function showFacebookDialog() {
+  let dialog = document.getElementById("triageFbDialog");
+  if (!dialog) {
+    dialog = document.createElement("dialog");
+    dialog.id = "triageFbDialog";
+    dialog.className = "acc-dialog triage-fb-dialog";
+    document.body.append(dialog);
+    dialog.addEventListener("input", (event) => {
+      if (event.target.id === "triageFbText") fbDraft.text = event.target.value;
+      const send = dialog.querySelector('[data-fb-dialog="send"]');
+      if (send) send.disabled = Boolean(fbDraft.busy) || !fbDraft.text.trim();
+    });
+    dialog.addEventListener("click", (event) => {
+      const button = event.target.closest("[data-fb-dialog]");
+      if (!button) return;
+      if (button.dataset.fbDialog === "redraft") return void writeFacebookText();
+      if (button.dataset.fbDialog === "send") {
+        // Надсилає людина сама: Facebook не дає писати за неї. Текст — у буфері, профіль — у новій вкладці.
+        void navigator.clipboard?.writeText(fbDraft.text).catch(() => {});
+        window.open(fbDraft.url, "_blank", "noopener");
+        fbDraft.copied = true;
+        showFacebookDialog();
+      }
+    });
+  }
+  dialog.innerHTML = facebookDialogHtml();
+  refreshIcons(dialog);
+  if (!dialog.open) dialog.showModal();
 }
 
 /** Поки агент шукає, раз на 8 секунд питаємо, як іде: без перемальовування всієї картки, коли нічого не змінилось. */
@@ -1048,6 +1145,7 @@ root?.addEventListener("click", (event) => {
   const button = event.target.closest("button");
   if (!button) return;
   if (button.dataset.triageSendLinkedin) return void sendLinkedin(button.dataset.triageSendLinkedin);
+  if (button.dataset.triageFbPick) return void pickFacebook(button.dataset.triageFbPick, button.dataset.name || "");
   if (button.dataset.triagePath) {
     const key = button.dataset.triagePath;
     return void import("./work.js").then((module) => module.openWorkContact(key));

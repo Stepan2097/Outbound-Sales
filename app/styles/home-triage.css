@@ -951,3 +951,9 @@
 .triage-facebook .triage-enrich-more {
   flex-basis: 100%;
 }
+
+/* «Це та людина» → вікно з текстом для Messenger (11.12) */
+.triage-fb-dialog { width: min(560px, calc(100vw - 32px)); }
+.triage-fb-body { display: grid; gap: 10px; }
+.triage-fb-body textarea { width: 100%; box-sizing: border-box; resize: vertical; font: inherit; }
+.triage-fb-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
