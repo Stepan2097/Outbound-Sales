@@ -145,10 +145,23 @@ function zoneFormat(zone) {
   return zoneFormats.get(zone);
 }
 
+// Та сама хвилина в тій самій зоні — та сама відповідь. Прогрів рахує день кожного свого запису журналу
+// на кожному такті (11.12: десятки тисяч розборів дати за раз, сервер стояв).
+const localMinutes = new Map();
+
 export function localTime(instant, zone) {
+  const ms = new Date(instant).getTime();
+  const key = `${zone}|${Math.floor(ms / 60_000)}`;
+  const kept = localMinutes.get(key);
+  if (kept) return { ...kept };
   const parts = Object.fromEntries(zoneFormat(zone).formatToParts(instant).map((part) => [part.type, part.value]));
   const weekday = { Mon: 1, Tue: 2, Wed: 3, Thu: 4, Fri: 5, Sat: 6, Sun: 7 }[parts.weekday];
-  return { weekday, hour: Number(parts.hour), minute: Number(parts.minute), date: `${parts.year}-${parts.month}-${parts.day}` };
+  const value = { weekday, hour: Number(parts.hour), minute: Number(parts.minute), date: `${parts.year}-${parts.month}-${parts.day}` };
+  if (Number.isFinite(ms)) {
+    if (localMinutes.size >= 200_000) localMinutes.clear();
+    localMinutes.set(key, value);
+  }
+  return { ...value };
 }
 
 /**

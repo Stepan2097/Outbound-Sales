@@ -49,13 +49,18 @@ export function domainKey(value) {
 // journal each time held the portal's one thread for seconds (03.11: 26 of 150 s
 // of CPU) — the LinkedIn agents' calls timed out behind it.
 let folded = null;
+const REGISTRY_TYPE = /^(domain|sender)\./;
 
 /** The registry as of now: every domain and sender with its state and its own history. */
 export async function registry() {
   const entries = await allEntries();
-  const last = entries.at(-1);
-  const key = `${entries.length}:${last?.seq ?? 0}:${last?.hash ?? ""}`;
-  if (folded?.key !== key) folded = { key, value: foldRegistry(entries) };
+  // Лише записи про домени й скриньки міняють реєстр. Прогрів пише в журнал щохвилини, і ключ за
+  // останнім записом журналу перескладав увесь реєстр (36 тис. записів) майже на кожен виклик:
+  // 11.12 на проді це тримало сервер до 1,5 с, і Workspace перезавантажувався довго.
+  const own = entries.filter((entry) => REGISTRY_TYPE.test(entry.type || ""));
+  const last = own.at(-1);
+  const key = `${own.length}:${last?.seq ?? 0}:${last?.hash ?? ""}`;
+  if (folded?.key !== key) folded = { key, value: foldRegistry(own) };
   // A copy: callers add to what they get (tags, checks), and the next caller must not see it.
   return structuredClone(folded.value);
 }

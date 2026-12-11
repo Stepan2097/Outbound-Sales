@@ -50,13 +50,24 @@ const zoneFormat = new Intl.DateTimeFormat("en-CA", {
   hour: "2-digit", minute: "2-digit", hourCycle: "h23", weekday: "short"
 });
 
+// Розбір хвилини в київський час — найдорожче в списку розмов (Павло 11.12: «сторінка Workspace довго
+// завантажується»: на проді 1,3 с CPU з кожних 3,3 с складання списку, сервер стояв). Хвилина та сама —
+// відповідь та сама: повідомлення одного читання мають один час читання.
+const zoneMinutes = new Map();
+
 function zoneParts(ms) {
-  const parts = Object.fromEntries(zoneFormat.formatToParts(new Date(ms)).map((part) => [part.type, part.value]));
-  return {
+  const minute = Math.floor(ms / 60_000);
+  const kept = zoneMinutes.get(minute);
+  if (kept) return kept;
+  const parts = Object.fromEntries(zoneFormat.formatToParts(new Date(minute * 60_000)).map((part) => [part.type, part.value]));
+  const value = Object.freeze({
     year: Number(parts.year), month: Number(parts.month), day: Number(parts.day),
     hour: Number(parts.hour), minute: Number(parts.minute),
     weekday: ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"].indexOf(parts.weekday)
-  };
+  });
+  if (zoneMinutes.size >= 200_000) zoneMinutes.clear();
+  zoneMinutes.set(minute, value);
+  return value;
 }
 
 /** The Kyiv calendar day of a moment, as `YYYY-MM-DD`. */

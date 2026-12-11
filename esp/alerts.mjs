@@ -100,7 +100,12 @@ function campaignFinding(campaign, enrollments, entries) {
 }
 
 /** What should be paused now, and why. Nothing is changed here. */
-export function reviewAlerts({ entries, senders, campaigns, enrollmentsOf, now = new Date() }) {
+// Перевіркам потрібні лише листи, відмови й сигнали скриньок. Журнал на 80 % з прогріву (11.12: 36 тис.
+// записів), і кожна скринька тричі проходила його весь — сервер стояв до 1,5 с.
+const ALERT_TYPES = new Set(["message.sent", "message.bounced", "message.failed", "sender.alert", "esp.alert"]);
+
+export function reviewAlerts({ entries: all, senders, campaigns, enrollmentsOf, now = new Date() }) {
+  const entries = all.filter((entry) => ALERT_TYPES.has(entry.type));
   const actions = [];
   for (const sender of senders) {
     if (sender.status !== "active") continue;
