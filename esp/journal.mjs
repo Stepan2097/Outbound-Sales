@@ -292,6 +292,11 @@ export async function allEntries() {
   return [...(await load()).entries];
 }
 
+/** The same events without a copy — only for a reader that never changes them (esp/registry.mjs, called hundreds of times a tick). */
+export async function readEntries() {
+  return (await load()).entries;
+}
+
 /** Whether the file is the chain it claims to be, and where it is not. */
 export async function verify() {
   // Read from disk, not from memory — but only once nothing is half-written.

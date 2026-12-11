@@ -1,6 +1,6 @@
 import { resolve4, resolveMx, resolveTxt } from "node:dns/promises";
 
-import { allEntries, append, contactKey } from "./journal.mjs";
+import { append, contactKey, readEntries } from "./journal.mjs";
 import { RAMP_LIMITS, SENDER_DAILY_CAP, rampStageOf } from "./limits.mjs";
 
 /**
@@ -50,14 +50,29 @@ export function domainKey(value) {
 // of CPU) — the LinkedIn agents' calls timed out behind it.
 let folded = null;
 const REGISTRY_TYPE = /^(domain|sender)\./;
+let scanned = { length: 0, lastSeq: null, own: [] };
+
+function registryEntries(entries) {
+  const continues = scanned.length > 0 && entries.length >= scanned.length && entries[scanned.length - 1]?.seq === scanned.lastSeq;
+  if (!continues) scanned = { length: 0, lastSeq: null, own: [] };
+  if (entries.length === scanned.length) return scanned.own;
+  const own = scanned.own.slice();
+  for (let at = scanned.length; at < entries.length; at += 1) {
+    if (REGISTRY_TYPE.test(entries[at].type || "")) own.push(entries[at]);
+  }
+  scanned = { length: entries.length, lastSeq: entries.at(-1)?.seq ?? null, own };
+  return own;
+}
 
 /** The registry as of now: every domain and sender with its state and its own history. */
 export async function registry() {
-  const entries = await allEntries();
+  const entries = await readEntries();
   // Лише записи про домени й скриньки міняють реєстр. Прогрів пише в журнал щохвилини, і ключ за
   // останнім записом журналу перескладав увесь реєстр (36 тис. записів) майже на кожен виклик:
   // 11.12 на проді це тримало сервер до 1,5 с, і Workspace перезавантажувався довго.
-  const own = entries.filter((entry) => REGISTRY_TYPE.test(entry.type || ""));
+  // Реєстр питають сотні разів за такт розсилки: журнал проглядається лише від місця, де зупинились
+  // минулого разу, а не весь щоразу (перший варіант 11.12 фільтрував весь — і стояв до 4,7 с).
+  const own = registryEntries(entries);
   const last = own.at(-1);
   const key = `${own.length}:${last?.seq ?? 0}:${last?.hash ?? ""}`;
   if (folded?.key !== key) folded = { key, value: foldRegistry(own) };
