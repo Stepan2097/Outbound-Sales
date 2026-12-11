@@ -419,7 +419,7 @@ const today = {
   translation: { open: false, for: "", text: "", loading: false, error: "" },
   // Акаунт і пошук — так само, як в «Усіх розмовах» (19.10, В1). Порожньо — усі акаунти.
   account: "", search: "",
-  selected: "", detail: null, detailError: "", detailLoading: false,
+  selected: "", restoreSelected: "", detail: null, detailError: "", detailLoading: false,
   draftLoading: false, draftNote: "", sending: false, notice: "", tone: "", text: "", textFor: "",
   // Ненадіслані тексти по пінгах: перехід до іншого ліда зберігає мовчки, без питання (таск 85ea1e97).
   drafts: new Map(),
@@ -434,6 +434,11 @@ const today = {
   // Коли нагадувати тим, хто мовчить (власник 20.10: «зробити ці поля редагованими»).
   stepsOpen: false, steps: null, stepsDraft: { cold: [], warm: [] }, canEditSteps: false, stepsLaterDays: 30, stepsSaving: false, stepsError: "", stepsNote: ""
 };
+
+if (savedWorkspace) {
+  Object.assign(today, { account: savedWorkspace.account, search: savedWorkspace.search, blockFilter: savedWorkspace.blockFilter, restoreSelected: savedWorkspace.selected });
+  today.drafts = savedWorkspace.drafts;
+}
 
 const ORDINAL = ["Перший", "Другий", "Третій", "Четвертий", "П'ятий", "Шостий"];
 
@@ -513,6 +518,48 @@ async function saveSteps() {
   }
 }
 
+// Workspace переживає перезавантаження (Павло 11.12: «не зберігається сторінка … при перезавантажені воно
+// не може нічого збиватися особливо текст виправлений»): відкрита розмова, акаунт, фільтр, пошук і всі
+// ненадіслані тексти лежать у цьому браузері, поки їх не надіслали чи не стерли.
+const WORKSPACE_KEY = "outbound.workspace.v1";
+const DRAFT_KEEP_MS = 14 * 24 * 60 * 60 * 1000;
+
+function readWorkspace() {
+  try {
+    const saved = JSON.parse(window.localStorage.getItem(WORKSPACE_KEY) || "null");
+    if (!saved || typeof saved !== "object") return null;
+    const fresh = Object.entries(saved.drafts || {}).filter(([, row]) => row && typeof row.text === "string" && row.text.trim() && Date.now() - Number(row.at || 0) < DRAFT_KEEP_MS);
+    return {
+      selected: String(saved.selected || ""), account: String(saved.account || ""), search: String(saved.search || ""),
+      blockFilter: String(saved.blockFilter || ""), drafts: new Map(fresh.map(([pingId, row]) => [pingId, row.text])),
+      draftsAt: new Map(fresh.map(([pingId, row]) => [pingId, Number(row.at)]))
+    };
+  } catch {
+    return null;
+  }
+}
+
+const savedWorkspace = readWorkspace();
+const draftsAt = savedWorkspace?.draftsAt || new Map();
+
+function persistWorkspace() {
+  try {
+    const drafts = new Map(today.drafts);
+    if (today.textFor) {
+      if (today.text.trim()) drafts.set(today.textFor, today.text);
+      else drafts.delete(today.textFor);
+    }
+    const rows = {};
+    for (const [pingId, text] of [...drafts].slice(-200)) {
+      if (!draftsAt.has(pingId)) draftsAt.set(pingId, Date.now());
+      rows[pingId] = { text, at: draftsAt.get(pingId) };
+    }
+    window.localStorage.setItem(WORKSPACE_KEY, JSON.stringify({
+      selected: today.selected || today.restoreSelected, account: today.account, search: today.search, blockFilter: today.blockFilter, drafts: rows
+    }));
+  } catch { /* повне сховище чи приватний режим — працюємо без збереження */ }
+}
+
 function readScope() {
   try { return window.localStorage.getItem(SCOPE_KEY) === "all" ? "all" : "mine"; } catch { return "mine"; }
 }
@@ -571,6 +618,12 @@ async function openToday({ keepSelection = false } = {}) {
   // Вибраним лишається пінг, відкритий з розмови чи з Головної, — навіть «далі за планом».
   const known = [...items, ...(today.data?.later || [])];
   const first = (today.blockFilter === "silent" ? silentItems()[0] : today.blockFilter && today.data?.blocks?.[today.blockFilter]?.[0]) || items[0];
+  // Після перезавантаження — та сама розмова, що була відкрита, якщо вона ще в черзі.
+  if (today.restoreSelected && known.some((item) => item.pingId === today.restoreSelected)) {
+    today.selected = today.restoreSelected;
+    keepSelection = true;
+  }
+  today.restoreSelected = "";
   if (!keepSelection || !known.some((item) => item.pingId === today.selected)) today.selected = first?.pingId || "";
   render();
   // «Усі розмови» читають пінги лише заради кнопки «До роботи»: картку не відкриваємо —
@@ -1245,6 +1298,7 @@ function draftUsageHtml() {
 }
 
 function render() {
+  persistWorkspace();
   renderModeCounts();
   const host = root();
   if (!host) return;
@@ -1379,6 +1433,7 @@ document.addEventListener("input", (event) => {
   }
   if (event.target?.id === "todaySearch") {
     today.search = event.target.value;
+    persistWorkspace();
     // Лише список: поле пошуку не перемальовується, курсор лишається на місці.
     const queue = document.querySelector("#todayRoot .today-queue");
     if (queue) { queue.innerHTML = queueHtml(); refreshIcons(queue); }
@@ -1386,6 +1441,8 @@ document.addEventListener("input", (event) => {
   }
   if (event.target?.id === "todayText") {
     today.text = event.target.value;
+    if (today.textFor) draftsAt.set(today.textFor, Date.now());
+    persistWorkspace();
     // Поле стерли: чернетка з ChatGPT чи Claude теж прибирається, інакше повернеться наступного разу.
     const saved = today.detail?.draft;
     if (!today.text && saved?.kind === "mcp" && today.detail?.item) {
