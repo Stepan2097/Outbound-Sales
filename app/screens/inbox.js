@@ -9,7 +9,7 @@
 import {
   authState, escapeAttr, escapeHtml, onScreen, onWorkspaceEnter, refreshIcons, uaPlural
 } from "../core.js";
-import { onCacheReset } from "../cache.js";
+import { getCacheScope, onCacheReset } from "../cache.js";
 import {
   showContactCard
 } from "../screens/contacts.js";
@@ -25,6 +25,8 @@ onScreen("inbox", {
     if (warmupState.inbox.ready) renderWarmupInbox();
     await loadWarmupInbox();
     rememberWarmupInbox();
+    const reopen = applySavedInbox();
+    if (reopen && !pendingUnreadAccount && warmupState.inbox.openThreadKey === null) openWarmupThread(reopen.accountId, reopen.threadKey);
     openPendingUnread();
   }
 });
@@ -1054,6 +1056,46 @@ export function renderWarmupInbox() {
 
 /** Чернетки: що почали писати в кожній розмові і не надіслали. Ключ — акаунт і розмова. */
 const inboxDrafts = new Map();
+
+// «Усі розмови» переживають перезавантаження так само, як «До роботи» (Павло 11.12: «після перезавантаження
+// зникає людина з якою я взаємодіяв»): відкрита розмова і ненадіслані відповіді лежать у браузері,
+// прив'язані до того, хто увійшов.
+const INBOX_KEY = "outbound.inbox.v1";
+const INBOX_DRAFT_KEEP_MS = 14 * 24 * 60 * 60 * 1000;
+let inboxSaved = null;
+try { inboxSaved = JSON.parse(globalThis.localStorage?.getItem(INBOX_KEY) || "null"); } catch { inboxSaved = null; }
+let inboxApplied = false;
+const inboxDraftsAt = new Map();
+
+function applySavedInbox() {
+  if (inboxApplied) return null;
+  inboxApplied = true;
+  const saved = inboxSaved;
+  if (!saved || typeof saved !== "object" || (saved.scope && saved.scope !== getCacheScope())) return null;
+  for (const [key, row] of Object.entries(saved.drafts || {})) {
+    if (!row || typeof row.text !== "string" || !row.text.trim() || Date.now() - Number(row.at || 0) > INBOX_DRAFT_KEEP_MS) continue;
+    if (!inboxDrafts.has(key)) inboxDrafts.set(key, row.text);
+    inboxDraftsAt.set(key, Number(row.at));
+  }
+  return saved.open && saved.open.accountId && saved.open.threadKey ? saved.open : null;
+}
+
+function persistInbox() {
+  if (inboxSaved && !inboxApplied) return;
+  try {
+    const inbox = warmupState.inbox;
+    const drafts = {};
+    for (const [key, text] of [...inboxDrafts].slice(-200)) {
+      if (!inboxDraftsAt.has(key)) inboxDraftsAt.set(key, Date.now());
+      drafts[key] = { text, at: inboxDraftsAt.get(key) };
+    }
+    globalThis.localStorage?.setItem(INBOX_KEY, JSON.stringify({
+      scope: getCacheScope(),
+      open: inbox.openThreadKey !== null ? { accountId: inbox.openAccountId, threadKey: inbox.openThreadKey } : null,
+      drafts
+    }));
+  } catch { /* сховище повне чи вимкнене — без збереження */ }
+}
 /** Розмова, для якої поле зараз показано, — щоб не перезаписувати чернетку, коли перемальовується та сама. */
 let inboxReplyKey = "";
 let inboxReplyBusy = false;
@@ -1383,6 +1425,7 @@ async function openWarmupThread(accountId, threadKey, { refresh = false } = {}) 
   const isCurrent = () => session === inboxSessionVersion && request === inboxOpenRequest && warmupThreadIsOpen(accountId, threadKey);
   inbox.openAccountId = accountId;
   inbox.openThreadKey = threadKey;
+  persistInbox();
   // Reloading the conversation that is already on the screen keeps showing it
   // until the new answer comes, instead of flashing «Відкриваємо розмову...».
   if (!refresh) inbox.open = null;
@@ -1437,6 +1480,7 @@ function closeWarmupThread() {
   inbox.open = null;
   inbox.openError = "";
   inbox.openBusy = false;
+  persistInbox();
   renderWarmupInbox();
 }
 
@@ -1583,6 +1627,8 @@ document.getElementById("warmupInboxReplyText")?.addEventListener("input", (even
   const key = `${inbox.openAccountId}|${inbox.openThreadKey}`;
   if (event.target.value) inboxDrafts.set(key, event.target.value);
   else inboxDrafts.delete(key);
+  inboxDraftsAt.set(key, Date.now());
+  persistInbox();
   // Поле стерли: чернетка з ChatGPT чи Claude теж прибирається, інакше повернеться наступного разу.
   if (!event.target.value && inbox.open?.draft) {
     const { openAccountId: accountId, openThreadKey: threadKey } = inbox;

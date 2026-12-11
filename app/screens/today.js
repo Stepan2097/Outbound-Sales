@@ -15,7 +15,7 @@
 // закриває цей і ставить наступний (через 3 робочі дні).
 
 import { api, escapeAttr, escapeHtml, keepScroll, onScreen, refreshIcons, uaPlural } from "../core.js";
-import { onCacheReset, recallScreen, rememberScreen } from "../cache.js";
+import { getCacheScope, onCacheReset, recallScreen, rememberScreen } from "../cache.js";
 import { connectInboxWork, renderWarmupInbox, warmupAccountsNeedingPerson, warmupThreadAiLabel, warmupThreadTotal, showWarmupInboxThread, warmupGoesOutText, warmupMessageHtml, warmupProfileUrl } from "./inbox.js";
 import { showContactCard } from "./contacts.js";
 import { createCampaignFor } from "./lead-campaigns.js";
@@ -525,6 +525,7 @@ function readWorkspace() {
     if (!saved || typeof saved !== "object") return null;
     const fresh = Object.entries(saved.drafts || {}).filter(([, row]) => row && typeof row.text === "string" && row.text.trim() && Date.now() - Number(row.at || 0) < DRAFT_KEEP_MS);
     return {
+      scope: String(saved.scope || ""),
       selected: String(saved.selected || ""), account: String(saved.account || ""), search: String(saved.search || ""),
       blockFilter: String(saved.blockFilter || ""), drafts: new Map(fresh.map(([pingId, row]) => [pingId, row.text])),
       draftsAt: new Map(fresh.map(([pingId, row]) => [pingId, Number(row.at)]))
@@ -537,12 +538,20 @@ function readWorkspace() {
 const savedWorkspace = readWorkspace();
 const draftsAt = savedWorkspace?.draftsAt || new Map();
 
-if (savedWorkspace) {
+let workspaceApplied = false;
+
+/** Збережене з минулого разу — лише тій самій людині, і лише раз, при першому відкритті екрана. */
+function applySavedWorkspace() {
+  if (workspaceApplied) return;
+  workspaceApplied = true;
+  if (!savedWorkspace || (savedWorkspace.scope && savedWorkspace.scope !== getCacheScope())) return;
   Object.assign(today, { account: savedWorkspace.account, search: savedWorkspace.search, blockFilter: savedWorkspace.blockFilter, restoreSelected: savedWorkspace.selected });
-  today.drafts = savedWorkspace.drafts;
+  for (const [pingId, text] of savedWorkspace.drafts) if (!today.drafts.has(pingId)) today.drafts.set(pingId, text);
 }
 
 function persistWorkspace() {
+  // Доки збережене не застосовано (до першого відкриття екрана), не переписуємо його порожнім.
+  if (savedWorkspace && !workspaceApplied) return;
   try {
     const drafts = new Map(today.drafts);
     if (today.textFor) {
@@ -555,6 +564,8 @@ function persistWorkspace() {
       rows[pingId] = { text, at: draftsAt.get(pingId) };
     }
     window.localStorage.setItem(WORKSPACE_KEY, JSON.stringify({
+      // Чия це робота: інший вхід у тому ж браузері чужих текстів і розмови не отримує.
+      scope: getCacheScope(),
       selected: today.selected || today.restoreSelected, account: today.account, search: today.search, blockFilter: today.blockFilter, drafts: rows
     }));
   } catch { /* повне сховище чи приватний режим — працюємо без збереження */ }
@@ -583,6 +594,7 @@ function allItems() {
 onCacheReset(() => { today.data = null; today.selected = ""; });
 
 async function openToday({ keepSelection = false } = {}) {
+  applySavedWorkspace();
   // Під тим, що попросили, а не тим, що показали: адміна без власних пінгів перемикає на «Усі»
   // нижче, і знімок, збережений під «Усі», після перезавантаження шукали під «Мої».
   const asked = today.scope;
@@ -618,13 +630,14 @@ async function openToday({ keepSelection = false } = {}) {
   // Вибраним лишається пінг, відкритий з розмови чи з Головної, — навіть «далі за планом».
   const known = [...items, ...(today.data?.later || [])];
   const first = (today.blockFilter === "silent" ? silentItems()[0] : today.blockFilter && today.data?.blocks?.[today.blockFilter]?.[0]) || items[0];
-  // Після перезавантаження — та сама розмова, що була відкрита, якщо вона ще в черзі.
-  if (today.restoreSelected && known.some((item) => item.pingId === today.restoreSelected)) {
-    today.selected = today.restoreSelected;
-    keepSelection = true;
-  }
+  // Після перезавантаження — та сама людина, з якою працювали (Павло 11.12: «після перезавантаження зникає
+  // людина з якою я взаємодіяв»): навіть коли після дії вона вже вийшла з черги — пінг читається за id,
+  // а в списку вона стоїть угорі «Відкрита зараз». Не відкрилась (пінг видалено, чужий) — перша в черзі.
+  const restoring = today.restoreSelected;
   today.restoreSelected = "";
-  if (!keepSelection || !known.some((item) => item.pingId === today.selected)) today.selected = first?.pingId || "";
+  if (restoring) today.selected = restoring;
+  else if (!keepSelection || !known.some((item) => item.pingId === today.selected)) today.selected = first?.pingId || "";
+  today.restoreFallback = restoring ? first?.pingId || "" : "";
   render();
   // «Усі розмови» читають пінги лише заради кнопки «До роботи»: картку не відкриваємо —
   // відкриття відповіді позначає її прочитаною.
@@ -667,8 +680,17 @@ async function loadDetail(pingId) {
     if (!today.text && (item.channel === "thread" || item.channel === "first")) void writeDraft(false);
   } catch (error) {
     if (error?.name === "AbortError") return;
+    // Збережена з минулого разу людина вже не відкривається — перша в черзі, без помилки.
+    if (today.restoreFallback && today.selected === pingId && today.restoreFallback !== pingId) {
+      const next = today.restoreFallback;
+      today.restoreFallback = "";
+      today.selected = next;
+      // Після finally цього виклику: інакше він погасив би «завантажую» наступного.
+      return void queueMicrotask(() => void loadDetail(next));
+    }
     today.detailError = error.message || "Не вдалося відкрити пінг.";
   } finally {
+    today.restoreFallback = "";
     today.detailLoading = false;
     render();
     // Гортається лише розмова, поле відповіді й кнопки стоять унизу (Марко 20.10): одразу —
@@ -928,7 +950,11 @@ function queueHtml() {
       </details>`
     : "";
   const unlinked = unlinkedHtml();
-  if (blocks || later || unlinked) return `${blocks}${later}${unlinked}`;
+  // Відкрита людина, якої вже немає в черзі (після дії чи перезавантаження), видна вгорі — не «зникає».
+  const openItem = today.detail?.item;
+  const listed = !openItem || openItem.pingId !== today.selected || [...allItems(), ...silentItems()].some((item) => item.pingId === openItem.pingId);
+  const pinned = listed ? "" : `<section class="today-block today-block-open"><h3 title="Ця людина вже не в черзі на сьогодні: з нею вже попрацювали">Відкрита зараз</h3>${queueItem(openItem)}</section>`;
+  if (pinned || blocks || later || unlinked) return `${pinned}${blocks}${later}${unlinked}`;
   if ((today.search.trim() || today.account) && allItems().length) return `<p class="today-empty">За цим пошуком чи акаунтом у черзі нікого. <button type="button" data-today="clear-filter">Показати всіх</button></p>`;
   // Адмін у «Мої» з порожнім списком — пінги команди лежать в «Усі» (аудит 16.10, P2).
   if (data.canSeeAll && today.scope === "mine") {

@@ -10,20 +10,36 @@ test("текст відповіді пишеться в сховище брау�
   const input = source.slice(source.indexOf('if (event.target?.id === "todayText") {'), source.indexOf('if (event.target?.id === "todayText") {') + 300);
   assert.match(input, /persistWorkspace\(\)/);
   assert.match(source, /window\.localStorage\.setItem\(WORKSPACE_KEY/);
-  assert.match(source, /today\.drafts = savedWorkspace\.drafts;/);
+  assert.match(source, /for \(const \[pingId, text\] of savedWorkspace\.drafts\) if \(!today\.drafts\.has\(pingId\)\) today\.drafts\.set\(pingId, text\);/);
   // Відкритий лід бере свій збережений текст раніше за чернетку моделі.
   assert.match(source, /today\.text = today\.drafts\.get\(pingId\) \|\| detail\.draft\?\.text \|\| "";/);
 });
 
 test("після перезавантаження відкривається та сама розмова, акаунт, фільтр і пошук", () => {
   assert.match(source, /Object\.assign\(today, \{ account: savedWorkspace\.account, search: savedWorkspace\.search, blockFilter: savedWorkspace\.blockFilter, restoreSelected: savedWorkspace\.selected \}\)/);
-  assert.match(source, /if \(today\.restoreSelected && known\.some\(\(item\) => item\.pingId === today\.restoreSelected\)\)/);
+  // Навіть коли після дії людина вже вийшла з черги: пінг читається за id, у списку — «Відкрита зараз».
+  assert.match(source, /if \(restoring\) today\.selected = restoring;/);
+  assert.match(source, /Відкрита зараз/);
   assert.match(source, /function render\(\) \{\n  persistWorkspace\(\);/);
 });
 
 test("модуль екрана завантажується: збережене читається вже після оголошень (11.12 прод показав порожню сторінку через TDZ)", () => {
   const read = source.indexOf("const savedWorkspace = readWorkspace();");
-  const use = source.indexOf("if (savedWorkspace) {");
-  assert.ok(read > 0 && use > read, "if (savedWorkspace) стоїть після const savedWorkspace");
+  const use = source.indexOf("function applySavedWorkspace()");
+  assert.ok(read > 0 && use > read, "застосування збереженого стоїть після const savedWorkspace");
   assert.ok(source.indexOf("const WORKSPACE_KEY") < read && source.indexOf("const DRAFT_KEEP_MS") < read && source.indexOf("const today = {") < use);
+});
+
+test("збережене належить тому, хто увійшов: інший вхід у тому ж браузері його не отримує", () => {
+  assert.match(source, /scope: getCacheScope\(\),/);
+  assert.match(source, /savedWorkspace\.scope && savedWorkspace\.scope !== getCacheScope\(\)\)\) return;/);
+});
+
+test("«Усі розмови»: відкрита розмова і ненадіслані відповіді теж переживають перезавантаження", async () => {
+  const inbox = await readFile(new URL("../app/screens/inbox.js", import.meta.url), "utf8");
+  assert.match(inbox, /const INBOX_KEY = "outbound\.inbox\.v1";/);
+  assert.match(inbox, /const reopen = applySavedInbox\(\);\n    if \(reopen && !pendingUnreadAccount && warmupState\.inbox\.openThreadKey === null\) openWarmupThread\(reopen\.accountId, reopen\.threadKey\);/);
+  const input = inbox.slice(inbox.indexOf('getElementById("warmupInboxReplyText")?.addEventListener("input"'));
+  assert.match(input.slice(0, 500), /persistInbox\(\)/);
+  assert.match(inbox, /saved\.scope && saved\.scope !== getCacheScope\(\)/);
 });

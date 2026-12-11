@@ -30,6 +30,8 @@ const NAMES = [
   "openWarmupInboxAccount", "warmupInboxChipsHtml",
   "warmupThreadPlaceholderHtml", "warmupNextUnread", "warmupMessageHtml", "clockOf", "warmupGoesOutText", "WARMUP_REPLY_STATE",
   "warmupOutboxHtml", "warmupThreadViewHtml", "inboxDrafts", "inboxReplyKey", "inboxReplyBusy", "inboxReplyError",
+  // Збереження в браузері (11.12): тут сховища немає — inboxSaved порожній, persistInbox мовчки нічого не пише.
+  "INBOX_KEY", "INBOX_DRAFT_KEEP_MS", "inboxSaved", "inboxApplied", "inboxDraftsAt", "applySavedInbox", "persistInbox",
   "renderWarmupReply", "submitWarmupReply", "removeWarmupReply",
   "renderWarmupInbox", "renderWarmupNavBadge", "setWarmupUnread", "refreshWarmupBadge", "stopWarmupBadgePoll",
   "warmupInboxListOnScreen", "loadWarmupInbox", "warmupThreadIsOpen", "markWarmupThreadRead", "openWarmupThread",
