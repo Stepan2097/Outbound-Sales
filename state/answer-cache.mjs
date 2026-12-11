@@ -20,21 +20,28 @@ export function noteWrite() {
   requestWrites += 1;
 }
 
-export async function cachedAnswer(key, make, { ttlMs = 20_000, staleMs = 10 * 60_000 } = {}) {
+/**
+ * `everyWrite: false` — an answer that a person's write elsewhere only stales, like an agent's write: given
+ * at once and made again behind it. For the slow, shared ones (Павло 11.12: «сторінка Workspace довго
+ * завантажується»: the conversation list took 2–3 s to make and every leadgen's draft or read mark threw it
+ * away). The writes that do change such an answer drop it themselves with `forgetAnswers`.
+ */
+export async function cachedAnswer(key, make, { ttlMs = 20_000, staleMs = 10 * 60_000, everyWrite = true } = {}) {
   // The test runner changes its fixtures without writing; there every answer is made.
   if (process.env.NODE_TEST_CONTEXT && !process.env.ANSWER_CACHE_IN_TESTS) return make();
   const kept = entries.get(key);
-  if (kept && kept.requests === requestWrites) {
+  const sameRequests = kept?.requests === requestWrites;
+  if (kept && (sameRequests || !everyWrite)) {
     // One answer being made is shared — but not one that hangs: past this, the next asker makes
     // its own, so a database read that never returns does not hold every screen behind it.
     if (kept.promise && Date.now() - kept.started < SHARE_PENDING_MS) return kept.promise;
     const age = Date.now() - kept.at;
-    if (age < ttlMs && kept.tables === allTableWrites()) return kept.value;
-    if (age < staleMs) {
+    if (age < ttlMs && sameRequests && kept.tables === allTableWrites()) return kept.value;
+    if (age < staleMs && !kept.promise) {
       if (!kept.refreshing) {
         kept.refreshing = true;
         const requests = requestWrites;
-        Promise.resolve().then(make).then((value) => store(key, value, requests), () => { kept.refreshing = false; });
+        Promise.resolve().then(make).then((value) => store(key, value, everyWrite ? requests : null), () => { kept.refreshing = false; });
       }
       return kept.value;
     }
@@ -42,7 +49,7 @@ export async function cachedAnswer(key, make, { ttlMs = 20_000, staleMs = 10 * 6
   const requests = requestWrites;
   const pending = { requests, promise: null, started: Date.now() };
   pending.promise = Promise.resolve().then(make).then((value) => {
-    store(key, value, requests);
+    store(key, value, everyWrite ? requests : null);
     return value;
   }, (error) => {
     if (entries.get(key) === pending) entries.delete(key);
@@ -53,9 +60,15 @@ export async function cachedAnswer(key, make, { ttlMs = 20_000, staleMs = 10 * 6
 }
 
 // A refresh that a person's write overtook is not kept: it may be from before that write.
+// `requests` null: an answer writes do not void (everyWrite false) — kept whatever was written meanwhile.
 function store(key, value, requests) {
-  if (requests !== requestWrites) return;
+  if (requests !== null && requests !== requestWrites) return;
   entries.delete(key);
-  entries.set(key, { value, at: Date.now(), requests, tables: allTableWrites() });
+  entries.set(key, { value, at: Date.now(), requests: requests ?? requestWrites, tables: allTableWrites() });
   while (entries.size > MAX_ENTRIES) entries.delete(entries.keys().next().value);
+}
+
+/** Drop the kept answers whose key starts with `prefix`: the write that changed them says so itself. */
+export function forgetAnswers(prefix) {
+  for (const key of [...entries.keys()]) if (key.startsWith(prefix)) entries.delete(key);
 }

@@ -11,7 +11,7 @@ import {
 import { OUTBOX_AUDIT_HIDDEN } from "./outbox.mjs";
 import { adoptable, adoptionEnabled, createContact, hasProfileWords, once } from "./people.mjs";
 import { likeLiteral } from "./rest.mjs";
-import { cachedAnswer } from "../state/answer-cache.mjs";
+import { cachedAnswer, forgetAnswers } from "../state/answer-cache.mjs";
 
 /**
  * The inbox: threads, messages, what has been read, and when an account was
@@ -707,6 +707,7 @@ async function markContact(accountId, threadKey, crmContactId) {
     message: "Thread tied to a CRM contact",
     meta: { threadKey, crmContactId }
   }).rows();
+  forgetThreadList();
 }
 
 /**
@@ -1316,7 +1317,13 @@ export async function markRead(accountId, threadKey) {
     message: "Thread opened",
     meta: { threadKey, readAt: at }
   }).rows();
+  forgetThreadList();
   return at;
+}
+
+/** Своя зміна розмов: наступний погляд на список уже з нею, а не зі старого кешу. */
+function forgetThreadList() {
+  forgetAnswers("threads|");
 }
 
 // -- reading ----------------------------------------------------------------
@@ -1645,12 +1652,14 @@ export async function syncSummary(accountIds) {
 // events re-read and re-folded — 2 s a screen change (17.11). A person marking a thread read is a
 // write request and gets a fresh list; a message the agent brought makes the kept one stale.
 function threadList(accountId) {
+  // Чужі записи (чернетка, позначка в іншій картці) список не викидають, лише старять: він складається
+  // 2–3 с. Свої зміни розмов (прочитано, прив'язка контакту) викидають його самі: forgetThreadList.
   return cachedAnswer(`threads|${accountId || "*"}`, async () => {
     const [events, { read, synced, contacts }] = await Promise.all([messageEvents({ accountId }), marks(accountId)]);
     const threads = deriveThreads(events, { readMarks: read, syncedAt: synced, contactMarks: contacts });
     if (!accountId) latestList = { at: Date.now(), value: threads };
     return threads;
-  });
+  }, { everyWrite: false });
 }
 
 // Останній складений список розмов усіх акаунтів і коли його складено. Розбір контактів бере його

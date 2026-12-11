@@ -13,3 +13,33 @@ test("чернетка від моделі, яку Workspace просить са
   const today = await readFile(new URL("../app/screens/today.js", import.meta.url), "utf8");
   assert.ok(today.includes('"/api/today/draft"') && today.includes('"/api/warmup/first-messages/draft"'), "клієнт просить саме ці адреси");
 });
+
+test("список розмов Workspace не викидає чужий запис: його старить, а свою зміну розмов видно одразу", async () => {
+  process.env.ANSWER_CACHE_IN_TESTS = "1";
+  const { cachedAnswer, noteWrite, forgetAnswers } = await import(`../state/answer-cache.mjs?t=${Date.now()}`);
+  let made = 0;
+  const make = async () => { made += 1; return made; };
+  assert.equal(await cachedAnswer("threads|*", make, { everyWrite: false }), 1);
+  noteWrite(); // чиясь чернетка чи позначка в іншій картці
+  assert.equal(await cachedAnswer("threads|*", make, { everyWrite: false }), 1, "відповідь одразу, з кешу, а не 2–3 с нового складання");
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.equal(made, 2, "за нею список складено заново у фоні");
+  assert.equal(await cachedAnswer("threads|*", make, { everyWrite: false }), 2, "наступний погляд уже з чужою зміною");
+  forgetAnswers("threads|"); // своя зміна розмов: прочитано, прив'язка
+  assert.equal(await cachedAnswer("threads|*", make, { everyWrite: false }), 3, "своя зміна не відповідається старим списком");
+  // Решта екранів, як і раніше: запис людини викидає їх одразу.
+  let other = 0;
+  const makeOther = async () => { other += 1; return other; };
+  assert.equal(await cachedAnswer("screen", makeOther), 1);
+  noteWrite();
+  assert.equal(await cachedAnswer("screen", makeOther), 2);
+  delete process.env.ANSWER_CACHE_IN_TESTS;
+});
+
+test("позначка «прочитано» й прив'язка контакту викидають кешований список розмов самі", async () => {
+  const source = await readFile(new URL("../warmup/inbox.mjs", import.meta.url), "utf8");
+  const body = (name) => source.slice(source.indexOf(`function ${name}(`), source.indexOf("\n}\n", source.indexOf(`function ${name}(`)));
+  assert.match(body("markRead"), /forgetThreadList\(\)/);
+  assert.match(body("markContact"), /forgetThreadList\(\)/);
+  assert.match(source, /cachedAnswer\(`threads\|\$\{accountId \|\| "\*"\}`[\s\S]{0,400}\{ everyWrite: false \}\)/);
+});
