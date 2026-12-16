@@ -85,3 +85,21 @@ test("create_draft з боку Outbound кладе ту саму чернетк�
   const insert = f.base.find((row) => row.path === "/rest/v1/contact_drafts");
   assert.equal(insert.body.contact_id, TAISIIA);
 });
+
+test("вступ для нового чату: initialize і get_started кажуть, від чийого імені й з чого почати, без рядків про чужі права", async () => {
+  const calls = { call: async () => ({ status: 200, data: {} }), crm: async () => ({ status: 200, data: [] }) };
+  const withCrm = mcpServer({ call: calls.call, crm: calls.crm, me: { id: "u-new", email: "new@advantage" }, allowed: () => true });
+  const init = (await withCrm({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-06-18" } })).result.instructions;
+  assert.match(init, /new@advantage/);
+  assert.match(init, /get_started, потім todays_work/);
+  assert.match(init, /search_contacts/);
+  assert.doesNotMatch(init, /portal_api/, "без повного доступу рядка про адмінські інструменти немає");
+  const started = (await withCrm({ jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "get_started", arguments: {} } })).result;
+  assert.equal(started.content[0].text.split("\n\n")[0], init);
+  assert.ok(started.structuredContent.tools.includes("get_started"));
+
+  const outboundOnly = mcpServer({ call: calls.call, allowed: () => true });
+  const plain = (await outboundOnly({ jsonrpc: "2.0", id: 3, method: "initialize", params: {} })).result.instructions;
+  assert.doesNotMatch(plain, /search_contacts|add_note|portal_api/, "без бази CRM про її інструменти не пишемо");
+  assert.match(plain, /read_conversation/);
+});
