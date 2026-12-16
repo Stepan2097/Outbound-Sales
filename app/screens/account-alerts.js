@@ -9,6 +9,17 @@ const POLL_MS = 5 * 60000;
 const WAIT_POLL_MS = 15000;
 const alerts = { list: [], open: false, busy: "", notice: "", timer: null };
 const host = () => document.getElementById("accountAlerts");
+// Панель живе поза сайдбаром (таск e7e9da44): скло сайдбару обрізало б її і тримало під карткою.
+function panelHost() {
+  let node = document.getElementById("accountAlertsPanel");
+  if (!node) {
+    node = document.createElement("div");
+    node.id = "accountAlertsPanel";
+    node.className = "account-alerts-layer";
+    document.body.append(node);
+  }
+  return node;
+}
 const day = (iso) => (iso ? new Date(iso).toLocaleDateString("uk-UA", { day: "2-digit", month: "2-digit" }) : "");
 const time = (iso) => (iso ? new Date(iso).toLocaleTimeString("uk-UA", { hour: "2-digit", minute: "2-digit" }) : "");
 const waiting = (account) => Boolean(account.recheck && !account.recheck.doneAt);
@@ -69,8 +80,8 @@ function render() {
   const shown = shownAlerts();
   const count = shown.length;
   const allGood = count > 0 && shown.every((account) => account.recovered);
-  root.hidden = !count;
-  if (!count) { alerts.open = false; root.innerHTML = ""; return; }
+  // Дзвоник у сайдбарі (Марко 16.12, таск e7e9da44): видно завжди, число на ньому, коли хтось чекає людину.
+  root.hidden = false;
   const items = shownAlerts().map((account) => {
     const name = account.identity ? `${account.identity} (${account.label})` : account.label;
     if (account.recovered) {
@@ -90,16 +101,18 @@ function render() {
       <button type="button" class="primary-button" data-alerts-recheck="${escapeAttr(account.id)}" ${alerts.busy === account.id || waiting(account) ? "disabled" : ""}><i data-lucide="refresh-cw"></i><span>${waiting(account) ? "Перевіряю…" : "Перевірити вхід"}</span></button>
     </li>`;
   }).join("");
-  const title = allGood ? "Вхід відновлено" : count === 1 ? "Акаунт потребує уваги" : "Акаунти потребують уваги";
-  root.innerHTML = `<button type="button" class="account-alerts-bell${allGood ? " is-ok" : ""}" data-alerts="toggle" aria-expanded="${alerts.open}" title="Акаунти LinkedIn, які чекають на тебе">
-      <i data-lucide="${allGood ? "circle-check" : "triangle-alert"}"></i><b>${count}</b><span>${title}</span>
-    </button>
-    ${alerts.open ? `<section class="account-alerts-panel" role="dialog" aria-label="${escapeAttr(title)}">
+  const title = !count ? "Сповіщення" : allGood ? "Вхід відновлено" : count === 1 ? "Акаунт потребує уваги" : "Акаунти потребують уваги";
+  root.innerHTML = `<button type="button" class="account-alerts-bell${allGood ? " is-ok" : ""}${count ? " has-news" : ""}" data-alerts="toggle" aria-expanded="${alerts.open}" aria-label="${escapeAttr(count ? `${title}: ${count}` : "Сповіщень немає")}" title="${escapeAttr(count ? title : "Сповіщень немає")}">
+      <i data-lucide="bell"></i>${count ? `<b>${count}</b>` : ""}<span>${title}</span>
+    </button>`;
+  const layer = panelHost();
+  layer.innerHTML = alerts.open ? `<section class="account-alerts-panel" role="dialog" aria-label="${escapeAttr(title)}">
       <header><h2>${escapeHtml(title)}</h2><button type="button" class="icon-button" data-alerts="toggle" aria-label="Закрити"><i data-lucide="x"></i></button></header>
       ${alerts.notice ? `<p class="account-alert-state is-bad">${escapeHtml(alerts.notice)}</p>` : ""}
-      <ul>${items}</ul>
-    </section>` : ""}`;
+      ${count ? `<ul>${items}</ul>` : '<p class="account-alerts-empty">Усі акаунти LinkedIn працюють. Тут з\'явиться акаунт, який чекає на тебе: вхід, капча.</p>'}
+    </section>` : "";
   refreshIcons(root);
+  refreshIcons(layer);
 }
 
 async function recheck(accountId) {
@@ -116,9 +129,9 @@ async function recheck(accountId) {
 }
 
 document.addEventListener("click", (event) => {
-  const target = event.target.closest?.("#accountAlerts [data-alerts], #accountAlerts [data-alerts-recheck], #accountAlerts [data-alerts-seen]");
+  const target = event.target.closest?.(":is(#accountAlerts, #accountAlertsPanel) :is([data-alerts], [data-alerts-recheck], [data-alerts-seen])");
   if (!target) {
-    if (alerts.open && !event.target.closest?.("#accountAlerts")) { alerts.open = false; render(); }
+    if (alerts.open && !event.target.closest?.("#accountAlerts, #accountAlertsPanel")) { alerts.open = false; render(); }
     return;
   }
   if (target.dataset.alertsRecheck) return void recheck(target.dataset.alertsRecheck);

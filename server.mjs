@@ -1833,6 +1833,7 @@ async function handleApi(request, response, url) {
           // «Ця компанія» (таск 95ef8e5d): хто ще з компанії в базі, кому писали, скільки дотиків разом.
           companyBlock: answer.contact ? await companyBlock(answer.contact).catch(() => null) : null,
           prospectId: answer.contact ? prospectForCrmContact(answer.contact.id)?.id || null : null,
+          photo: answer.contact ? contactPhoto(answer.contact.id) : "",
           facebook: answer.contact ? { known: knownFacebook(answer.contact) || null, lookup: facebookLookupView(findFacebookLookup(state.facebookLookups, { contactId: String(answer.contact.id) })) } : null
         });
         return;
@@ -4127,6 +4128,15 @@ function researchForDrafts({ company = null, channels = null, enrich = null } = 
 
 const PERSON_PROFILE_FRESH_DAYS = 30;
 
+/** Лише https-адреса картинки, без пробілів і лапок: її вставляє сторінка в <img>. */
+function linkedinPhotoUrl(value) {
+  const url = typeof value === "string" ? value.trim() : "";
+  return /^https:\/\/[^\s"'<>]+$/i.test(url) && url.length < 2000 ? url : "";
+}
+
+/** Фото людини з уже зібраного профілю LinkedIn; немає профілю чи фото, то порожньо. */
+const contactPhoto = (contactId) => linkedinPhotoUrl(prospectForCrmContact(contactId)?.personProfile?.photo || "");
+
 /** Профіль людини в LinkedIn (Apify, ~$0.004): заголовок, «про себе», поточна посада і з якого часу. Тиждень..місяць на ліді. */
 async function personProfileFor(prospect, contact) {
   const url = cleanText(contact.linkedin || prospect.linkedin || "");
@@ -4143,6 +4153,8 @@ async function personProfileFor(prospect, contact) {
     const profile = {
       url, checkedAt: new Date().toISOString(),
       name: cleanText(`${row.firstName || ""} ${row.lastName || ""}`),
+      // Фото профілю для кружка на картці (таск e7e9da44): той самий запуск, окремо не платимо.
+      photo: linkedinPhotoUrl(row.photo || row.profilePicture?.url || row.profilePicture || ""),
       headline: text(row.headline).slice(0, 220),
       about: text(row.about || row.summary).slice(0, 700),
       current: job ? {
@@ -4485,7 +4497,8 @@ function prepView(job) {
     enrich: job.enrich || null,
     drafts: state.contactDrafts[job.contactId] || null,
     tactics: job.tactics || null,
-    companyBlock: job.companyBlock || null
+    companyBlock: job.companyBlock || null,
+    photo: contactPhoto(job.contactId)
   };
 }
 

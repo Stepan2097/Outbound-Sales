@@ -88,7 +88,16 @@ body {
 
 .sidebar .brand {
   min-height: 0;
-  padding: 2px 8px 6px;
+  padding: 2px 4px 6px 8px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.sidebar .brand .brand-logo {
+  flex: 1 1 auto;
+  min-width: 0;
+  max-width: 178px;
 }
 
 .brand-logo {
@@ -486,14 +495,14 @@ body {
 }
 
 /* Шухляда налаштувань справа; без папки вона стоїть на місці картки. */
-.triage-page .tri-veil {
+.tri-veil {
   position: fixed;
   inset: 0;
   z-index: 70;
-  border-radius: 0;
-  background: rgba(0, 0, 0, 0.45);
-  box-shadow: none;
-  padding: 0;
+  background: rgba(8, 8, 7, 0.5);
+  -webkit-backdrop-filter: blur(2px);
+  backdrop-filter: blur(2px);
+  cursor: pointer;
 }
 
 .tri-drawer {
@@ -502,7 +511,7 @@ body {
   right: 14px;
   bottom: 14px;
   z-index: 71;
-  width: 460px;
+  width: 580px;
   max-width: calc(100vw - 28px);
   overflow-y: auto;
   padding: 18px;
@@ -1004,5 +1013,484 @@ body {
 
   .tri-drawer.is-inline {
     border-radius: 16px;
+  }
+}
+
+
+/* ── Друге коло правок (Марко 16.12) ─────────────────────────────────────── */
+
+/* Фото профілю LinkedIn поверх ініціалів: не відкрилось, то ініціали лишаються під ним. */
+.tri-avatar {
+  position: relative;
+  overflow: hidden;
+}
+
+.tri-avatar img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+/* З якого акаунта писати. */
+.tri-send {
+  display: flex;
+  align-items: flex-end;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.tri-send-from {
+  display: grid;
+  gap: 5px;
+  min-width: 220px;
+  flex: 0 1 280px;
+}
+
+.tri-send-from > span {
+  font: 600 10.5px var(--sm-mono);
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--sm-ink3);
+}
+
+.tri-send .primary-button {
+  min-height: 38px;
+}
+
+/* Шухляда: панель «Збагачення» і «Облік фреймів» у стилі Base. */
+.tri-drawer .triage-panels {
+  display: grid;
+  gap: 8px;
+}
+
+.tri-drawer .triage-panel {
+  border: 0;
+  border-radius: 12px;
+  background: var(--sm-hair3);
+  box-shadow: inset 0 0 0 1px var(--sm-hair2);
+  padding: 0;
+}
+
+.tri-drawer .triage-panel > summary {
+  list-style: none;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 13px 14px;
+  border-radius: 12px;
+  font: 600 13.5px var(--sm-sans);
+  color: var(--sm-ink);
+  background: none;
+}
+
+.tri-drawer .triage-panel > summary::-webkit-details-marker {
+  display: none;
+}
+
+.tri-drawer .triage-panel > summary::after {
+  content: "";
+  margin-left: auto;
+  width: 7px;
+  height: 7px;
+  border-right: 1.5px solid var(--sm-ink3);
+  border-bottom: 1.5px solid var(--sm-ink3);
+  transform: rotate(45deg) translateY(-2px);
+  transition: transform 0.18s var(--sm-ease);
+}
+
+.tri-drawer .triage-panel[open] > summary::after {
+  transform: rotate(-135deg) translateY(-2px);
+}
+
+.tri-drawer .triage-panel > summary svg {
+  width: 16px;
+  height: 16px;
+  color: var(--sm-accent);
+}
+
+.tri-drawer .triage-panel > :not(summary) {
+  margin: 0 14px 14px;
+}
+
+.tri-drawer .triage-enrich-settings {
+  display: grid;
+  gap: 14px;
+  padding: 0;
+  border: 0;
+  background: none;
+}
+
+.tri-drawer .triage-muted,
+.tri-drawer .triage-enrich-settings > p {
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--sm-ink3);
+}
+
+.tri-drawer .table-scroll {
+  border-radius: 10px;
+  box-shadow: inset 0 0 0 1px var(--sm-hair2);
+  background: var(--sm-paper);
+  overflow-x: auto;
+}
+
+.tri-drawer .triage-spend-table {
+  width: 100%;
+  border-collapse: collapse;
+  font: 400 13px var(--sm-sans);
+  color: var(--sm-ink2);
+  background: none;
+}
+
+.tri-drawer .triage-spend-table th,
+.tri-drawer .triage-spend-table td {
+  padding: 10px 12px;
+  border: 0;
+  border-bottom: 1px solid var(--sm-hair3);
+  background: none;
+  vertical-align: top;
+  text-align: left;
+}
+
+.tri-drawer .triage-spend-table thead th {
+  font: 600 10.5px var(--sm-mono);
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--sm-ink3);
+  border-bottom: 1px solid var(--sm-hair2);
+}
+
+.tri-drawer .triage-spend-table tfoot th {
+  font: 600 12.5px var(--sm-sans);
+  color: var(--sm-ink);
+  border-bottom: 0;
+  border-top: 1px solid var(--sm-hair2);
+}
+
+.tri-drawer .triage-spend-table .num {
+  text-align: right;
+  white-space: nowrap;
+  font-family: var(--sm-mono);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  color: var(--sm-ink);
+}
+
+.tri-drawer .triage-spend-table td small {
+  display: block;
+  margin-top: 3px;
+  font-size: 11.5px;
+  line-height: 1.4;
+}
+
+.tri-drawer .triage-switch {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  font-weight: 600;
+  color: var(--sm-ink);
+  cursor: pointer;
+}
+
+/* Перемикач Base: пігулка із зеленим, коли крок увімкнено. */
+.tri-drawer .triage-switch input[type="checkbox"] {
+  appearance: none;
+  -webkit-appearance: none;
+  flex: none;
+  width: 30px;
+  min-width: 30px;
+  height: 18px;
+  min-height: 0;
+  padding: 0;
+  border: 0;
+  box-shadow: none;
+  margin: 0;
+  border-radius: 999px;
+  background: var(--sm-hair);
+  position: relative;
+  cursor: pointer;
+  transition: background 0.18s var(--sm-ease);
+}
+
+.tri-drawer .triage-switch input[type="checkbox"]::after {
+  content: "";
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: var(--sm-ink);
+  transition: transform 0.18s var(--sm-ease);
+}
+
+.tri-drawer .triage-switch input[type="checkbox"]:checked {
+  background: var(--sm-accent);
+}
+
+.tri-drawer .triage-switch input[type="checkbox"]:checked::after {
+  transform: translateX(12px);
+  background: #fff;
+}
+
+.tri-drawer .triage-switch input[type="checkbox"]:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.tri-drawer .triage-spend-forecast,
+.tri-drawer .triage-spend-limits {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 10px 12px;
+  align-items: end;
+  padding: 12px;
+  border-radius: 10px;
+  background: var(--sm-paper2);
+  box-shadow: inset 0 0 0 1px var(--sm-hair3);
+}
+
+.tri-drawer .triage-spend-forecast > p,
+.tri-drawer .triage-spend-limits > p {
+  grid-column: 1 / -1;
+  margin: 0;
+  font-size: 12.5px;
+  color: var(--sm-ink2);
+}
+
+.tri-drawer .triage-spend-forecast b {
+  color: var(--sm-ink);
+}
+
+.tri-drawer .triage-field.is-narrow {
+  display: grid;
+  gap: 5px;
+  max-width: none;
+}
+
+.tri-drawer .triage-field.is-narrow > span {
+  font: 600 10.5px var(--sm-mono);
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--sm-ink3);
+}
+
+/* Відкриття шухляди: короткий виїзд справа. */
+@keyframes sm-drawer-in {
+  from { transform: translateX(24px); opacity: 0; }
+  to { transform: none; opacity: 1; }
+}
+
+.tri-drawer.is-entering {
+  animation: sm-drawer-in 0.22s var(--sm-ease);
+}
+
+/* ── Дзвоник сповіщень у сайдбарі ─────────────────────────────────────── */
+
+/* base.css ховає «.brand div:last-child» до 1080px (старий підпис бренду): дзвоник це перебиває. */
+.sidebar .brand > .account-alerts {
+  position: static;
+  flex: none;
+  display: block;
+}
+
+.sidebar .account-alerts-bell {
+  position: relative;
+  width: 34px;
+  height: 34px;
+  min-height: 0;
+  padding: 0;
+  display: grid;
+  place-items: center;
+  border: 0;
+  border-radius: 9px;
+  background: var(--sm-hair3);
+  box-shadow: inset 0 0 0 1px var(--sm-hair2);
+  color: var(--sm-ink2);
+}
+
+.sidebar .account-alerts-bell:hover {
+  background: var(--sm-raise);
+  color: var(--sm-ink);
+}
+
+.sidebar .account-alerts-bell svg {
+  width: 17px;
+  height: 17px;
+}
+
+.sidebar .account-alerts-bell > span {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+}
+
+.sidebar .account-alerts-bell > b {
+  position: absolute;
+  top: -5px;
+  right: -5px;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 999px;
+  display: grid;
+  place-items: center;
+  font: 700 10.5px/1 var(--sm-mono);
+  background: var(--sm-amber);
+  color: #1b1405;
+  box-shadow: 0 0 0 2px var(--sm-paper);
+}
+
+.sidebar .account-alerts-bell.has-news {
+  color: var(--sm-amber-ink);
+}
+
+.sidebar .account-alerts-bell.is-ok > b {
+  background: var(--sm-accent);
+  color: var(--sm-on-accent);
+}
+
+.account-alerts-layer .account-alerts-panel {
+  position: fixed;
+  top: 14px;
+  left: 280px;
+  z-index: 90;
+  width: min(420px, calc(100vw - 300px));
+  max-height: calc(100vh - 28px);
+  overflow-y: auto;
+  padding: 16px;
+  border: 0;
+  border-radius: 16px;
+  background: rgba(22, 22, 21, 0.96);
+  -webkit-backdrop-filter: blur(22px) saturate(1.7);
+  backdrop-filter: blur(22px) saturate(1.7);
+  box-shadow: var(--sm-glass-edge), 0 30px 80px rgba(0, 0, 0, 0.55);
+  font-family: var(--sm-sans);
+  color: var(--sm-ink);
+}
+
+.account-alerts-layer .account-alerts-panel header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 10px;
+}
+
+.account-alerts-layer .account-alerts-panel h2 {
+  margin: 0;
+  font: 700 15px var(--sm-sans);
+}
+
+.account-alerts-layer .account-alerts-panel ul {
+  display: grid;
+  gap: 10px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.account-alerts-layer .account-alert {
+  padding: 12px 14px;
+  border-radius: 12px;
+  background: rgba(213, 155, 46, 0.08);
+  box-shadow: inset 0 0 0 1px rgba(213, 155, 46, 0.25);
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--sm-ink2);
+}
+
+.account-alerts-layer .account-alert.is-recovered {
+  background: rgba(var(--sm-accent-rgb) / 0.08);
+  box-shadow: inset 0 0 0 1px rgba(var(--sm-accent-rgb) / 0.25);
+}
+
+.account-alerts-layer .account-alert b {
+  color: var(--sm-ink);
+}
+
+.account-alerts-layer .account-alert-steps {
+  margin: 8px 0;
+  padding-left: 18px;
+}
+
+.account-alerts-layer .account-alert button {
+  margin-top: 4px;
+  min-height: 32px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: 8px;
+  background: var(--sm-card);
+  box-shadow: inset 0 0 0 1px var(--sm-hair);
+  color: var(--sm-ink);
+  font: 560 13px var(--sm-sans);
+}
+
+.account-alerts-layer .account-alert .primary-button {
+  background: var(--sm-accent);
+  color: var(--sm-on-accent);
+  box-shadow: none;
+}
+
+.account-alerts-layer .account-alerts-empty {
+  margin: 0;
+  font-size: 13px;
+  color: var(--sm-ink3);
+}
+
+@media (max-width: 1080px) and (min-width: 721px) {
+  .sidebar .brand {
+    flex-direction: column;
+    padding: 2px 0 6px;
+  }
+
+  .account-alerts-layer .account-alerts-panel {
+    left: 100px;
+    width: min(420px, calc(100vw - 120px));
+  }
+}
+
+@media (max-width: 720px) {
+  .tri-drawer {
+    width: auto;
+  }
+
+  /* Телефон: дзвоник у аркуші «Ще» поруч із логотипом; є що показати, то точка на «Ще». */
+  .sidebar:not(.is-more-open) .brand {
+    display: none;
+  }
+
+  .sidebar.is-more-open .brand {
+    display: flex;
+    padding: 0 4px 8px;
+  }
+
+  .nav-more {
+    position: relative;
+  }
+
+  .sidebar:has(.account-alerts-bell.has-news):not(.is-more-open) .nav-more::before {
+    content: "";
+    position: absolute;
+    top: 8px;
+    left: calc(50% + 8px);
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: var(--sm-amber);
+    box-shadow: 0 0 0 2px var(--sm-paper);
+  }
+
+  .account-alerts-layer .account-alerts-panel {
+    top: 12px;
+    left: 12px;
+    right: 12px;
+    width: auto;
+    max-height: calc(100vh - 120px);
+    z-index: 95;
   }
 }

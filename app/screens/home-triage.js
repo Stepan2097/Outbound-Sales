@@ -60,7 +60,7 @@ const triage = {
   // Розгорнуті панелі над карткою (таск 95ef8e5d): налаштування збагачення і облік фреймів.
   panels: { enrich: false, frames: false }, enrichPanel: null, enrichN: 10, framesData: null,
   // Новий вигляд (таск e7e9da44): шухляда налаштувань сторінки, канал повідомлення, розгорнуті деталі.
-  drawer: false, channel: "", opened: new Set(["company-block"])
+  drawer: false, channel: "", opened: new Set(["company-block"]), brokenPhotos: new Set(), sendFrom: ""
 };
 
 function readSaved(key) {
@@ -205,6 +205,7 @@ async function loadNext() {
   triage.error = "";
   triage.enrich = null;
   triage.channel = "";
+  triage.sendFrom = "";
   triage.companyError = "";
   triage.beforeCallError = "";
   renderTriage();
@@ -715,9 +716,7 @@ function linkedinHtml(item) {
       <textarea data-triage-text="linkedin" rows="5" placeholder="Текст повідомлення в LinkedIn: пишеться, коли зібрано дані про людину.">${escapeHtml(triage.texts.linkedin)}</textarea>
       ${triage.language === "uk" ? "" : `<details class="tri-fold" data-tri-acc="uk" ${triage.opened.has("uk") ? "open" : ""}><summary>Переклад українською<small>для перевірки; правка тут змінює англійський текст</small></summary>${translationHtml()}</details>`}
     </div>
-    ${writable.length ? `<div class="triage-actions">
-      ${writable.map((friend) => `<button type="button" class="primary-button" data-triage-send-linkedin="${escapeAttr(friend.outreachId)}" ${triage.sending ? "disabled" : ""}><i data-lucide="send"></i><span>Надіслати через ${escapeHtml(friend.accountName)}</span></button>`).join("")}
-    </div>` : ""}
+    ${writable.length ? sendFromHtml(writable) : ""}
     ${writable.length ? '<p class="triage-muted">Повідомлення стане в чергу акаунта й піде в його наступній сесії, у вікні прогріву.</p>' : ""}
     ${!writable.length && friends.length ? '<p class="triage-muted">Через ці акаунти звідси не написати.</p>' : ""}
     ${canInvite ? inviteHtml(accounts) : ""}
@@ -736,6 +735,27 @@ function inviteRoom(account) {
  * it waits in the account's queue and goes out tomorrow — and the line under
  * the button says which of the two it will be.
  */
+/**
+ * З якого акаунта писати (Марко 16.12, таск e7e9da44). LinkedIn дає написати лише другові, тож
+ * вибрати можна акаунти, у яких людина в друзях; решта наших акаунтів у списку сірі з причиною.
+ */
+function sendFromHtml(writable) {
+  const chosen = writable.find((friend) => friend.outreachId === triage.sendFrom) || writable[0];
+  const names = new Set(writable.map((friend) => friend.accountName));
+  const others = (triage.inviteAccounts || []).filter((account) => account.label && !names.has(account.label));
+  const options = [
+    ...writable.map((friend) => ({ value: friend.outreachId, label: friend.accountName, hint: "у друзях: можна писати" })),
+    ...others.map((account) => ({ value: `off:${account.id}`, label: account.label, disabled: true, hint: "не в друзях: лише запит у друзі" }))
+  ];
+  return `<div class="tri-send">
+    <div class="tri-send-from"><span>Писати з акаунта</span>
+      ${dropdownHtml({ id: "triage-send-from", field: "send-from", value: chosen.outreachId, options })}
+    </div>
+    <button type="button" class="primary-button" data-triage-send-linkedin="${escapeAttr(chosen.outreachId)}" ${triage.sending ? "disabled" : ""}><i data-lucide="send"></i><span>Надіслати через ${escapeHtml(chosen.accountName)}</span></button>
+  </div>
+  ${writable.length === 1 ? `<p class="triage-muted">${escapeHtml(chosen.accountName)}: єдиний наш акаунт, у якого людина в друзях; LinkedIn дає писати лише друзям.</p>` : ""}`;
+}
+
 function inviteHtml(accounts) {
   const chosen = accounts.find((account) => account.id === triage.inviteAccount) || accounts[0];
   if (!accounts.length) return '<p class="triage-muted">Написати в LinkedIn можна лише другові, а запит у друзі зараз не надішле жоден акаунт.</p>';
@@ -859,6 +879,8 @@ function whoHtml(item) {
   const valid = addresses().filter((row) => row.check?.status === "valid").length;
   const block = item.companyBlock || triage.prep?.companyBlock;
   const signal = mainSignal(item);
+  // Фото з профілю LinkedIn (крок «Профіль людини»); не відкрилось, то лишаються ініціали.
+  const photo = triage.brokenPhotos.has(item.photo || triage.prep?.photo) ? "" : item.photo || triage.prep?.photo || "";
   const preparing = triage.prep && triage.prep.state !== "done";
   const tags = [
     contact.lead_status ? `<span class="tri-tag">статус: ${escapeHtml(contact.lead_status)}</span>` : "",
@@ -873,7 +895,7 @@ function whoHtml(item) {
   return `<section class="tri-zone tri-who">
     <div class="tri-zone-label"><i>1</i>Хто це і чому він</div>
     <div class="tri-person">
-      <div class="tri-avatar">${escapeHtml(initials(contact.name))}</div>
+      <div class="tri-avatar">${escapeHtml(initials(contact.name))}${photo ? `<img src="${escapeAttr(photo)}" alt="" loading="lazy" referrerpolicy="no-referrer" data-tri-photo>` : ""}</div>
       <div class="tri-person-text">
         <h2>${escapeHtml(contact.name || "без імені")}</h2>
         <p class="tri-role">${where}</p>
@@ -978,8 +1000,8 @@ function topHtml(item) {
 /** Шухляда «Налаштування «Нових»»: папка, продукт, мова, збагачення з витратами, облік фреймів. */
 function drawerHtml() {
   const open = triage.drawer || !triage.folderId;
-  return `<button type="button" class="tri-veil" data-triage="drawer-close" aria-label="Закрити налаштування" ${open && triage.folderId ? "" : "hidden"}></button>
-  <aside class="tri-drawer ${open ? "is-open" : ""} ${triage.folderId ? "" : "is-inline"}" aria-label="Налаштування «Нових»" ${open ? "" : "hidden"}>
+  return `<div class="tri-veil" ${open && triage.folderId ? "" : "hidden"}></div>
+  <aside class="tri-drawer ${open ? "is-open" : ""} ${triage.drawerEnter ? "is-entering" : ""} ${triage.folderId ? "" : "is-inline"}" aria-label="Налаштування «Нових»" ${open ? "" : "hidden"}>
     <header><h3>Налаштування «Нових»</h3>${triage.folderId ? '<button type="button" class="tri-ghost" data-triage="drawer-close" aria-label="Закрити"><i data-lucide="x"></i></button>' : ""}</header>
     <p class="triage-muted">Звідки люди, про що й якою мовою пише AI, що платно шукаємо. Робочий екран не займає.</p>
     ${foldersHtml()}
@@ -1043,7 +1065,12 @@ export function renderTriage() {
   else if (triage.error) body = `<p class="esp-notice is-bad">${escapeHtml(triage.error)}</p>`;
   else if (item?.done || !item?.contact) body = '<div class="triage-empty"><i data-lucide="party-popper"></i><strong>У цій папці всіх уже опрацьовано</strong><p>Кожному або вже писали, або його позначено невалідним. Пропущені сьогодні повернуться після перезавантаження.</p><button type="button" data-triage="restart">Почати папку спочатку</button></div>';
   else body = cardHtml(item);
+  // Шухляда перемальовується разом з усім: прокрутка в ній не має скакати вгору після кожного перемикача.
+  const drawerScroll = root.querySelector(".tri-drawer")?.scrollTop || 0;
   root.innerHTML = `${topHtml(item)}${drawerHtml()}${triage.notice ? `<p class="esp-notice ${triage.tone}" role="status">${escapeHtml(triage.notice)}</p>` : ""}${body}${recentHtml()}`;
+  const drawer = root.querySelector(".tri-drawer");
+  if (drawer && drawerScroll) drawer.scrollTop = drawerScroll;
+  triage.drawerEnter = false;
   refreshIcons(root);
   ensureTranslation();
 }
@@ -1305,6 +1332,13 @@ async function invite() {
 
 const root = document.getElementById("triageRoot");
 // Панелі над карткою: стан «розгорнуто» живе в triage, бо картка перемальовується цілком.
+// Фото LinkedIn протухло чи не відкрилось: ховаємо його, і далі в цій сесії ініціали.
+root?.addEventListener("error", (event) => {
+  const img = event.target;
+  if (!img?.matches?.("img[data-tri-photo]")) return;
+  triage.brokenPhotos.add(img.getAttribute("src"));
+  img.remove();
+}, true);
 // Розгорнуті розділи деталей і переклад пам'ятаються між перемальовуваннями (таск e7e9da44).
 root?.addEventListener("toggle", (event) => {
   const key = event.target?.dataset?.triAcc;
@@ -1358,6 +1392,7 @@ root?.addEventListener("change", (event) => {
   }
   else if (field === "mailbox") { readTexts(); triage.mailbox = event.target.value; renderTriage(); }
   else if (field === "invite-account") { readTexts(); triage.inviteAccount = event.target.value; renderTriage(); }
+  else if (field === "send-from") { readTexts(); triage.sendFrom = event.target.value; renderTriage(); }
 });
 root?.addEventListener("change", (event) => {
   const address = event.target.dataset?.triageAddress;
@@ -1380,6 +1415,8 @@ root?.addEventListener("input", (event) => {
   }
 });
 root?.addEventListener("click", (event) => {
+  // Клік повз шухляду (по затемненню) закриває її.
+  if (event.target.classList?.contains("tri-veil")) { readTexts(); triage.drawer = false; return void renderTriage(); }
   const button = event.target.closest("button");
   if (!button) return;
   if (button.dataset.triageSendLinkedin) return void sendLinkedin(button.dataset.triageSendLinkedin);
@@ -1395,7 +1432,7 @@ root?.addEventListener("click", (event) => {
   }
   switch (button.dataset.triage) {
     case "picker": readTexts(); triage.pickerOpen = !triage.pickerOpen; return renderTriage();
-    case "drawer-open": readTexts(); triage.drawer = true; return renderTriage();
+    case "drawer-open": readTexts(); triage.drawerEnter = !triage.drawer; triage.drawer = true; return renderTriage();
     case "drawer-close": readTexts(); triage.drawer = false; return renderTriage();
     case "channel": readTexts(); triage.channel = button.dataset.channel === "email" ? "email" : "linkedin"; return renderTriage();
     case "invalid": return void decideInvalid();
