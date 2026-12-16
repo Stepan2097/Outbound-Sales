@@ -103,3 +103,35 @@ test("вступ для нового чату: initialize і get_started каж�
   assert.doesNotMatch(plain, /search_contacts|add_note|portal_api/, "без бази CRM про її інструменти не пишемо");
   assert.match(plain, /read_conversation/);
 });
+
+test("юзкейси Павла 16.12: список на сьогодні з папки, діалоги Степана, облік надісланого й опису", async () => {
+  const seen = [];
+  const crm = async (path, init = {}) => {
+    seen.push([init.method || "GET", path, init.body]);
+    if (path.startsWith("/rest/v1/rpc/mcp_contacts_for_today")) return { status: 200, data: [{ id: "c1", name: "A", todo: "відповісти" }, { id: "c2", name: "B", todo: "фоллоу-ап" }] };
+    if (path.startsWith("/rest/v1/rpc/mcp_writing_examples")) return { status: 200, data: [{ contact_id: "c9", messages: [{ from: "stepan", text: "Hi" }] }] };
+    if (path.startsWith("/rest/v1/contacts?select=")) return { status: 200, data: [{ id: "11111111-1111-1111-1111-111111111111", name: "Taisiia", description: "стара" }] };
+    if (path.startsWith("/rest/v1/contact_drafts?select=")) return { status: 200, data: [{ id: "d1", body: "Привіт,  як справи?" }] };
+    return { status: 200, data: [{ id: "x" }] };
+  };
+  const handle = mcpServer({ call: async () => ({ status: 200, data: {} }), crm, me: { id: "u-me", email: "me@x" }, allowed: () => true });
+  const call = async (name, args) => (await handle({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } })).result;
+
+  const today = await call("contacts_for_today", { folder: "AdAction Prospecting" });
+  assert.match(today.content[0].text, /відповісти 1, фоллоу-ап 1/);
+  assert.equal(seen.at(-1)[2].p_user, "u-me", "типово лише свої й без власника");
+
+  assert.equal((await call("writing_examples", { query: "puzzle" })).structuredContent.dialogs.length, 1);
+
+  const id = "11111111-1111-1111-1111-111111111111";
+  const logged = await call("log_sent_message", { contact_id: id, text: "Привіт, як справи?" });
+  const insert = seen.find(([method, path]) => method === "POST" && path === "/rest/v1/activities")[2];
+  assert.deepEqual([insert.type, insert.direction, insert.user_id, insert.origin], ["linkedin", "outgoing", "u-me", "mcp"]);
+  assert.equal(logged.structuredContent.draft_closed, "d1", "чернетка з тим самим текстом закривається");
+
+  const described = await call("update_contact_description", { contact_id: id, text: "робить puzzle-ігри" });
+  assert.match(described.structuredContent.description, /^стара\n\n\d{4}-\d{2}-\d{2}: робить puzzle-ігри$/);
+
+  const init = (await handle({ jsonrpc: "2.0", id: 2, method: "initialize", params: {} })).result.instructions;
+  for (const must of [/contacts_for_today/, /веб-пошуком/, /writing_examples/, /log_sent_message/, /update_contact_description/]) assert.match(init, must);
+});

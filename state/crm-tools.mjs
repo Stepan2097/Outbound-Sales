@@ -121,6 +121,74 @@ export const CRM_TOOLS = [
       required: ["contact_id", "lead_status", "reason"],
       additionalProperties: false
     }
+  },
+  {
+    name: "list_folders",
+    title: "Папки CRM",
+    description: "Усі папки контактів CRM з кількістю людей. Назва звідси підходить до contacts_for_today.",
+    inputSchema: { type: "object", properties: {}, additionalProperties: false },
+    annotations: { readOnlyHint: true, openWorldHint: false }
+  },
+  {
+    name: "contacts_for_today",
+    title: "Кому писати сьогодні",
+    description: "Список на сьогодні з папки CRM, по черзі: кому відповісти (людина написала останньою), в кого задача на сьогодні, фоллоу-ап (ми писали останніми понад 4 дні тому, після відповіді не більше 3 разів), перше повідомлення (ще не писали). Без not_icp і booked_call. Типово лише твої контакти й ті, що без власника.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        folder: { type: "string", description: "Назва папки, як у list_folders" },
+        limit: { type: "integer", minimum: 1, maximum: 200, description: "Скільки (типово 20)" },
+        all_owners: { type: "boolean", description: "Також контакти інших власників" }
+      },
+      required: ["folder"],
+      additionalProperties: false
+    },
+    annotations: { readOnlyHint: true, openWorldHint: false }
+  },
+  {
+    name: "writing_examples",
+    title: "Діалоги Степана",
+    description: "Справжні LinkedIn-діалоги Степана, де людина відповіла (спершу ті, що дійшли до дзвінка): перше повідомлення, фоллоу-апи, відповіді. Пиши нове повідомлення в його стилі на їхній основі. query звужує за компанією, посадою чи словом (напр. puzzle, casino, iGaming).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        query: { type: "string" },
+        limit: { type: "integer", minimum: 1, maximum: 50, description: "Скільки діалогів (типово 10)" }
+      },
+      additionalProperties: false
+    },
+    annotations: { readOnlyHint: true, openWorldHint: false }
+  },
+  {
+    name: "log_sent_message",
+    title: "Записати надіслане",
+    description: "Людина надіслала повідомлення сама (LinkedIn, email, WhatsApp): записати його текст в історію контакту як вихідне від неї. Якщо є відкрита чернетка з тим самим текстом, вона стає «надіслано». Нічого не надсилає.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        contact_id: { type: "string" },
+        text: { type: "string", minLength: 1, maxLength: 8000 },
+        channel: { type: "string", enum: ["linkedin", "email", "whatsapp"], description: "Типово linkedin" },
+        sent_at: { type: "string", description: "Коли надіслано, ISO; типово зараз" }
+      },
+      required: ["contact_id", "text"],
+      additionalProperties: false
+    }
+  },
+  {
+    name: "update_contact_description",
+    title: "Опис контакту",
+    description: "Записати опис у картку контакту (поле «Опис»): хто людина, що за компанія, що дізналися. Типово дописує до наявного з датою; mode=replace замінює.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        contact_id: { type: "string" },
+        text: { type: "string", minLength: 3, maxLength: 8000 },
+        mode: { type: "string", enum: ["append", "replace"] }
+      },
+      required: ["contact_id", "text"],
+      additionalProperties: false
+    }
   }
 ];
 
@@ -295,6 +363,66 @@ export function crmTools({ crm, me, ok, fail, outboundDraft }) {
         contact_id: card.id, title: String(args.title), description: args.description || null, due_date: String(args.due_date), owner_id: me.id, origin: "mcp"
       }));
       return ok({ saved: true, task: { id: task?.id, title: task?.title, due_date: task?.due_date } });
+    },
+
+    async list_folders() {
+      const [folders, counts] = await Promise.all([
+        get("/rest/v1/contact_folders?select=id,name&order=name.asc"),
+        write("/rest/v1/rpc/get_contact_folder_counts", "POST", {}).catch(() => [])
+      ]);
+      const count = Object.fromEntries((Array.isArray(counts) ? counts : []).map((row) => [row.folder_id, Number(row.contact_count)]));
+      return ok({ folders: folders.map((row) => ({ name: row.name, contacts: count[row.id] ?? null })) });
+    },
+
+    async contacts_for_today(args) {
+      const folder = String(args.folder || "").trim();
+      if (!folder) return fail("Потрібна назва папки: list_folders.");
+      const rows = await write("/rest/v1/rpc/mcp_contacts_for_today", "POST", {
+        p_folder: folder, p_limit: Math.min(200, Math.max(1, Number(args.limit) || 20)), p_user: args.all_owners ? null : me.id
+      });
+      const list = Array.isArray(rows) ? rows : [];
+      const counts = list.reduce((acc, row) => ({ ...acc, [row.todo]: (acc[row.todo] || 0) + 1 }), {});
+      return ok({ folder, contacts: list },
+        list.length ? `${list.length} на сьогодні: ${Object.entries(counts).map(([key, value]) => `${key} ${value}`).join(", ")}` : "У цій папці на сьогодні нікого (або такої папки немає: list_folders).");
+    },
+
+    async writing_examples(args) {
+      const rows = await write("/rest/v1/rpc/mcp_writing_examples", "POST", {
+        p_query: String(args.query || "").trim() || null, p_limit: Math.min(50, Math.max(1, Number(args.limit) || 10))
+      });
+      const list = Array.isArray(rows) ? rows : [];
+      return ok({ dialogs: list }, list.length ? `${list.length} діалогів Степана з відповіддю` : "Таких діалогів немає, спробуй інший query.");
+    },
+
+    async log_sent_message(args) {
+      const card = await contact(args.contact_id);
+      if (!card) return fail("Контакт не знайдено.");
+      const body = String(args.text || "").trim();
+      if (!body) return fail("Порожній текст.");
+      const channel = ["linkedin", "email", "whatsapp"].includes(args.channel) ? args.channel : "linkedin";
+      const at = args.sent_at && Number.isFinite(Date.parse(args.sent_at)) ? new Date(args.sent_at).toISOString() : new Date().toISOString();
+      const row = one(await write("/rest/v1/activities", "POST", {
+        contact_id: card.id, type: channel, direction: "outgoing", content: body, created_at: at, user_id: me.id, origin: "mcp"
+      }));
+      const flat = (value) => String(value || "").replace(/\s+/g, " ").trim();
+      const drafts = await get(`/rest/v1/contact_drafts?select=id,body&contact_id=eq.${card.id}&status=eq.draft&user_id=eq.${me.id}`);
+      const draft = drafts.find((item) => flat(item.body) === flat(body));
+      if (draft) {
+        await write(`/rest/v1/contact_drafts?id=eq.${draft.id}`, "PATCH",
+          { status: "user_reported_sent", sent_at: at, updated_at: new Date().toISOString() }, "return=minimal");
+      }
+      return ok({ saved: true, activity_id: row?.id, channel, sent_at: at, draft_closed: draft?.id || null },
+        `Записано в історію ${card.name}${draft ? ", чернетку позначено надісланою" : ""}.`);
+    },
+
+    async update_contact_description(args) {
+      const card = await contact(args.contact_id);
+      if (!card) return fail("Контакт не знайдено.");
+      const piece = String(args.text || "").trim();
+      const stamp = new Date().toISOString().slice(0, 10);
+      const description = args.mode === "replace" || !card.description ? piece : `${card.description}\n\n${stamp}: ${piece}`;
+      await write(`/rest/v1/contacts?id=eq.${card.id}`, "PATCH", { description }, "return=minimal");
+      return ok({ contact_id: card.id, description });
     },
 
     async update_lead_status(args) {
