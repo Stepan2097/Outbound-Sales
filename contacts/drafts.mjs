@@ -90,7 +90,9 @@ export function draftsPromptPayload({ contact, product, language, instruction = 
       research
         ? "Use only the contact record, the research and the product below. The research was gathered for this person before writing (the company, its news, products and apps, where we stand with them on LinkedIn) — use the most specific true fact it holds. Never invent a company fact, a metric, a mutual connection, a recent event, or anything the sources do not state."
         : "Use only the contact record and the product below. Never invent a company fact, a metric, a mutual connection, a recent event, or anything the sources do not state.",
-      tactic ? `Angle (the seller's chosen tactic «${tactic.label}»): ${tactic.instruction}` : "",
+      tactic ? `Angle (the seller's chosen ${tactic.frames ? "frame" : "tactic"} «${tactic.label}»): ${tactic.instruction}` : "",
+      // Таск 95ef8e5d: картка з фреймами отримує особисте ліда; факт без джерела в лист не йде.
+      research?.person || research?.beforeCall ? "research.person is the lead's own LinkedIn profile and posts, research.beforeCall and research.signals are dated facts with their source URL. Prefer the lead's own words over company facts; use a fact only together with its source, and never one without a URL." : "",
       "A guess is allowed when it is written as a guess — 'usually', 'from the outside', 'if I am reading this right' — and it must be specific enough to be wrong.",
       "No compliments, no 'I hope this finds you well', no three-adjective lists, no landscape sentences about the industry, no 'quick call'.",
       "One ask per draft, and it is a question, not a meeting.",
@@ -107,7 +109,9 @@ export function draftsPromptPayload({ contact, product, language, instruction = 
       // What the drafts lean on, and what a human should check before sending.
       grounding: ["the exact fact from the contact record, the research or the product each draft used"],
       verifyBeforeSending: ["anything written as a guess that a human should confirm"],
-      ...(tactic?.tactics ? { tacticUsed: "the id of the tactic chosen from `tactics`" } : {})
+      ...(tactic?.frames
+        ? { frame: { id: "the frame id used: A, B, G, V or D", signal: "the signal it stands on, in a few words", sourceUrl: "the exact URL from research the message stands on, or empty when none" } }
+        : tactic?.tactics ? { tacticUsed: "the id of the tactic chosen from `tactics`" } : {})
     },
     ...(sellerRules ? { sellerRules } : {}),
     ...(winningOpeners?.length ? { winningOpeners } : {}),
@@ -237,6 +241,8 @@ export function normalizeDrafts(data, fallback, channels = {}) {
     verifyBeforeSending: stringList(source.verifyBeforeSending).length
       ? stringList(source.verifyBeforeSending)
       : ["Модель не назвала, що перевірити — перечитай сам перед відправкою."],
-    ...(typeof source.tacticUsed === "string" && source.tacticUsed.trim() ? { tacticUsed: source.tacticUsed.trim().slice(0, 40) } : {})
+    ...(typeof source.tacticUsed === "string" && source.tacticUsed.trim() ? { tacticUsed: source.tacticUsed.trim().slice(0, 40) } : {}),
+    // Фрейм Stelemind: сирий, перевіряє сервер (triage/frames.mjs: checkedFrame).
+    ...(source.frame && typeof source.frame === "object" ? { frame: { id: String(source.frame.id || "").slice(0, 4), signal: String(source.frame.signal || "").slice(0, 300), sourceUrl: String(source.frame.sourceUrl || "").slice(0, 600) } } : {})
   };
 }

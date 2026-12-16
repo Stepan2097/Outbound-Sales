@@ -27,7 +27,9 @@ export async function comparePhotos({ linkedin, facebook }, {
   key = String(process.env.ANTHROPIC_API_KEY || "").trim(),
   model = String(process.env.ANTHROPIC_DIAGNOSE_MODEL || "").trim() || "claude-sonnet-5-5",
   fetchImpl = fetch,
-  timeoutMs = 45000
+  timeoutMs = 45000,
+  // Ціна порівняння (таск 95ef8e5d): (usage, model) від відповіді моделі, для обліку збагачення.
+  onUsage = null
 } = {}) {
   if (!key || !linkedin || !facebook) return "unsure";
   const image = (data) => ({ type: "image", source: { type: "base64", media_type: mediaType(data), data } });
@@ -40,6 +42,7 @@ export async function comparePhotos({ linkedin, facebook }, {
     });
     if (!response.ok) return "unsure";
     const payload = await response.json();
+    try { onUsage?.(payload.usage || {}, model); } catch { /* облік не ламає порівняння */ }
     return parsePhotoAnswer((payload.content || []).filter((block) => block.type === "text").map((block) => block.text).join(""));
   } catch {
     return "unsure";

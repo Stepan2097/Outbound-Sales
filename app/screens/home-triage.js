@@ -14,6 +14,8 @@ import { getCacheScope } from "../cache.js";
 import { loadPitchProducts, pitchProducts } from "../pitch-products.js";
 import { pitchProductChoices } from "../pitch-options.js";
 import { dropdownHtml } from "../dropdown.js";
+// Stelemind (таск 95ef8e5d): фрейми, «Ця компанія», налаштування збагачення, облік фреймів.
+import { companyBlockHtml, enrichPanelHtml, framePickerHtml, framedProductId, framesTableHtml } from "./triage-frames.js";
 
 // Відкриває її «Сьогодні» (app/screens/today.js) — лише коли відповіді й
 // прострочені пінги розібрано (етап 1/6, 16.10): нові контакти не йдуть поперед живих діалогів.
@@ -54,7 +56,9 @@ const triage = {
   // Переклад LinkedIn-повідомлення українською під ним: правиш один текст — інший підлаштовується.
   uk: { text: "", for: "", loading: false, error: "", errorFor: "", waiting: false, seq: 0, timer: null },
   // «Щойно написали сьогодні»: кому цей логін написав чи надіслав запит сьогодні.
-  recent: null
+  recent: null,
+  // Розгорнуті панелі над карткою (таск 95ef8e5d): налаштування збагачення і облік фреймів.
+  panels: { enrich: false, frames: false }, enrichPanel: null, enrichN: 10, framesData: null
 };
 
 function readSaved(key) {
@@ -711,6 +715,7 @@ function linkedinHtml(item) {
   return `<section class="triage-channel">
     <header><i data-lucide="message-square"></i><h3>LinkedIn</h3></header>
     <ul class="triage-status">${status}${pendingHtml}</ul>
+    ${framedProductId(triage.productId) ? framePickerHtml({ tactic: triage.tactic, prep: triage.prep, drafts: item.drafts, drafting: triage.drafting }) : ""}
     ${writable.length ? "" : '<p class="triage-muted">Чернетка першого повідомлення — надіслати її можна буде, коли людина стане другом одного з акаунтів.</p>'}
     <div class="triage-pair">
       <textarea data-triage-text="linkedin" rows="5" placeholder="Текст повідомлення в LinkedIn — «Згенерувати тексти» напише його.">${escapeHtml(triage.texts.linkedin)}</textarea>
@@ -828,7 +833,7 @@ function emailHtml(item) {
       ? `<ul class="triage-addresses">${list.map(addressRowHtml).join("")}</ul>
          ${list.length > 1 ? '<p class="triage-muted">Позначте, на які адреси писати. Усі листи підуть з однієї пошти — вибраної нижче.</p>' : ""}`
       : '<ul class="triage-status"><li><i data-lucide="mail-x"></i> Адреси в базі немає — «Збагатити» може знайти й перевірити</li></ul>'}
-    ${tacticHtml()}
+    ${framedProductId(triage.productId) ? "" : tacticHtml()}
     <input data-triage-text="subject" placeholder="Тема" value="${escapeAttr(triage.texts.subject)}" />
     <textarea data-triage-text="body" rows="8" placeholder="${triage.drafting || (triage.prep && triage.prep.state !== "done") ? "Лист пишеться, коли зібрано всі дані…" : "Текст листа. Лише простий текст; підпис і відписка додаються самі."}">${escapeHtml(triage.texts.body)}</textarea>
     <div class="triage-actions">
@@ -849,6 +854,7 @@ function cardHtml(item) {
       ${prepHtml()}
       ${crmFieldsHtml(contact)}
       ${companyHtml(item)}
+      ${companyBlockHtml(item.companyBlock || triage.prep?.companyBlock)}
       ${beforeCallHtml(item)}
       ${enrichHtml()}
       ${facebookHtml()}
@@ -867,6 +873,50 @@ function cardHtml(item) {
   </article>`;
 }
 
+/** Над карткою: налаштування збагачення з витратами і облік фреймів (таск 95ef8e5d). Розгортаються за кліком. */
+function panelsHtml() {
+  const product = pitchProducts().find((row) => String(row.id) === String(triage.productId || ""));
+  return `<div class="triage-panels">
+    <details class="triage-panel" data-triage-panel="enrich" ${triage.panels.enrich ? "open" : ""}>
+      <summary><i data-lucide="sliders-horizontal"></i>Збагачення: налаштування і витрати</summary>
+      ${triage.panels.enrich ? enrichPanelHtml(triage.enrichPanel, { productId: triage.productId || "", productName: product?.name || "" }) : ""}
+    </details>
+    <details class="triage-panel" data-triage-panel="frames" ${triage.panels.frames ? "open" : ""}>
+      <summary><i data-lucide="table-2"></i>Облік ${framedProductId(triage.productId) ? "фреймів" : "тактик"}${product ? ` · ${escapeHtml(product.name)}` : ""}</summary>
+      ${triage.panels.frames ? framesTableHtml(triage.framesData) : ""}
+    </details>
+  </div>`;
+}
+
+async function loadEnrichPanel(body = null) {
+  try {
+    const query = new URLSearchParams({ productId: triage.productId || "", n: String(triage.enrichN || 10) });
+    const data = body
+      ? await api(`/api/triage/enrich-settings?${query}`, { method: "POST", body: JSON.stringify({ productId: triage.productId || "", ...body }) })
+      : await api(`/api/triage/enrich-settings?${query}`);
+    triage.enrichPanel = { data };
+  } catch (error) {
+    triage.enrichPanel = { ...(triage.enrichPanel || {}), error: error.message || "Не вдалося прочитати налаштування." };
+    if (body) say(error.message || "Не збережено.", "is-bad");
+  }
+  renderTriage();
+}
+
+/** Інший продукт: розгорнуті панелі показують його налаштування й облік. */
+function refreshPanels() {
+  if (triage.panels.enrich) void loadEnrichPanel();
+  if (triage.panels.frames) void loadFrames();
+}
+
+async function loadFrames() {
+  try {
+    triage.framesData = await api(`/api/triage/frames?${new URLSearchParams({ productId: triage.productId || "" })}`);
+  } catch (error) {
+    triage.framesData = { error: error.message || "Не вдалося прочитати облік." };
+  }
+  renderTriage();
+}
+
 export function renderTriage() {
   persistTriage();
   const root = rootEl();
@@ -879,7 +929,7 @@ export function renderTriage() {
   else if (triage.error) body = `<p class="esp-notice is-bad">${escapeHtml(triage.error)}</p>`;
   else if (item?.done || !item?.contact) body = '<div class="triage-empty"><i data-lucide="party-popper"></i><strong>У цій папці всіх уже опрацьовано</strong><p>Кожному або вже писали, або його позначено невалідним. Пропущені сьогодні повернуться після перезавантаження.</p><button type="button" data-triage="restart">Почати папку спочатку</button></div>';
   else body = `${progressHtml(item)}${cardHtml(item)}`;
-  root.innerHTML = `${foldersHtml()}${triage.notice ? `<p class="esp-notice ${triage.tone}" role="status">${escapeHtml(triage.notice)}</p>` : ""}${body}${recentHtml()}`;
+  root.innerHTML = `${foldersHtml()}${panelsHtml()}${triage.notice ? `<p class="esp-notice ${triage.tone}" role="status">${escapeHtml(triage.notice)}</p>` : ""}${body}${recentHtml()}`;
   refreshIcons(root);
   ensureTranslation();
 }
@@ -1140,6 +1190,25 @@ async function invite() {
 }
 
 const root = document.getElementById("triageRoot");
+// Панелі над карткою: стан «розгорнуто» живе в triage, бо картка перемальовується цілком.
+root?.addEventListener("toggle", (event) => {
+  const name = event.target?.dataset?.triagePanel;
+  if (!name || Boolean(triage.panels[name]) === event.target.open) return;
+  triage.panels[name] = event.target.open;
+  if (event.target.open && name === "enrich") void loadEnrichPanel();
+  if (event.target.open && name === "frames") void loadFrames();
+  renderTriage();
+}, true);
+root?.addEventListener("change", (event) => {
+  const step = event.target.dataset?.enrichStep;
+  if (step) return void loadEnrichPanel({ steps: { [step]: event.target.checked } });
+  const limit = event.target.dataset?.enrichLimit;
+  if (limit) return void loadEnrichPanel({ limits: { [limit]: Number(event.target.value) || 0 } });
+  if (event.target.matches?.("[data-enrich-n]")) {
+    triage.enrichN = Math.max(1, Math.min(500, Math.round(Number(event.target.value) || 10)));
+    return void loadEnrichPanel();
+  }
+});
 root?.addEventListener("change", (event) => {
   const field = event.target.dataset?.triage;
   if (field === "folder") {
@@ -1160,7 +1229,7 @@ root?.addEventListener("change", (event) => {
   } else if (field === "product" || field === "language") {
     // Людина вже на екрані — її текст переписується під новий продукт чи мову (19.10);
     // без людини вибір просто запам'ятовується для наступної.
-    if (field === "product") { triage.productId = event.target.value; save(PRODUCT_KEY, triage.productId); }
+    if (field === "product") { triage.productId = event.target.value; save(PRODUCT_KEY, triage.productId); refreshPanels(); }
     else { triage.language = event.target.value; save(LANGUAGE_KEY, triage.language); }
     if (triage.item?.contact) {
       say(field === "product" ? "Пишу текст під новий продукт — з'явиться в полях нижче за кілька секунд." : "Пишу текст іншою мовою — з'явиться в полях нижче за кілька секунд.");

@@ -20,18 +20,31 @@ const PRICES = { "claude-haiku-5-5": [0.1, 0.5], "claude-sonnet-5-5": [2, 10], "
 const SEARCH_PRICE = 0.01;
 const MAX_SEARCHES = 5;
 
+// Stelemind (таск 95ef8e5d): AI-система для агенцій. Перевіряється першою: картка Stelemind сама
+// згадує iGaming (у правилі «не згадуй iGaming»), і без цього її шукали б як оператора.
+const AI_AGENCY = /stelemind/i;
 const IGAMING = /casino|igaming|i-gaming|gambl|\bbet|sportsbook|bookmaker|slot|poker|lotto|lottery|bingo|jackpot|operator|казино|беттінг|гемблінг|affiliate/i;
 const MOBILE = /mobile game|game studio|apps? studio|publisher|idfa|appsflyer|in-app|ігор|студі/i;
 
-/** What kind of company the campaign's product sells to: iGaming operators, mobile apps, or anybody. */
+/** What kind of company the campaign's product sells to: agencies (Stelemind), iGaming operators, mobile apps, or anybody. */
 export function productKind({ product = "", company = "", industry = "" } = {}) {
   const text = `${product} ${industry} ${company}`;
+  if (AI_AGENCY.test(product)) return "ai_agency";
   if (IGAMING.test(text)) return "igaming";
   if (MOBILE.test(text)) return "mobile";
   return "generic";
 }
 
 const LOOK_FOR = {
+  // Сигнали Stelemind (Марко 16.12, таск 95ef8e5d): з них будуються фрейми Б і Г.
+  ai_agency: [
+    "team growth: new hires, headcount growth, new offices",
+    "job openings for operations, project manager, account manager or AI roles",
+    "new services or new markets the agency started to offer or enter",
+    "a change of CEO, COO, managing director or another leader",
+    "posts or interviews by the company or its leaders about AI, tools, automation or chaos in processes",
+    "the tools they use, as named on their site or in job ads (Notion, ClickUp, Asana, ChatGPT, Claude, Zapier)"
+  ],
   igaming: [
     "new or renewed gambling licences (MGA, UKGC, Curaçao/CGA, Anjouan, state regulators)",
     "new casino or sportsbook brands, relaunches, entry into new countries or markets",
@@ -63,7 +76,7 @@ export function signalBrief({ company, domain = "", person = "", title = "", kin
     person ? `Also anything public by or about ${person}${title ? `, ${title}` : ""} at this company in that period: interviews, talks, posts, quotes.` : "",
     "Use short searches (company name plus one topic word), not long quoted phrases. Prefer news sites, regulators, job boards and the company's own site.",
     "Only report a finding when the page you found shows it and you can tell its date. Skip anything older than the start date or about a different company with a similar name.",
-    'Answer with JSON only: {"signals":[{"title":"short headline","url":"the page you found it on","date":"YYYY-MM-DD","type":"licence|brand_or_market|hiring|event|deal|person|other","fact":"one sentence, what happened"}]}. An empty list is a valid answer.'
+    `Answer with JSON only: {"signals":[{"title":"short headline","url":"the page you found it on","date":"YYYY-MM-DD","type":"${kind === "ai_agency" ? "team_growth|hiring|new_service|leadership_change|ai_talk|stack|person|other" : "licence|brand_or_market|hiring|event|deal|person|other"}","fact":"one sentence, what happened"}]}. An empty list is a valid answer.`
   ].filter(Boolean).join("\n");
 }
 
@@ -86,7 +99,9 @@ function normalUrl(value) {
 
 const TYPE_TO_SIGNAL = {
   licence: "partnership_or_licensing", brand_or_market: "product_or_title", hiring: "hiring",
-  event: "person_or_leadership", deal: "corporate_transaction", person: "person_or_leadership", other: "company_development"
+  event: "person_or_leadership", deal: "corporate_transaction", person: "person_or_leadership", other: "company_development",
+  // Stelemind: свої типи, щоб фрейм Б і Г бачили, що саме знайдено.
+  team_growth: "team_growth", new_service: "new_service", leadership_change: "leadership_change", ai_talk: "ai_or_process", stack: "tech_stack"
 };
 
 /**

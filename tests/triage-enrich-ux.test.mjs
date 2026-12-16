@@ -27,7 +27,8 @@ test("дрібно — токени й гроші цього пошуку", () =
   assert.match(CARD, /<p class="triage-enrich-cost">\$\{ai\} · \$\{money\}/);
   assert.match(CARD, /токенів\$\{cost\.webSearches \? ` і \$\{cost\.webSearches\} вебпошуків` : ""\} на сигнали компанії/);
   assert.match(SERVER, /costUsd: actorRuns\.some\(\(run\) => run\.costUsd != null\)/);
-  assert.match(SERVER, /Object\.defineProperty\(items, "run", \{ value: apifyRunView\(run\), enumerable: false \}\)/);
+  // Таск 95ef8e5d: ціна запуску ще й пишеться на ліда (paid), сама ціна та сама.
+  assert.match(SERVER, /Object\.defineProperty\(items, "run", \{ value: paid\(apifyRunView\(run\)\), enumerable: false \}\)/);
 });
 
 test("суддя 03.11: знайдене іншої компанії не показується як знайдене — окремо «Не записано … схоже, інша компанія» з причиною", () => {

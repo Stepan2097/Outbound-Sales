@@ -21,6 +21,9 @@ import { allEntries, append as espAppend, useJournal } from "./esp/journal.mjs";
 import { channelsFor as triageChannels, nextContact as nextTriageContact } from "./triage/queue.mjs";
 import { walkAhead } from "./triage/ahead.mjs";
 import { AUTO_TACTIC, tacticData, tacticForPrompt, tacticLabel, tacticOptions } from "./triage/tactics.mjs";
+import { FRAMES, checkedFrame, frameData, frameForPrompt, frameLabel, frameOptions, usesFrames } from "./triage/frames.mjs";
+import { ENRICH_STEPS, FIXED_STEPS, currentLead, emptySpend, normalizeEnrichSettings, normalizeSpend, overLimit, recordSpend, spendView, stepOn, withLead, withStep } from "./triage/lead-spend.mjs";
+import { emptyLedger, frameSendEntry, frameTable, normalizeLedger, recordFrameSend } from "./triage/frame-ledger.mjs";
 import { LINKEDIN_POSTS_ACTOR, SIGNAL_MODEL, SIGNAL_WINDOW_DAYS, collectSignals, postsToSignals, productKind } from "./triage/account-signals.mjs";
 import { GOOD_REPLY_LABELS, coldReplyTelegram, coldReplyText, digestDue, digestText, freshReplies, leadgenTelegram, replyText, troubleText } from "./triage/leadgen-notify.mjs";
 import { readWindow, reportRange, REPORT_PERIODS, teamReport } from "./triage/team-report.mjs";
@@ -357,6 +360,11 @@ const state = {
   writingRules: emptyRules(),
   // Пошук профілів Facebook за LinkedIn (01.12): черга для агента й результати — social/facebook-lookups.mjs.
   facebookLookups: emptyLookups(),
+  // Налаштування збагачення, його ціна на ліда й на день, облік фреймів (таск 95ef8e5d):
+  // triage/lead-spend.mjs і triage/frame-ledger.mjs.
+  enrichSettings: normalizeEnrichSettings(null),
+  leadSpend: emptySpend(),
+  frameLedger: emptyLedger(),
   // Скільки нових контактів лідген бере, коли в нього є живі розмови (Марко 19.10):
   // { email: { mode: "gate" | "limit" | "open", limit } }. Немає запису — правило як було.
   newContactPolicy: {},
@@ -1810,7 +1818,7 @@ async function handleApi(request, response, url) {
         // одразу (requestFacebookLookup до першого await синхронний), тож картка вже бачить «у черзі»; запис стану
         // на диск у фоні, як у prepareAhead: картка не чекає серіалізації й fsync усього стану (суддя 11.12).
         if (answer.contact) {
-          void queueTriageFacebook(answer.contact, profile)
+          void queueTriageFacebook(answer.contact, profile, prepOptions.productId)
             .then((queued) => (queued ? writePersistentWorkspaceState() : null))
             .catch((error) => console.warn(`[facebook] запис черги з «Головної»: ${error.message}`));
         }
@@ -1822,6 +1830,8 @@ async function handleApi(request, response, url) {
           drafts: answer.contact ? state.contactDrafts[answer.contact.id] || null : null,
           company: answer.contact ? companyView(companyDossierForContact(answer.contact)) : null,
           beforeCall: answer.contact ? prospectForCrmContact(answer.contact.id)?.beforeCall || null : null,
+          // «Ця компанія» (таск 95ef8e5d): хто ще з компанії в базі, кому писали, скільки дотиків разом.
+          companyBlock: answer.contact ? await companyBlock(answer.contact).catch(() => null) : null,
           prospectId: answer.contact ? prospectForCrmContact(answer.contact.id)?.id || null : null,
           facebook: answer.contact ? { known: knownFacebook(answer.contact) || null, lookup: facebookLookupView(findFacebookLookup(state.facebookLookups, { contactId: String(answer.contact.id) })) } : null
         });
@@ -1857,11 +1867,15 @@ async function handleApi(request, response, url) {
         const body = await readJson(request);
         const contact = await readContact(cleanText(body.contactId || ""), { cacheScope, fresh: true });
         if (!contact) { sendJson(response, 404, { error: "Контакт не знайдено в базі." }); return; }
-        const found = await enrichTriageContact(contact, { productId: cleanText(body.productId || "") });
+        const productId = cleanText(body.productId || "");
+        const found = await withLead({ contactId: contact.id, name: contact.name, productId, step: "contacts" }, () => enrichTriageContact(contact, { productId }));
         await logWork(profile, { action: "enriched", contactId: contact.id, name: contact.name, detail: found.added.map((row) => `${row.field}: ${row.value}`).join("; ") || "нічого нового" });
         await writePersistentWorkspaceState();
         rememberPrepEnrich(contact.id, found);
-        const facebook = await requestFacebookLookup(contact, { by: profile.email }).catch((error) => ({ error: error.message }));
+        // Facebook вимкнено в налаштуваннях збагачення: «Збагатити» його не ставить (таск 95ef8e5d).
+        const facebook = stepOn(state.enrichSettings, "facebook", productId)
+          ? (facebookProductOf.set(String(contact.id), productId), await requestFacebookLookup(contact, { by: profile.email }).catch((error) => ({ error: error.message })))
+          : { skipped: "off" };
         await writePersistentWorkspaceState();
         sendJson(response, 200, { success: true, ...found, facebook });
         return;
@@ -1903,7 +1917,7 @@ async function handleApi(request, response, url) {
         const body = await readJson(request);
         const contact = await readContact(cleanText(body.contactId || ""), { cacheScope });
         if (!contact) { sendJson(response, 404, { error: "Контакт не знайдено в базі." }); return; }
-        const { note, company } = await researchTriageCompany(contact, { force: Boolean(body.force), productId: cleanText(body.productId || "") });
+        const { note, company } = await withLead({ contactId: contact.id, name: contact.name, productId: cleanText(body.productId || ""), step: "company" }, () => researchTriageCompany(contact, { force: Boolean(body.force), productId: cleanText(body.productId || "") }));
         await writePersistentWorkspaceState();
         sendJson(response, 200, { success: true, note, company });
         return;
@@ -1914,7 +1928,7 @@ async function handleApi(request, response, url) {
         const body = await readJson(request);
         const contact = await readContact(cleanText(body.contactId || ""), { cacheScope });
         if (!contact) { sendJson(response, 404, { error: "Контакт не знайдено в базі." }); return; }
-        const beforeCall = await buildBeforeCall(contact, { productId: cleanText(body.productId || ""), force: Boolean(body.force) });
+        const beforeCall = await withLead({ contactId: contact.id, name: contact.name, productId: cleanText(body.productId || ""), step: "signals" }, () => buildBeforeCall(contact, { productId: cleanText(body.productId || ""), force: Boolean(body.force) }));
         const job = triagePrep.get(contact.id);
         if (job) job.beforeCall = beforeCall;
         await writePersistentWorkspaceState();
@@ -1964,6 +1978,52 @@ async function handleApi(request, response, url) {
         const updated = await writeContactPatch(contact, patch);
         await writePersistentWorkspaceState();
         sendJson(response, 200, { success: true, emails: contactEmails(updated) });
+        return;
+      }
+
+      // Налаштування збагачення (таск 95ef8e5d): перемикачі кроків, денний ліміт, витрати на N лідів і прогноз.
+      if (request.method === "POST" && url.pathname === "/api/triage/enrich-settings") {
+        if (profile?.role !== "admin") { sendJson(response, 403, { error: "Налаштування збагачення змінює адмін." }); return; }
+        const body = await readJson(request);
+        const productId = cleanText(body.productId || "");
+        const next = normalizeEnrichSettings(state.enrichSettings);
+        const steps = Object.fromEntries(ENRICH_STEPS.filter((step) => typeof body.steps?.[step.id] === "boolean").map((step) => [step.id, body.steps[step.id]]));
+        if (productId) next.byProduct[productId] = { steps: { ...(next.byProduct[productId]?.steps || {}), ...steps } };
+        else next.steps = { ...next.steps, ...steps };
+        if (body.limits && typeof body.limits === "object") next.limits = { ...next.limits, ...body.limits };
+        state.enrichSettings = normalizeEnrichSettings({ ...next, updatedAt: new Date().toISOString(), updatedBy: profile?.email || "" });
+        addEvent("settings", `Enrichment settings changed${productId ? ` for ${productId}` : ""}.`);
+        await writePersistentWorkspaceState();
+        sendJson(response, 200, enrichSettingsAnswer(profile, { productId, n: clampNumber(url.searchParams.get("n"), 1, 500, 10) }));
+        return;
+      }
+      if (request.method === "GET" && url.pathname === "/api/triage/enrich-settings") {
+        sendJson(response, 200, enrichSettingsAnswer(profile, { productId: cleanText(url.searchParams.get("productId") || ""), n: clampNumber(url.searchParams.get("n"), 1, 500, 10) }));
+        return;
+      }
+
+      // Облік фреймів (таск 95ef8e5d): надіслано з «Нових», змістовні відповіді, демо, «ні».
+      if (request.method === "GET" && url.pathname === "/api/triage/frames") {
+        const productId = cleanText(url.searchParams.get("productId") || "");
+        const ids = [...new Set(state.frameLedger.filter((row) => !productId || row.productId === productId).map((row) => row.contactId))];
+        const statuses = new Map();
+        const booked = new Set();
+        for (let at = 0; at < ids.length && warmupCrm.configured(); at += 100) {
+          const part = ids.slice(at, at + 100);
+          const [rows, history] = await Promise.all([
+            warmupCrm.from("contacts").select("id,lead_status").in("id", part).rows().catch(() => []),
+            warmupCrm.from("contact_status_history").select("contact_id").eq("new_status", "booked_call").in("contact_id", part).rows().catch(() => [])
+          ]);
+          for (const row of rows) statuses.set(String(row.id), row.lead_status || "");
+          for (const row of history) booked.add(String(row.contact_id));
+        }
+        const rows = frameTable(state.frameLedger, {
+          productId,
+          statusOf: (id) => statuses.get(String(id)) || "",
+          bookedOf: (id) => booked.has(String(id)),
+          labels: Object.fromEntries([...FRAMES.map((frame) => [frame.id, frame.label])])
+        }).map((row) => (row.key.startsWith("tactic:") ? { ...row, label: `Тактика: ${tacticLabel(row.key.slice(7)) || row.key.slice(7)}` } : row));
+        sendJson(response, 200, { success: true, rows, sent: state.frameLedger.filter((row) => !productId || row.productId === productId).length });
         return;
       }
 
@@ -3757,7 +3817,12 @@ async function processFacebookReport(item, report) {
     compared += 1;
     // Apify дає адреси фото, агент колись давав готовий base64: адреси завантажуємо, base64 лишаємо як є.
     const [linkedinImage, facebookImage] = await Promise.all([facebookImageData(li.photo), facebookImageData(candidate.avatar)]);
-    candidate.photoSame = linkedinImage && facebookImage ? await comparePhotos({ linkedin: linkedinImage, facebook: facebookImage }) : "unsure";
+    candidate.photoSame = linkedinImage && facebookImage ? await comparePhotos({ linkedin: linkedinImage, facebook: facebookImage }, {
+      onUsage: (usage, model) => {
+        const [inPrice, outPrice] = anthropicPrices[model] || anthropicPrices["claude-sonnet-5-5"];
+        recordSpend(state.leadSpend, { kind: "ai", usd: (Number(usage.input_tokens || 0) * inPrice + Number(usage.output_tokens || 0) * outPrice) / 1e6, tokens: Number(usage.input_tokens || 0) + Number(usage.output_tokens || 0) });
+      }
+    }) : "unsure";
   }
   const verdict = judgeFacebook(person, candidates.map(({ avatar, ...rest }) => rest));
   const slim = (row) => row && { name: row.name, url: row.url, factors: row.factors, why: row.why, livesIn: row.livesIn, works: row.works };
@@ -3789,6 +3854,9 @@ async function saveFacebookToCrm(contactId, found) {
   }
 }
 
+// Під який продукт шукали Facebook людини з «Нових»: щоб ціна пошуку лягла в облік цього продукту.
+const facebookProductOf = new Map();
+
 /** Поставити пошук Facebook для контакту (збагачення й MCP). Без LinkedIn чи з уже відомим Facebook не шукаємо. */
 async function requestFacebookLookup(contact, { by = "", force = false } = {}) {
   const known = knownFacebook(contact);
@@ -3815,7 +3883,8 @@ async function facebookApifyTick() {
       const item = claimFacebookLookup(state.facebookLookups);
       if (!item) break;
       await writePersistentWorkspaceState();
-      await runFacebookLookupViaApify(item);
+      // Ціна пошуку пишеться на цього ліда, крок «Facebook» (таск 95ef8e5d).
+      await withLead({ contactId: item.contactId, name: item.person?.name || "", productId: facebookProductOf.get(String(item.contactId)) || "", step: "facebook" }, () => runFacebookLookupViaApify(item));
       await writePersistentWorkspaceState();
     }
   } catch (error) {
@@ -4054,6 +4123,130 @@ function researchForDrafts({ company = null, channels = null, enrich = null } = 
   return research;
 }
 
+// ── Stelemind: особисте в лист, фрейми, «Ця компанія» (таск 95ef8e5d, 16.12) ──────────
+
+const PERSON_PROFILE_FRESH_DAYS = 30;
+
+/** Профіль людини в LinkedIn (Apify, ~$0.004): заголовок, «про себе», поточна посада і з якого часу. Тиждень..місяць на ліді. */
+async function personProfileFor(prospect, contact) {
+  const url = cleanText(contact.linkedin || prospect.linkedin || "");
+  if (!/linkedin\.com\/in\//i.test(url)) return null;
+  const cached = prospect.personProfile;
+  if (cached?.url === url && freshWithin(cached.checkedAt, PERSON_PROFILE_FRESH_DAYS)) return cached;
+  if (!state.apifyVault || !state.integrations.apify.configured) return null;
+  try {
+    const actor = normalizeApifyActorId(process.env.APIFY_LINKEDIN_PROFILE_ACTOR_ID || state.integrations.apify.actorIds.linkedinProfile || DEFAULT_LINKEDIN_PROFILE_ACTOR);
+    const rows = await runApifyActor(actor, linkedinReadInput(url), 0.2, { timeoutMs: 90_000 });
+    const row = rows[0] || {};
+    const text = (value) => cleanText(typeof value === "object" && value ? value.text || value.name || "" : value || "");
+    const job = (Array.isArray(row.experience) ? row.experience : [])[0] || {};
+    const profile = {
+      url, checkedAt: new Date().toISOString(),
+      name: cleanText(`${row.firstName || ""} ${row.lastName || ""}`),
+      headline: text(row.headline).slice(0, 220),
+      about: text(row.about || row.summary).slice(0, 700),
+      current: job ? {
+        title: text(job.position || job.title).slice(0, 160),
+        company: text(job.companyName || job.company).slice(0, 160),
+        since: text(job.startDate || job.dateRange || "").slice(0, 40),
+        duration: text(job.duration).slice(0, 60)
+      } : null
+    };
+    prospect.personProfile = profile;
+    return profile;
+  } catch (error) {
+    console.warn(`[triage] профіль LinkedIn: ${error.message}`);
+    return null;
+  }
+}
+
+/**
+ * Особисте для листа картки з фреймами: профіль, пости за 3 місяці і факти «Перед розмовою» з джерелом
+ * і датою, сигнали компанії з посиланнями. Лише зібране: порожнє не передаємо.
+ */
+async function personalResearchFor(contact, { productId = "", beforeCall = null, companyTalk = null } = {}) {
+  const taken = takeCrmContactIntoQueue(contact);
+  const prospect = taken.prospect;
+  if (!prospect) return {};
+  const research = {};
+  const profile = stepOn(state.enrichSettings, "profile", productId) ? await withStep("profile", () => personProfileFor(prospect, contact)) : null;
+  let posts = prospect.personPosts?.results || null;
+  if (!posts && stepOn(state.enrichSettings, "posts", productId)) posts = (await personPostsFor(prospect, contact, { productId }))?.results || null;
+  const person = Object.fromEntries(Object.entries({
+    name: contact.name,
+    position: contact.position || "",
+    headline: profile?.headline || "",
+    about: profile?.about || "",
+    currentRole: profile?.current?.title ? profile.current : null,
+    posts: (posts || []).slice(0, 6).map((row) => ({ title: row.title, text: row.snippet, date: String(row.published_at || "").slice(0, 10), url: row.url }))
+  }).filter(([, value]) => (Array.isArray(value) ? value.length : value)));
+  if (Object.keys(person).length > 2) research.person = person;
+  const facts = beforeCall?.facts || prospect.beforeCall?.facts || [];
+  if (facts.length) research.beforeCall = facts.map((row) => ({ text: row.text, date: row.date, url: row.url, whose: row.whose, publisher: row.publisher }));
+  const signals = (prospect.publicAccountSignals?.results || []).filter((row) => row.url).slice(0, 8);
+  if (signals.length) research.signals = signals.map((row) => ({ title: row.title, text: row.snippet, date: String(row.published_at || "").slice(0, 10), url: row.url, type: row.signal_type, publisher: row.publisher }));
+  if (companyTalk?.going) research.companyTalk = companyTalk;
+  return research;
+}
+
+const companyBlockCache = new Map();
+/**
+ * «Ця компанія» (таск 95ef8e5d; Степан: одна компанія, одна послідовність, дотики рахуються разом):
+ * хто ще з цієї компанії в базі, кому вже писали і з якого акаунта чи пошти, скільки дотиків разом,
+ * і чи йде вже розмова (тоді фрейм «не пишемо холодно, узгодь з тим, хто веде»).
+ */
+async function companyBlock(contact) {
+  const name = cleanText(contact?.company || "");
+  if (!name || !warmupCrm.configured()) return null;
+  const key = name.toLowerCase();
+  const cached = companyBlockCache.get(key);
+  if (cached && Date.now() - cached.at < 120_000) return { ...cached.value, people: cached.value.people.filter((row) => row.id !== String(contact.id)) };
+  const rows = await warmupCrm.from("contacts").select("id,name,position,lead_status,email,linkedin")
+    .ilike("company", likeLiteral(name)).limit(40).rows().catch(() => []);
+  const ids = rows.map((row) => String(row.id));
+  const [outreach, accounts, entries, emailed] = await Promise.all([
+    ids.length && warmupAnty.configured()
+      ? warmupAnty.from("wl_outreach").select("id,account_id,crm_contact_id,status,created_at,responded_at").in("crm_contact_id", ids).rows().catch(() => [])
+      : [],
+    warmupAnty.configured() ? warmupAnty.from("wl_accounts").select("id,label,login").rows().then((list) => new Map(list.map((row) => [row.id, row.login?.trim() || row.label || "акаунт"]))).catch(() => new Map()) : new Map(),
+    workEntries().catch(() => []),
+    emailedAddresses()
+  ]);
+  const TALKING = new Set(["responded", "qualified", "booked_call"]);
+  const people = rows.map((row) => {
+    const id = String(row.id);
+    const touches = [];
+    for (const out of outreach.filter((item) => String(item.crm_contact_id) === id)) {
+      if (["accepted", "connected", "sent", "pending", "queued", "waiting"].includes(out.status)) touches.push({ channel: "linkedin", kind: out.status === "connected" ? "розмова" : "запит у друзі", by: accounts.get(out.account_id) || "акаунт", at: out.created_at });
+    }
+    for (const entry of contactWork(entries, { contactId: id, emails: row.email ? [row.email] : [] })) {
+      if (entry.action === "wrote" || entry.action === "replied") touches.push({ channel: entry.channel || "linkedin", kind: entry.action === "wrote" ? "написали" : "відповіли", by: entry.accountName || entry.mailbox || entry.user || "", at: entry.at });
+    }
+    const mail = row.email ? emailed.get(String(row.email).toLowerCase()) : null;
+    if (mail && !touches.some((touch) => touch.channel === "email")) touches.push({ channel: "email", kind: "лист", by: mail.from || "", at: mail.at });
+    touches.sort((left, right) => String(left.at).localeCompare(String(right.at)));
+    const talking = TALKING.has(row.lead_status) || outreach.some((item) => String(item.crm_contact_id) === id && item.status === "connected");
+    return { id, name: row.name || "", position: row.position || "", status: row.lead_status || "", talking, touches: touches.slice(-6), touchCount: touches.length };
+  });
+  const talking = people.filter((row) => row.talking);
+  const value = {
+    company: name,
+    people,
+    touches: people.reduce((total, row) => total + row.touchCount, 0),
+    written: people.filter((row) => row.touchCount).length,
+    conversation: talking.length ? { going: true, with: talking.map((row) => row.name).slice(0, 5), by: [...new Set(talking.flatMap((row) => row.touches.map((touch) => touch.by)).filter(Boolean))].slice(0, 5) } : { going: false }
+  };
+  companyBlockCache.set(key, { at: Date.now(), value });
+  if (companyBlockCache.size > 300) companyBlockCache.delete(companyBlockCache.keys().next().value);
+  return { ...value, people: value.people.filter((row) => row.id !== String(contact.id)) };
+}
+
+/** Чи пише ця картка «Смислів» фреймами Stelemind. */
+function framedProduct(product) {
+  const own = product?.source === "pitch" && product.id ? pitchCompanyOf(product.id) : null;
+  return Boolean(own && usesFrames(own.company));
+}
+
 // ── «Перед розмовою» (таск 92abd9df, 03.11): 3–5 фактів за 90 днів із датою й
 // посиланням — новини компанії, її пости й пости людини в LinkedIn — і 2–3
 // питання від моделі на «Смислах» продукту. Нічого не знайшлося — так і
@@ -4064,6 +4257,8 @@ const BEFORE_CALL_FRESH_DAYS = 7;
 
 /** One Messages API request as is (tools included) — for the signal search and the before-call brief. */
 async function postAnthropicRaw(body, timeoutMs = 120000) {
+  const stop = overLimit(state.leadSpend, state.enrichSettings, "ai");
+  if (stop) throw new Error(stop);
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), timeoutMs);
   try {
@@ -4075,7 +4270,14 @@ async function postAnthropicRaw(body, timeoutMs = 120000) {
     });
     const text = await response.text();
     if (!response.ok) throw new Error(`Anthropic HTTP ${response.status}: ${text.slice(0, 220)}`);
-    return JSON.parse(text);
+    const answer = JSON.parse(text);
+    // Ціна в межах ліда (таск 95ef8e5d): токени за ціною моделі і вебпошуки по $0.01.
+    const [inPrice, outPrice] = anthropicPrices[body.model] || [0, 0];
+    const input = Number(answer.usage?.input_tokens || 0);
+    const output = Number(answer.usage?.output_tokens || 0);
+    const searches = Number(answer.usage?.server_tool_use?.web_search_requests || 0);
+    recordSpend(state.leadSpend, { kind: "ai", usd: (input * inPrice + output * outPrice) / 1e6 + searches * 0.01, tokens: input + output });
+    return answer;
   } catch (error) {
     if (error?.name === "AbortError") throw new Error(`Anthropic timed out after ${Math.round(timeoutMs / 1000)}s`);
     throw error;
@@ -4127,7 +4329,9 @@ function freshWithin(at, days) {
 }
 
 /** The person's own LinkedIn posts for 90 days — kept on the lead for a week. */
-async function personPostsFor(prospect, contact) {
+async function personPostsFor(prospect, contact, { productId = "" } = {}) {
+  // Перемикач «Пости людини» (таск 95ef8e5d): вимкнено, то не платимо за них.
+  if (!stepOn(state.enrichSettings, "posts", productId)) return { results: [], searched: [], gaps: ["Пости людини вимкнено в налаштуваннях збагачення."] };
   const url = cleanText(contact.linkedin || prospect.linkedin || "");
   if (!/linkedin\.com\/in\//i.test(url)) return { results: [], searched: [], gaps: ["Профілю людини в LinkedIn немає — її пости не читали."] };
   const cached = prospect.personPosts;
@@ -4136,7 +4340,7 @@ async function personPostsFor(prospect, contact) {
   if (!run) return { results: [], searched: [], gaps: ["Apify не підключено — пости LinkedIn не читали."] };
   let found;
   try {
-    const items = await run(LINKEDIN_POSTS_ACTOR, { targetUrls: [url], maxPosts: 10, postedLimit: "3months" });
+    const items = await withStep("posts", () => run(LINKEDIN_POSTS_ACTOR, { targetUrls: [url], maxPosts: 10, postedLimit: "3months" }));
     const results = postsToSignals(items, { kind: "person" });
     found = { url, checkedAt: new Date().toISOString(), results, searched: [`пости ${contact.name || "людини"} в LinkedIn за 3 місяці`],
       gaps: results.length ? [] : [`${contact.name || "Людина"} за 3 місяці нічого не публікувала в LinkedIn.`], costUsd: Number(items?.run?.costUsd || 0) };
@@ -4171,7 +4375,7 @@ async function buildBeforeCall(contact, { productId = "", force = false } = {}) 
     }
   }
   const companySignals = prospect.publicAccountSignals || {};
-  const person = await personPostsFor(prospect, contact);
+  const person = await personPostsFor(prospect, contact, { productId });
   const since = Date.now() - SIGNAL_WINDOW_DAYS * 86_400_000;
   const pool = [
     ...(companySignals.results || []).map((row) => ({ ...row, whose: "company" })),
@@ -4280,7 +4484,8 @@ function prepView(job) {
     beforeCall: job.beforeCall || null,
     enrich: job.enrich || null,
     drafts: state.contactDrafts[job.contactId] || null,
-    tactics: job.tactics || null
+    tactics: job.tactics || null,
+    companyBlock: job.companyBlock || null
   };
 }
 
@@ -4343,13 +4548,17 @@ function prepareTriageContact(contactId, options = {}, { redraft = false, cacheS
     }
   };
 
-  job.promise = prepSlot(async () => {
+  // Усе, що підготовка платить, пишеться на цього ліда (таск 95ef8e5d: облік і денний ліміт).
+  job.promise = prepSlot(() => withLead({ contactId, productId: wanted.productId }, async () => {
     let contact = await readContact(contactId, { cacheScope, fresh: true });
     if (!contact) {
       for (const [id] of PREP_STEPS) job.steps[id] = { state: "failed", note: "контакт не знайдено в базі" };
       return;
     }
     job.contact = contact;
+    const lead = currentLead();
+    if (lead) lead.name = contact.name || "";
+    const framed = framedProduct(product);
     const redrafting = redraft && existing?.state === "done";
     if (redrafting) {
       for (const id of ["emails", "enrich", "company"]) job.steps[id] = { ...existing.steps[id] };
@@ -4367,9 +4576,11 @@ function prepareTriageContact(contactId, options = {}, { redraft = false, cacheS
             return { note: `${valid} з ${checks.length} підтверджено` };
           });
           await step("enrich", async () => {
+            // Перемикач «Пошук пошт і телефонів» (таск 95ef8e5d): вимкнено, то крок пропускається; кнопка «Збагатити» лишається.
+            if (!stepOn(state.enrichSettings, "contacts", wanted.productId)) return { skipped: true, note: "вимкнено в налаштуваннях збагачення" };
             const why = enrichNeeded(contact);
             if (why) return { skipped: true, note: why };
-            const found = await enrichTriageContact(contact, { productId: wanted.productId });
+            const found = await withStep("contacts", () => enrichTriageContact(contact, { productId: wanted.productId }));
             contact = found.contact;
             job.contact = contact;
             job.enrich = found;
@@ -4382,15 +4593,18 @@ function prepareTriageContact(contactId, options = {}, { redraft = false, cacheS
           let note;
           if (fresh?.brief) { job.company = companyView(fresh); note = "уже в досьє"; }
           else {
-            const { company } = await researchTriageCompany(contact, { productId: wanted.productId });
+            const { company } = await withStep("company", () => researchTriageCompany(contact, { productId: wanted.productId }));
             job.company = company;
             note = company?.summary ? "досьє зібрано" : "у відкритих джерелах майже нічого";
           }
           // «Перед розмовою» — з тим самим досьє; не вийшло — картка лишається як була.
-          try {
-            job.beforeCall = await buildBeforeCall(contact, { productId: wanted.productId });
-            job.company = companyView(companyDossierForContact(contact)) || job.company;
-          } catch (error) { console.warn(`[triage] before-call ${contactId}: ${error.message}`); }
+          // Перемикач «Сигнали компанії і «Перед розмовою»» (таск 95ef8e5d).
+          if (stepOn(state.enrichSettings, "signals", wanted.productId)) {
+            try {
+              job.beforeCall = await withStep("signals", () => buildBeforeCall(contact, { productId: wanted.productId }));
+              job.company = companyView(companyDossierForContact(contact)) || job.company;
+            } catch (error) { console.warn(`[triage] before-call ${contactId}: ${error.message}`); }
+          }
           return { note: `${note}${job.beforeCall ? (job.beforeCall.empty ? "; сигналів за 90 днів не знайдено" : `; фактів перед розмовою: ${job.beforeCall.facts.length}`) : ""}` };
         })
       ]);
@@ -4399,22 +4613,34 @@ function prepareTriageContact(contactId, options = {}, { redraft = false, cacheS
       if (!redraft && draftsCurrent(contactId, wanted)) return { note: "уже написано з цими даними" };
       const channels = await triageChannels(contact).catch(() => null);
       const research = researchForDrafts({ company: job.company || companyView(companyDossierForContact(contact)), channels, enrich: job.enrich });
-      const data = tacticData({ contact, research, product, event: wanted.event });
-      job.tactics = tacticOptions(data);
-      const tactic = tacticForPrompt(wanted.tactic, data);
+      // Stelemind (таск 95ef8e5d): у лист ідуть профіль, пости й факти людини, а тактики замінюють фрейми А-Д.
+      if (framed) {
+        job.companyBlock = await companyBlock(contact).catch(() => null);
+        Object.assign(research, await personalResearchFor(contact, { productId: wanted.productId, beforeCall: job.beforeCall, companyTalk: job.companyBlock?.conversation }));
+        if (research.company?.news && job.company?.signals) research.company.news = job.company.signals.map((row) => ({ title: row.title, date: row.date, publisher: row.publisher, url: row.url }));
+      }
+      const data = framed ? frameData({ contact, research }) : tacticData({ contact, research, product, event: wanted.event });
+      job.tactics = framed ? frameOptions(data) : tacticOptions(data);
+      const tactic = framed ? frameForPrompt(wanted.tactic, data) : tacticForPrompt(wanted.tactic, data);
       // Лист пишемо, лише коли є куди: після пошуку адрес (крок «enrich») порожньо — значить, листа не буде.
       const channelsOpen = { email: contactEmails(contact).length > 0, telegram: Boolean(String(contact.telegram || "").trim()) };
-      const drafts = await generateContactDrafts(contact, product, { language: wanted.language, research, tactic, channels: channelsOpen });
-      state.contactDrafts[contactId] = { ...drafts, tactic: wanted.tactic, event: wanted.event, research: Object.keys(research), tacticUsed: drafts.tacticUsed || (tactic.id !== AUTO_TACTIC ? tactic.id : null) };
-      return { note: `тактика: ${tacticLabel(state.contactDrafts[contactId].tacticUsed || wanted.tactic) || "сама вибере"}` };
+      const drafts = await withStep("drafts", () => generateContactDrafts(contact, product, { language: wanted.language, research, tactic, channels: channelsOpen }));
+      const frame = framed ? checkedFrame(drafts.frame, { research, fallbackId: tactic.id !== AUTO_TACTIC ? tactic.id : "" }) : null;
+      delete drafts.frame;
+      state.contactDrafts[contactId] = {
+        ...drafts, tactic: wanted.tactic, event: wanted.event, research: Object.keys(research),
+        tacticUsed: frame?.id || drafts.tacticUsed || (tactic.id !== AUTO_TACTIC ? tactic.id : null),
+        ...(framed ? { frame, framed: true, companyTalk: research.companyTalk || null } : {})
+      };
+      return { note: framed ? `фрейм: ${frame ? `${frame.label}; сигнал: ${frame.signal}` : "модель не назвала"}` : `тактика: ${tacticLabel(state.contactDrafts[contactId].tacticUsed || wanted.tactic) || "сама вибере"}` };
     });
     if (!job.tactics) {
       const research = researchForDrafts({ company: job.company, enrich: job.enrich });
-      job.tactics = tacticOptions(tacticData({ contact, research, product, event: wanted.event }));
+      job.tactics = framed ? frameOptions(frameData({ contact, research })) : tacticOptions(tacticData({ contact, research, product, event: wanted.event }));
     }
     trimContactDrafts();
     await writePersistentWorkspaceState();
-  }).catch((error) => {
+  })).catch((error) => {
     console.warn(`[triage] prepare ${contactId}: ${error.message}`);
   }).finally(() => {
     job.state = "done";
@@ -4474,7 +4700,11 @@ function trimContactDrafts() {
  * ставиться сам, як прийшла картка; уже відомий, без LinkedIn чи вже шуканий за тиждень не ставиться вдруге.
  * Повертає, чи в черзі з'явилось нове.
  */
-async function queueTriageFacebook(contact, profile) {
+async function queueTriageFacebook(contact, profile, productId = "") {
+  // Перемикач «Facebook з порівнянням фото» (таск 95ef8e5d): вимкнено, то сам не шукаємо; кнопка в картці лишається.
+  if (!stepOn(state.enrichSettings, "facebook", productId)) return false;
+  facebookProductOf.set(String(contact.id), productId || "");
+  if (facebookProductOf.size > 2000) facebookProductOf.delete(facebookProductOf.keys().next().value);
   try {
     const answer = await requestFacebookLookup(contact, { by: profile?.email ? `${profile.email} · Головна` : "Головна" });
     return Boolean(answer?.lookup && !answer.reused);
@@ -4495,7 +4725,7 @@ async function prepareAhead({ folderId, answer, skip, decisions, emailed, cacheS
     answer, skip,
     next: (cursor, passed) => nextTriageContact({ folderId, cursor, skip: passed, decisions, emailed, cacheScope }),
     prepare: (contact) => prepareTriageContact(String(contact.id), options, { cacheScope }),
-    facebook: (contact) => queueTriageFacebook(contact, profile)
+    facebook: (contact) => queueTriageFacebook(contact, profile, options?.productId || "")
   });
   if (queued) await writePersistentWorkspaceState();
 }
@@ -4553,7 +4783,9 @@ async function workFromRoute(profile, path, body, payload) {
   if (path === "/api/warmup/first-messages/send" && !payload.duplicate) {
     const [row] = await warmupAnty.from("wl_outreach").select("id,account_id,crm_contact_id,person_name").eq("id", String(body.outreachId)).limit(1).rows();
     if (!row) return;
-    await logWork(profile, { action: "wrote", channel: "linkedin", contactId: row.crm_contact_id, name: row.person_name, accountId: row.account_id, accountName: await accountName(row.account_id), detail: String(body.text || "").slice(0, 500), source: body.source });
+    const sentFrom = await accountName(row.account_id);
+    await logWork(profile, { action: "wrote", channel: "linkedin", contactId: row.crm_contact_id, name: row.person_name, accountId: row.account_id, accountName: sentFrom, detail: String(body.text || "").slice(0, 500), source: body.source });
+    if (body.source === "triage") noteFrameSend({ contactId: row.crm_contact_id, name: row.person_name, channel: "linkedin", account: sentFrom });
   } else if (path === "/api/warmup/invites") {
     await logWork(profile, { action: "invited", channel: "linkedin", contactId: String(body.crmContactId), accountId: String(body.accountId || ""), accountName: await accountName(body.accountId), detail: String(body.note || "").slice(0, 300) || null, source: body.source });
   } else if (path === "/api/warmup/inbox/reply" && !payload.duplicate) {
@@ -4567,7 +4799,26 @@ async function workFromRoute(profile, path, body, payload) {
     const email = String(payload.to || body.lead?.email || "").toLowerCase();
     const contactId = body.lead?.crmContactId || (await baseContactByEmail(email))?.id || null;
     await logWork(profile, { action: "wrote", channel: "email", contactId, email, name: body.lead?.name, mailbox: payload.mailbox || body.mailbox, detail: String(body.subject || "").slice(0, 300), source: body.source });
+    if (body.source === "triage" && contactId) noteFrameSend({ contactId, name: body.lead?.name, channel: "email", account: payload.mailbox || body.mailbox });
   }
+}
+
+/** Що бачить панель «Збагачення» (таск 95ef8e5d): перемикачі, ліміти, витрати на N лідів і прогноз. */
+function enrichSettingsAnswer(profile, { productId = "", n = 10 } = {}) {
+  return {
+    success: true,
+    canEdit: profile?.role === "admin",
+    steps: ENRICH_STEPS, fixed: FIXED_STEPS,
+    settings: state.enrichSettings,
+    view: spendView(state.leadSpend, state.enrichSettings, { n, productId })
+  };
+}
+
+/** Надіслане з «Нових» у облік фреймів: з фреймом, сигналом і джерелом тієї чернетки, що лежала в картці (таск 95ef8e5d). */
+function noteFrameSend({ contactId, name = "", channel, account = "" }) {
+  const id = String(contactId || "");
+  const entry = frameSendEntry({ contactId: id, name, company: triagePrep.get(id)?.contact?.company || "", channel, account, drafts: state.contactDrafts[id] || null });
+  if (recordFrameSend(state.frameLedger, entry)) void writePersistentWorkspaceState().catch(() => {});
 }
 
 /**
@@ -6550,6 +6801,9 @@ function applyPersistentWorkspaceState(saved = {}) {
     state.writingRules = { ...emptyRules(), ...saved.writingRules, history: Array.isArray(saved.writingRules.history) ? saved.writingRules.history : [] };
   }
   if (saved.facebookLookups && typeof saved.facebookLookups === "object") state.facebookLookups = normalizeLookups(saved.facebookLookups);
+  if (saved.enrichSettings && typeof saved.enrichSettings === "object") state.enrichSettings = normalizeEnrichSettings(saved.enrichSettings);
+  if (saved.leadSpend && typeof saved.leadSpend === "object") state.leadSpend = normalizeSpend(saved.leadSpend);
+  if (Array.isArray(saved.frameLedger)) state.frameLedger = normalizeLedger(saved.frameLedger);
   if (Array.isArray(saved.apiTokens)) {
     state.apiTokens = saved.apiTokens.filter((row) => row && typeof row.hash === "string" && typeof row.userId === "string");
   }
@@ -6865,6 +7119,9 @@ async function writeWorkspaceStateNow() {
       apiTokens: state.apiTokens,
       writingRules: state.writingRules,
       facebookLookups: state.facebookLookups,
+      enrichSettings: state.enrichSettings,
+      leadSpend: state.leadSpend,
+      frameLedger: state.frameLedger,
       newContactPolicy: state.newContactPolicy,
       pingCapacity: state.pingCapacity,
       pingReplyHold: state.pingReplyHold,
@@ -11065,6 +11322,10 @@ function isEmptyApifyValue(value) {
  * A run still going at the timeout is aborted, so it stops costing money.
  */
 async function runApifyActor(actorId, input, maxChargeUsd, { timeoutMs: ownTimeoutMs = 0 } = {}) {
+  // Денний ліміт на Apify (таск 95ef8e5d): лише для збагачення ліда.
+  const stop = overLimit(state.leadSpend, state.enrichSettings, "apify");
+  if (stop) throw new Error(stop);
+  const paid = (view) => { recordSpend(state.leadSpend, { kind: "apify", usd: Number(view?.costUsd || 0) }); return view; };
   const token = decryptSecret(state.apifyVault);
   const auth = `token=${encodeURIComponent(token)}`;
   const safeActorId = encodeURIComponent(String(actorId || "").replace("/", "~"));
@@ -11104,16 +11365,16 @@ async function runApifyActor(actorId, input, maxChargeUsd, { timeoutMs: ownTimeo
   }
   if (!APIFY_DONE.has(run.status)) {
     await call(`https://api.apify.com/v2/actor-runs/${encodeURIComponent(run.id || "")}/abort?${auth}`, { method: "POST" }).catch(() => null);
-    throw Object.assign(new Error(`Apify actor ${actorId} timed out after ${waitSeconds}s`), { apifyRun: apifyRunView(run) });
+    throw Object.assign(new Error(`Apify actor ${actorId} timed out after ${waitSeconds}s`), { apifyRun: paid(apifyRunView(run)) });
   }
   const data = run.defaultDatasetId ? await call(`https://api.apify.com/v2/datasets/${encodeURIComponent(run.defaultDatasetId)}/items?${auth}&clean=true`) : [];
   // The run's bill settles a moment after it ends; read it once more, keep the first if that fails.
   run = (await call(`https://api.apify.com/v2/actor-runs/${encodeURIComponent(run.id || "")}?${auth}`).catch(() => null))?.data || run;
   if (run.status !== "SUCCEEDED") {
-    throw Object.assign(new Error(`Apify actor ${actorId} ended ${String(run.status || "").toLowerCase()}`), { apifyRun: apifyRunView(run) });
+    throw Object.assign(new Error(`Apify actor ${actorId} ended ${String(run.status || "").toLowerCase()}`), { apifyRun: paid(apifyRunView(run)) });
   }
   const items = Array.isArray(data) ? data : [];
-  Object.defineProperty(items, "run", { value: apifyRunView(run), enumerable: false });
+  Object.defineProperty(items, "run", { value: paid(apifyRunView(run)), enumerable: false });
   return items;
 }
 
@@ -17738,11 +17999,15 @@ async function callAnthropicJson({ taskType, profile, messages, maxTokens }) {
   usage.provider = "anthropic";
   const [inPrice, outPrice] = anthropicPrices[model] || [0, 0];
   usage.costUsd = Number(((inputTokens * inPrice + outputTokens * outPrice) / 1000000).toFixed(6));
+  recordSpend(state.leadSpend, { kind: "ai", usd: usage.costUsd, tokens: inputTokens + outputTokens });
   addEvent("request", `${taskType} used ${model} through Anthropic.`);
   return { data, run: { ok: true, modelUsed: model, provider: "anthropic", fallback: false, attempts: [], usage } };
 }
 
 async function callOpenRouterJson({ model, taskType, profile, messages, maxTokens = 1200 }) {
+  // Денний ліміт на AI (таск 95ef8e5d): діє лише на виклики в межах ліда, решту системи не зупиняє.
+  const stop = overLimit(state.leadSpend, state.enrichSettings, "ai");
+  if (stop) throw new Error(stop);
   if (usesAnthropicForTask(taskType)) {
     try {
       return await callAnthropicJson({ taskType, profile, messages, maxTokens });
@@ -17798,6 +18063,7 @@ async function callOpenRouterJson({ model, taskType, profile, messages, maxToken
     latencyMs: Math.round(performance.now() - startedAt),
     schemaValidated: true
   });
+  recordSpend(state.leadSpend, { kind: "ai", usd: usage.costUsd, tokens: inputTokens + outputTokens });
   const run = {
     ok: true,
     modelUsed: model,

@@ -11,7 +11,7 @@ let loading = null;
 export function loadPitchProducts({ force = false } = {}) {
   if (loading && !force) return loading;
   loading = api("/api/pitch")
-    .then((book) => { products = (book?.products || []).map(({ id, name, badgeLabel }) => ({ id, name, badgeLabel: badgeLabel || "" })); return products; })
+    .then((book) => { products = (book?.products || []).map(({ id, name, badgeLabel, company }) => ({ id, name, badgeLabel: badgeLabel || "", company: company || "" })); return products; })
     .catch(() => products);
   return loading;
 }

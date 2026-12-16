@@ -957,3 +957,55 @@
 .triage-fb-body { display: grid; gap: 10px; }
 .triage-fb-body textarea { width: 100%; box-sizing: border-box; resize: vertical; font: inherit; }
 .triage-fb-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+
+/* Таск 95ef8e5d: панелі над карткою (збагачення, облік фреймів), фрейм листа, «Ця компанія». */
+.triage-panels {
+  display: grid;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+.triage-panel {
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface);
+  padding: 8px 12px;
+  min-width: 0;
+}
+.triage-panel > summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+  font-weight: 600;
+}
+.triage-panel > summary svg { width: 16px; height: 16px; }
+.triage-panel[open] > summary { margin-bottom: 10px; }
+.triage-enrich-settings { display: grid; gap: 10px; min-width: 0; }
+.table-scroll { overflow-x: auto; max-width: 100%; }
+.triage-spend-table { width: 100%; min-width: 0; border-collapse: collapse; font-size: 13px; }
+.triage-spend-table th, .triage-spend-table td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
+.triage-spend-table .num { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.triage-spend-table td small { display: block; margin-top: 2px; }
+.triage-spend-table tfoot th { font-weight: 600; }
+.triage-switch { display: flex; align-items: center; gap: 8px; font-weight: 600; }
+.triage-switch input[type="checkbox"] { flex: none; width: 16px; height: 16px; min-width: 0; margin: 0; padding: 0; }
+.triage-spend-forecast, .triage-spend-limits { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 8px 16px; }
+.triage-spend-forecast p, .triage-spend-limits p { margin: 0; flex: 1 1 260px; min-width: 0; }
+.triage-spend-forecast input, .triage-spend-limits input { width: 110px; }
+.triage-frame-used { display: flex; flex-wrap: wrap; gap: 6px 12px; align-items: baseline; margin-top: 6px; font-size: 13px; }
+.triage-frame-used a { word-break: break-all; }
+.triage-company-block { border-top: 1px solid var(--line); padding-top: 12px; margin-top: 12px; min-width: 0; }
+.triage-company-block h3 { display: flex; align-items: center; gap: 8px; margin: 0 0 8px; font-size: 15px; }
+.triage-company-block h3 svg { width: 16px; height: 16px; }
+.triage-company-totals { display: flex; flex-wrap: wrap; gap: 6px 16px; margin: 0 0 8px; color: var(--muted); font-size: 13px; }
+.triage-company-totals b { color: var(--ink, inherit); font-variant-numeric: tabular-nums; }
+.triage-company-people { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+.triage-company-people li { display: grid; gap: 2px; min-width: 0; }
+.triage-company-people small { overflow-wrap: anywhere; }
+@media (max-width: 640px) {
+  .triage-spend-table { table-layout: fixed; }
+  .triage-spend-table th:first-child, .triage-spend-table td:first-child { width: 46%; }
+  .triage-spend-table td small { overflow-wrap: anywhere; }
+  .triage-spend-table th, .triage-spend-table td { padding: 6px 4px; }
+  .triage-spend-table thead th.num { white-space: normal; overflow-wrap: anywhere; font-size: 10px; letter-spacing: 0; }
+}
