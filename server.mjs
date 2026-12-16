@@ -11381,8 +11381,15 @@ async function runApifyActor(actorId, input, maxChargeUsd, { timeoutMs: ownTimeo
 const APIFY_DONE = new Set(["SUCCEEDED", "FAILED", "ABORTED", "TIMED-OUT"]);
 
 function apifyRunView(run) {
-  const cost = Number(run?.usageTotalUsd);
-  return { id: run?.id || null, status: run?.status || null, costUsd: Number.isFinite(cost) ? Number(cost.toFixed(4)) : null };
+  // Рахунок запуску осідає за мить після кінця, тож usageTotalUsd часто ще 0. Актори з оплатою за подію
+  // (профіль LinkedIn $0.004) мають власні лічильники: рахуємо й за ними і беремо більше (таск 95ef8e5d).
+  const usage = Number(run?.usageTotalUsd);
+  const prices = run?.pricingInfo?.pricingPerEvent?.actorChargeEvents || {};
+  const events = Object.entries(run?.chargedEventCounts || {})
+    .reduce((sum, [event, count]) => sum + (Number(count) || 0) * (Number(prices[event]?.eventPriceUsd) || 0), 0);
+  const cost = Math.max(Number.isFinite(usage) ? usage : 0, events);
+  const known = Number.isFinite(usage) || events > 0;
+  return { id: run?.id || null, status: run?.status || null, costUsd: known ? Number(cost.toFixed(4)) : null };
 }
 
 function apifyTimeoutMs() {

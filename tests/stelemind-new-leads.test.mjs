@@ -234,3 +234,15 @@ test("налаштування збагачення змінює лише адм
   assert.equal(view.body.settings.steps.facebook, true);
   await server.stop();
 });
+
+test("Apify cost counts pay-per-event charges when the bill has not settled yet", async () => {
+  const { readFile } = await import("node:fs/promises");
+  const source = await readFile(new URL("../server.mjs", import.meta.url), "utf8");
+  const body = source.match(/function apifyRunView\(run\) \{[\s\S]*?\n\}/)[0];
+  const apifyRunView = new Function(`${body}; return apifyRunView;`)();
+  const prices = { pricingPerEvent: { actorChargeEvents: { profile: { eventPriceUsd: 0.004 }, profile_with_email: { eventPriceUsd: 0.01 } } } };
+  assert.equal(apifyRunView({ usageTotalUsd: 0, chargedEventCounts: { profile: 1, profile_with_email: 0 }, pricingInfo: prices }).costUsd, 0.004);
+  assert.equal(apifyRunView({ usageTotalUsd: 0.05, chargedEventCounts: { profile: 1 }, pricingInfo: prices }).costUsd, 0.05);
+  assert.equal(apifyRunView({ usageTotalUsd: 0.0123 }).costUsd, 0.0123);
+  assert.equal(apifyRunView({}).costUsd, null);
+});
