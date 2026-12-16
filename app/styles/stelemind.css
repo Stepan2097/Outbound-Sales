@@ -97,7 +97,7 @@ body {
 .sidebar .brand .brand-logo {
   flex: 1 1 auto;
   min-width: 0;
-  max-width: 178px;
+  max-width: 210px;
 }
 
 .brand-logo {
@@ -1290,8 +1290,19 @@ body {
 
 /* ── Дзвоник сповіщень у сайдбарі ─────────────────────────────────────── */
 
-/* base.css ховає «.brand div:last-child» до 1080px (старий підпис бренду): дзвоник це перебиває. */
-.sidebar .brand > .account-alerts {
+/* Дзвоник праворуч від «Налаштування», унизу сайдбару. */
+.nav-settings-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.nav-settings-row > .nav-item {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.sidebar .nav-settings-row > .account-alerts {
   position: static;
   flex: none;
   display: block;
@@ -1357,7 +1368,8 @@ body {
 
 .account-alerts-layer .account-alerts-panel {
   position: fixed;
-  top: 14px;
+  top: auto;
+  bottom: 14px;
   left: 280px;
   z-index: 90;
   width: min(420px, calc(100vw - 300px));
@@ -1443,9 +1455,12 @@ body {
 }
 
 @media (max-width: 1080px) and (min-width: 721px) {
-  .sidebar .brand {
+  .nav-settings-row {
     flex-direction: column;
-    padding: 2px 0 6px;
+  }
+
+  .nav-settings-row > .nav-item {
+    width: 100%;
   }
 
   .account-alerts-layer .account-alerts-panel {
@@ -1459,14 +1474,13 @@ body {
     width: auto;
   }
 
-  /* Телефон: дзвоник у аркуші «Ще» поруч із логотипом; є що показати, то точка на «Ще». */
-  .sidebar:not(.is-more-open) .brand {
-    display: none;
+  /* Телефон: дзвоник в аркуші «Ще» поруч із «Налаштування»; є що показати, то точка на «Ще». */
+  .sidebar:not(.is-more-open) .nav-settings-row {
+    display: contents;
   }
 
-  .sidebar.is-more-open .brand {
-    display: flex;
-    padding: 0 4px 8px;
+  .sidebar:not(.is-more-open) .nav-settings-row > .account-alerts {
+    display: none;
   }
 
   .nav-more {
@@ -1486,7 +1500,8 @@ body {
   }
 
   .account-alerts-layer .account-alerts-panel {
-    top: 12px;
+    top: auto;
+    bottom: 12px;
     left: 12px;
     right: 12px;
     width: auto;

@@ -33,8 +33,12 @@ test("затемнення під шухлядою не кнопка (не за�
 });
 
 test("дзвоник сповіщень у сайдбарі, панель поза склом сайдбару", () => {
-  assert.match(html, /<div class="brand">[\s\S]*?<div class="account-alerts" id="accountAlerts" hidden><\/div>[\s\S]*?<\/div>\s*<nav class="nav-list"/);
+  assert.match(html, /<div class="nav-settings-row">\s*<button class="nav-item" data-view="account"[^\n]*\n[^\n]*\n\s*<div class="account-alerts" id="accountAlerts" hidden><\/div>/);
   assert.match(alerts, /<i data-lucide="bell"><\/i>/);
   assert.match(alerts, /node\.id = "accountAlertsPanel"/);
-  assert.match(css, /\.sidebar \.brand > \.account-alerts \{/);
+  assert.match(css, /\.sidebar \.nav-settings-row > \.account-alerts \{/);
+  // Профіль LinkedIn із фото переживає збереження стану, а фото дозбирується для вже готових карток.
+  assert.match(server, /personProfile: input\.personProfile && typeof input\.personProfile === "object" \? input\.personProfile : null,/);
+  assert.match(server, /personProfile: existing\.personProfile \|\| null,\n\s*personPosts: existing\.personPosts \|\| null,\n\s*beforeCall: existing\.beforeCall \|\| null,/);
+  assert.match(server, /if \(answer\.contact && !contactPhoto\(answer\.contact\.id\)\) fetchContactPhoto\(answer\.contact, prepOptions\.productId\);/);
 });

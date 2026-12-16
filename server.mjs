@@ -1817,6 +1817,7 @@ async function handleApi(request, response, url) {
         // Facebook (власник 08.12): пошук ставиться сам, без кнопки, для цієї людини першою. Черга міняється
         // одразу (requestFacebookLookup до першого await синхронний), тож картка вже бачить «у черзі»; запис стану
         // на диск у фоні, як у prepareAhead: картка не чекає серіалізації й fsync усього стану (суддя 11.12).
+        if (answer.contact && !contactPhoto(answer.contact.id)) fetchContactPhoto(answer.contact, prepOptions.productId);
         if (answer.contact) {
           void queueTriageFacebook(answer.contact, profile, prepOptions.productId)
             .then((queued) => (queued ? writePersistentWorkspaceState() : null))
@@ -1938,6 +1939,11 @@ async function handleApi(request, response, url) {
       }
 
       // The preparation as it stands: steps ticked, and the drafts once written.
+      // Фото для кружка картки, коли воно дозбиралось після показу (таск e7e9da44).
+      if (request.method === "GET" && url.pathname === "/api/triage/photo") {
+        sendJson(response, 200, { photo: contactPhoto(cleanText(url.searchParams.get("contactId") || "")) });
+        return;
+      }
       if (request.method === "GET" && url.pathname === "/api/triage/prepare") {
         const contactId = cleanText(url.searchParams.get("contactId") || "");
         if (!contactId) { sendJson(response, 400, { error: "Кого?" }); return; }
@@ -4137,6 +4143,27 @@ function linkedinPhotoUrl(value) {
 /** Фото людини з уже зібраного профілю LinkedIn; немає профілю чи фото, то порожньо. */
 const contactPhoto = (contactId) => linkedinPhotoUrl(prospectForCrmContact(contactId)?.personProfile?.photo || "");
 
+/**
+ * Картку вже підготували без фото (профіль губився при збереженні, чи продукт без фреймів): профіль
+ * дозбирується у фоні, коли людину показали. Той самий крок «Профіль людини в LinkedIn» з тим самим
+ * перемикачем і обліком у «Збагаченні»; профіль тримається 30 днів, тож раз на людину.
+ */
+const photoFetches = new Set();
+function fetchContactPhoto(contact, productId = "") {
+  const id = String(contact?.id || "");
+  if (!id || photoFetches.has(id) || !/linkedin\.com\/in\//i.test(cleanText(contact.linkedin || ""))) return;
+  if (!stepOn(state.enrichSettings, "profile", productId) || !state.integrations.apify.configured) return;
+  const known = prospectForCrmContact(id)?.personProfile;
+  if (known && "photo" in known && freshWithin(known.checkedAt, PERSON_PROFILE_FRESH_DAYS)) return;
+  photoFetches.add(id);
+  void withLead({ contactId: id, name: contact.name || "", productId, step: "profile" }, async () => {
+    const prospect = prospectForCrmContact(id) || takeCrmContactIntoQueue(contact).prospect;
+    if (!prospect) return;
+    if (prospect.personProfile && !("photo" in prospect.personProfile)) prospect.personProfile = null;
+    if (await personProfileFor(prospect, contact)) await writePersistentWorkspaceState();
+  }).catch((error) => console.warn(`[triage] фото LinkedIn: ${error.message}`)).finally(() => photoFetches.delete(id));
+}
+
 /** Профіль людини в LinkedIn (Apify, ~$0.004): заголовок, «про себе», поточна посада і з якого часу. Тиждень..місяць на ліді. */
 async function personProfileFor(prospect, contact) {
   const url = cleanText(contact.linkedin || prospect.linkedin || "");
@@ -5254,6 +5281,11 @@ function takeCrmContactIntoQueue(contact) {
       companyPeople: existing.companyPeople,
       companyEnrichment: existing.companyEnrichment,
       researchHistory: existing.researchHistory,
+      // Профіль LinkedIn, пости людини й «Перед розмовою» мають власну свіжість (30 днів, 14 днів);
+      // перечитаний рядок CRM їх стирав, тож фото не доживало до картки, а за пости платили вдруге (e7e9da44).
+      personProfile: existing.personProfile || null,
+      personPosts: existing.personPosts || null,
+      beforeCall: existing.beforeCall || null,
       notes: prospect.notes || existing.notes
     });
     return { prospect: existing, warning: "" };
@@ -8209,6 +8241,8 @@ function normalizeProspect(input) {
     // «Перед розмовою» (таск 92abd9df) і пости людини, з яких він зібраний.
     beforeCall: input.beforeCall && typeof input.beforeCall === "object" ? input.beforeCall : null,
     personPosts: input.personPosts && typeof input.personPosts === "object" ? input.personPosts : null,
+    // Профіль LinkedIn (таск 95ef8e5d) з фото для картки (e7e9da44): раніше губився при збереженні стану.
+    personProfile: input.personProfile && typeof input.personProfile === "object" ? input.personProfile : null,
     policyDecision: input.policyDecision && typeof input.policyDecision === "object" ? input.policyDecision : null,
     appPortfolio: input.appPortfolio && typeof input.appPortfolio === "object" ? input.appPortfolio : null,
     companyPeople: normalizeCompanyPeopleList(input.companyPeople || []),

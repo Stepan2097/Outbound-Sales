@@ -230,6 +230,7 @@ async function loadNext() {
   triage.loading = false;
   renderTriage();
   if (triage.item?.contact) watchPrep(triage.item.contact.id);
+  if (triage.item?.contact) watchPhoto(triage.item);
   watchFacebook();
 }
 
@@ -412,6 +413,31 @@ function companyHtml(item) {
     <footer class="triage-muted">${company.researchedAt ? `зібрано ${escapeHtml(shortDate(company.researchedAt))}` : ""}
       <button type="button" class="text-button" data-triage="company-refresh" ${loading ? "disabled" : ""}><i data-lucide="refresh-cw"></i><span>${loading ? "Оновлюємо…" : "Оновити"}</span></button></footer>
   </section>`;
+}
+
+/**
+ * Фото LinkedIn дозбирується на сервері після показу картки (таск e7e9da44): кілька разів питаємо,
+ * чи воно вже є, і ставимо в кружок, лише поки на екрані та сама людина.
+ */
+async function watchPhoto(item) {
+  if (item.photo || !item.contact?.linkedin) return;
+  const id = String(item.contact.id);
+  for (let attempt = 0; attempt < 5; attempt += 1) {
+    await new Promise((resolve) => setTimeout(resolve, 6000));
+    if (String(triage.item?.contact?.id || "") !== id || triage.item.photo || triage.prep?.photo) return;
+    const { photo } = await api(`/api/triage/photo?contactId=${encodeURIComponent(id)}`).catch(() => ({}));
+    if (!photo) continue;
+    if (String(triage.item?.contact?.id || "") !== id) return;
+    triage.item.photo = photo;
+    // Лише кружок: повна перемальовка збила б курсор, якщо людина саме править текст.
+    const avatar = rootEl()?.querySelector(".tri-avatar");
+    if (avatar && !avatar.querySelector("img")) {
+      const img = Object.assign(document.createElement("img"), { src: photo, alt: "", loading: "lazy", referrerPolicy: "no-referrer" });
+      img.dataset.triPhoto = "";
+      avatar.append(img);
+    }
+    return;
+  }
 }
 
 /** New addresses and checks from the server, keeping what the card already knew about letters sent. */

@@ -78,8 +78,6 @@
       <aside class="sidebar" id="sidebar">
         <div class="brand">
           <img class="brand-logo" src="/brand-outbound.webp" width="560" height="87" alt="Outbound · Sales OS" />
-          <!-- Акаунти, що чекають людину (таск 4e97fa87): дзвоник у сайдбарі, з таску e7e9da44; app/screens/account-alerts.js. -->
-          <div class="account-alerts" id="accountAlerts" hidden></div>
         </div>
         <nav class="nav-list" aria-label="Робочий простір">
           <div class="nav-section">
@@ -112,7 +110,11 @@
             <button class="nav-item" data-view="reports" aria-label="Звіти кампаній" title="Звіти поштових кампаній"><i data-lucide="chart-column"></i><span>Звіти кампаній</span></button>
           </div>
           <div class="nav-section nav-section-end">
-            <button class="nav-item" data-view="account" aria-label="Налаштування" title="Налаштування: команда, акаунти, доступи"><i data-lucide="settings"></i><span>Налаштування</span></button>
+            <div class="nav-settings-row">
+              <button class="nav-item" data-view="account" aria-label="Налаштування" title="Налаштування: команда, акаунти, доступи"><i data-lucide="settings"></i><span>Налаштування</span></button>
+              <!-- Акаунти, що чекають людину (таск 4e97fa87): дзвоник поруч із «Налаштування» (Марко 16.12, таск e7e9da44); app/screens/account-alerts.js. -->
+              <div class="account-alerts" id="accountAlerts" hidden></div>
+            </div>
           </div>
         </nav>
         <button class="nav-more" id="navMoreBtn" type="button" aria-expanded="false" aria-controls="sidebar"><i data-lucide="menu"></i><span>Ще</span></button>
