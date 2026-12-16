@@ -130,7 +130,9 @@ test.beforeEach(() => {
 });
 
 // Час події за її номером: що більший номер, то новіша. Крок у хвилину, щоб порядок був однозначний.
-const BASE = Date.parse("2026-12-01T12:00:00.000Z");
+// Відносно «зараз», а не 01.12: пінги «Відповісти» беруть лише свіжі розмови, і з 16.12 фіксована дата
+// випала з вікна, тести стали червоними й автодеплой зупинився (таск f61f7f8b).
+const BASE = Date.now() - 60 * 60_000;
 const at = (index, total) => new Date(BASE - (total - index) * 60_000).toISOString();
 
 function messageEvent({ id, accountId = "acc-1", threadKey, direction = "in", body = "hi", createdAt, crmContactId = null, participant = { name: "Lead", slug: "lead" } }) {
