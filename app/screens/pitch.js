@@ -195,6 +195,9 @@ function drawCard(product) {
         <div class="pitch-row"><span class="pitch-key">DM one-liner</span>
           <div class="pitch-val"><div class="pitch-oneliner"><p lang="en">${escapeHtml(product.oneLiner)}</p>${copyButton(product.oneLiner)}</div></div>
         </div>` : ""}
+      ${product.company ? `
+        <div class="pitch-row"><span class="pitch-key">Компанія</span><div class="pitch-val"><p>${escapeHtml(product.company)}: окремо від ADvantage. Чернетки цієї картки пишуться лише за фреймворком нижче, без правил і прикладів ADvantage, і картка не йде в загальний каталог.</p></div></div>
+        <div class="pitch-row"><span class="pitch-key">Фреймворк LinkedIn</span><div class="pitch-val">${product.linkedinRules ? richText(product.linkedinRules) : "<p>Ще порожньо: чернетки пишуться лише з картки.</p>"}</div></div>` : ""}
       ${drawFiles(product)}
       ${drawUpdates(product)}
     </div>`;
@@ -288,6 +291,8 @@ function drawEditor(product) {
         <button type="button" data-act="add-section"><i data-lucide="plus"></i><span>Розділ</span></button>
       </fieldset>
       <label><span>DM one-liner (англійською)</span><textarea name="oneLiner" rows="3" maxlength="1200">${escapeHtml(product.oneLiner)}</textarea></label>
+      <label><span>Компанія (порожньо — продукт ADvantage)</span><input name="company" maxlength="60" value="${escapeAttr(product.company || "")}" /></label>
+      <label><span>Фреймворк LinkedIn цієї компанії (лише коли компанію вписано)</span><textarea name="linkedinRules" rows="8" maxlength="12000">${escapeHtml(product.linkedinRules || "")}</textarea></label>
       <p class="pitch-hint">Посилання, файли й апдейти додаються на самій картці, без редагування.</p>
       <div class="pitch-editor-foot">
         <button type="button" class="danger-button" data-act="archive"><i data-lucide="archive"></i><span>Прибрати продукт</span></button>
@@ -547,7 +552,7 @@ document.addEventListener("submit", (event) => {
   if (kind === "product") {
     const body = {
       name: value("name"), badgeLabel: value("badgeLabel"), badgeTone: value("badgeTone"),
-      price: value("price"), pitch: value("pitch"), oneLiner: value("oneLiner"), sections: readSections(form)
+      price: value("price"), pitch: value("pitch"), oneLiner: value("oneLiner"), company: value("company"), linkedinRules: value("linkedinRules"), sections: readSections(form)
     };
     return void mutate(base, body, "Збережено.").then((result) => {
       if (!result) return;

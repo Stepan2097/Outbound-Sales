@@ -120,8 +120,8 @@ const TOOLS = [
   {
     name: "get_writing_rules",
     title: "Правила письма",
-    description: "Правила, за якими команда пише перші повідомлення в LinkedIn і на пошту: чинний текст кожного каналу (типовий, поки його не змінили), хто й коли змінив, і останні зміни. Читай це перед тим, як писати людям.",
-    inputSchema: { type: "object", properties: {}, additionalProperties: false },
+    description: "Правила, за якими команда пише перші повідомлення в LinkedIn і на пошту: чинний текст кожного каналу (типовий, поки його не змінили), хто й коли змінив, і останні зміни. Читай це перед тим, як писати людям. Людина з кампанії іншої компанії (Stelemind): передай product, id картки зі «Смислів», і пиши лише за фреймворком цієї компанії, без правил і прикладів ADvantage.",
+    inputSchema: { type: "object", properties: { product: { type: "string", description: "id картки зі «Смислів», напр. stelemind; порожньо — правила команди ADvantage" } }, additionalProperties: false },
     annotations: { readOnlyHint: true, openWorldHint: false }
   },
   {
@@ -449,9 +449,11 @@ export function mcpServer({ call, allowed, version = "1", crm = null, me = null,
       return ok({ items }, items.length ? `${items.length} пунктів` : "На сьогодні нічого немає.");
     },
 
-    async get_writing_rules() {
-      const answer = await call("/api/writing-rules");
+    async get_writing_rules(args = {}) {
+      const product = String(args?.product || "").trim();
+      const answer = await call(`/api/writing-rules${product ? `?product=${encodeURIComponent(product)}` : ""}`);
       if (answer.status >= 400) return fail(apiError(answer));
+      if (answer.data.company) return ok({ company: answer.data.company, linkedin: { rules: answer.data.rules?.linkedin?.text || "" }, can_edit: false, edit_in: answer.data.editIn }, `Фреймворк ${answer.data.company}: пиши лише за ним, sent_openers ADvantage тут не приклад.`);
       const rules = answer.data.rules || {};
       const view = Object.fromEntries(Object.entries(rules).map(([channel, rule]) => [channel, { rules: rule.text, source: rule.isDefault ? "типові" : `змінено ${rule.by || ""} ${String(rule.at || "").slice(0, 10)}`.trim() }]));
       return ok({ ...view, can_edit: Boolean(answer.data.canEdit), ...(answer.data.history ? { recent_changes: answer.data.history.slice(0, 8).map((row) => ({ channel: row.channel, mode: row.mode, by: row.by, at: row.at })) } : {}) });

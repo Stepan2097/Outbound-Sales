@@ -16,7 +16,7 @@ import { invitedOwnerId } from "./warmup/invite-owner.mjs";
 import { campaignsByContact, handleLeadCampaignApi, leadCampaigns, setCampaignSkipStore, setLeadCampaignStore } from "./triage/lead-campaigns.mjs";
 import { handleCampaignReportApi, setReportStores, startReplyLabeler } from "./triage/campaign-report.mjs";
 import { handleScenarioApi, scenarioForPrompt } from "./warmup/scenarios.mjs";
-import { loadPitchBook, pitchCardForPrompt, pitchCatalogForPrompt, pitchFallbackBrief, pitchProductList } from "./knowledge/pitch.mjs";
+import { loadPitchBook, pitchCardForPrompt, pitchCatalogForPrompt, pitchCompanyOf, pitchFallbackBrief, pitchProductList } from "./knowledge/pitch.mjs";
 import { allEntries, append as espAppend, useJournal } from "./esp/journal.mjs";
 import { channelsFor as triageChannels, nextContact as nextTriageContact } from "./triage/queue.mjs";
 import { walkAhead } from "./triage/ahead.mjs";
@@ -2274,6 +2274,9 @@ async function handleApi(request, response, url) {
     return sendJson(response, 200, { entries: await readDraftJournal({ limit: Math.min(1000, Number(url.searchParams.get("limit")) || 200) }) });
   }
   if (request.method === "GET" && url.pathname === "/api/writing-rules") {
+    // Таск f61f7f8b: ?product=<картка іншої компанії> — фреймворк цієї компанії з її картки, а не правила ADvantage.
+    const own = pitchCompanyOf(cleanText(url.searchParams.get("product") || ""));
+    if (own) return sendJson(response, 200, { company: own.company, rules: { linkedin: { text: own.rules, by: "", at: "", isDefault: false } }, canEdit: false, editIn: "Смисли: картка продукту" });
     const rules = effectiveRules(state.writingRules);
     return sendJson(response, 200, { rules, history: request.auth?.profile?.role === "admin" ? (state.writingRules.history || []).slice(0, 15) : undefined, canEdit: request.auth?.profile?.role === "admin" });
   }
@@ -16677,6 +16680,7 @@ async function generateContactDrafts(contact, product, { language = "en", instru
     return { ...base, ...fallback, modelUsed: "local-draft", provider: "local" };
   }
 
+  const own = product?.source === "pitch" && product.id ? pitchCompanyOf(product.id) : null;
   const context = {
     name: contact.name,
     title: contact.position,
@@ -16707,8 +16711,9 @@ async function generateContactDrafts(contact, product, { language = "en", instru
             research: research && Object.keys(research).length ? research : null,
             tactic,
             channels,
-            sellerRules: Object.fromEntries(Object.entries(effectiveRules(state.writingRules)).map(([channel, rule]) => [channel, rule.text])),
-            winningOpeners: await winningOpeners()
+            // Таск f61f7f8b: картка іншої компанії (Stelemind) пише за своїм фреймворком, без правил і прикладів ADvantage.
+            sellerRules: own ? (own.rules ? { linkedin: own.rules } : null) : Object.fromEntries(Object.entries(effectiveRules(state.writingRules)).map(([channel, rule]) => [channel, rule.text])),
+            winningOpeners: own ? [] : await winningOpeners()
           }))
         }
       ]
@@ -16831,11 +16836,14 @@ async function writeTodayDraft({ contact, messages = [], kind = "reply", account
   // Від чийого імені пишемо (Д3): персона акаунта, з якого піде повідомлення.
   const account = accountId ? await loadAccount(accountId).catch(() => null) : null;
   const writingAs = { name: cleanText(account?.label || account?.name || "") };
-  const rules = effectiveRules(state.writingRules).linkedin;
+  // Таск f61f7f8b: кампанія з карткою іншої компанії (Stelemind) — її фреймворк замість правил і ходів Степана.
+  const own = pitchCompanyOf(campaign?.productId || "");
+  const rules = own ? { text: own.rules, isDefault: false } : effectiveRules(state.writingRules).linkedin;
   const input = {
     kind,
+    ...(own ? { company: own.company } : {}),
     rules: rules.text,
-    moves: nearestMoves({ conversation, contact: contact || {}, kind, limit: 4 }),
+    moves: own ? [] : nearestMoves({ conversation, contact: contact || {}, kind, limit: 4 }),
     scenario: scenarioForPrompt(campaign, state.campaignSpine),
     campaignApproach: campaign?.approach || null,
     followUpNumber: kind === "follow-up" ? conversation.reduce((count, message) => (message.from === "us" ? count + 1 : 0), 0) : null,

@@ -30,8 +30,29 @@ const SYSTEM = [
   "kind=follow-up: they have not answered our last message. 10-40 words, a new reason to write (see rules), one easy question or an easy way out; no guilt, no 'just following up'. followUpNumber says which touch this is."
 ].join(" ");
 
+/**
+ * Розмова від імені іншої компанії (таск f61f7f8b: Stelemind). Те саме, що SYSTEM, але без iGaming,
+ * без «лише ADvantage» і без ходів Степана: `rules` тут фреймворк діалогів цієї компанії з її картки.
+ */
+export function companySystem(company) {
+  const name = String(company || "").trim();
+  return [
+    `You write the next LinkedIn message in an ongoing conversation for a person at ${name}.`,
+    "Return only strict JSON {\"text\": \"...\"}.",
+    "You write as writingAs.name, the persona of the LinkedIn account this conversation belongs to. Never sign or introduce yourself with any other name.",
+    `\`rules\` are ${name}'s dialogue framework: tone, first-message frames, example dialogues and what may and may not be improvised. Follow them over your own habits. The first-message frames do not apply to a reply.`,
+    "`product` is the only source of product facts: what we offer, proof, what not to promise. Never state a fact, price, number, client or result that is not in it.",
+    `We talk only about ${name} from \`product\`. Never name or offer ADvantage, AdAction, ZM Apps or anything about iGaming or media buying, even if the conversation mentions them.`,
+    "Links: you may include a URL only if it appears in product.sendInDm, only when the person asked for material or details or is hesitating, and never in a follow-up to silence. No other links.",
+    "`scenario` holds the campaign's flow: follow scenario.howToUse. When campaignApproach is given, write within that approach.",
+    "Write in the language of their last message (English if unclear).",
+    "kind=reply: answer what they actually said first, then at most one question. Usually 15-60 words.",
+    "kind=follow-up: they have not answered our last message. 10-40 words, a new reason to write, one easy question or an easy way out; no guilt, no 'just following up'. followUpNumber says which touch this is."
+  ].join(" ");
+}
+
 /** Склад запиту. `extra`: додаткові повідомлення (повтор після перевірки). */
-export function replyDraftMessages({ kind = "reply", rules = "", moves = [], scenario = null, campaignApproach = null, followUpNumber = null, contact = {}, product = null, writingAs = null, conversation = [] }, extra = []) {
+export function replyDraftMessages({ kind = "reply", rules = "", moves = [], scenario = null, campaignApproach = null, followUpNumber = null, contact = {}, product = null, writingAs = null, conversation = [], company = "" }, extra = []) {
   const payload = {
     kind,
     writingAs: { name: writingAs?.name || "" },
@@ -45,17 +66,18 @@ export function replyDraftMessages({ kind = "reply", rules = "", moves = [], sce
     conversation
   };
   return [
-    { role: "system", content: SYSTEM },
+    { role: "system", content: company ? companySystem(company) : SYSTEM },
     { role: "user", content: JSON.stringify(payload) },
     ...extra
   ];
 }
 
 /** Що піде в журнал запиту: без текстів розмови, лише з чого складено. */
-export function promptSummary({ kind, rules = "", rulesIsDefault = false, moves = [], product = null, writingAs = null, conversation = [], campaignId = null }) {
+export function promptSummary({ kind, rules = "", rulesIsDefault = false, moves = [], product = null, writingAs = null, conversation = [], campaignId = null, company = "" }) {
   return {
     kind,
-    rules: { source: rulesIsDefault ? "default:stepan" : "saved", chars: String(rules).length },
+    ...(company ? { company } : {}),
+    rules: { source: company ? `card:${company}` : rulesIsDefault ? "default:stepan" : "saved", chars: String(rules).length },
     moves: moves.map((move) => move.id),
     product: product ? { id: product.id || null, name: product.name || null, card: Boolean(product.sections || product.pitch), catalog: Array.isArray(product.catalog) ? product.catalog.length : 0, links: (product.sendInDm || []).length } : null,
     writingAs: writingAs?.name ? "set" : "missing",
@@ -73,7 +95,7 @@ const URL_RE = /\b(?:https?:\/\/|www\.)[^\s)]+|\b[a-z0-9-]+\.(?:com|io|co|net|or
  * Перевірка результату (Д3: «результат ніхто не перевіряє»). Повертає список проблем словами для
  * моделі; порожній список означає, що чернетку можна показати.
  */
-export function checkDraft(text, { kind = "reply", product = null, writingAs = null } = {}) {
+export function checkDraft(text, { kind = "reply", product = null, writingAs = null, company = "" } = {}) {
   const issues = [];
   const body = String(text || "").trim();
   if (!body) return ["The text is empty."];
@@ -85,7 +107,10 @@ export function checkDraft(text, { kind = "reply", product = null, writingAs = n
     }
   }
   if (/\{[^}]{1,40}\}|\[(?:PERSON|COMPANY|LINK|EMAIL|PHONE|HANDLE)_\d+\]|<[^>]{1,30}>/.test(body)) issues.push("Fill or remove the placeholder: write around a fact you do not have.");
-  if (FOREIGN_BRAND_RE.test(body)) issues.push("Remove AdAction / ZM Apps: we offer only ADvantage products from product.");
+  if (company) {
+    // Таск f61f7f8b: у розмові іншої компанії ні ADvantage, ні його старих брендів, ні iGaming.
+    if (FOREIGN_BRAND_RE.test(body) || /\bADvantage\b/.test(body) || /\badvantage[ .-]?agency\b|\bigaming\b|\bmedia ?buying\b/i.test(body)) issues.push(`Remove ADvantage, AdAction, ZM Apps, iGaming and media buying: we talk only about ${company} from product.`);
+  } else if (FOREIGN_BRAND_RE.test(body)) issues.push("Remove AdAction / ZM Apps: we offer only ADvantage products from product.");
   const words = body.split(/\s+/).length;
   const limit = kind === "follow-up" ? 60 : 110;
   if (words > limit) issues.push(`Too long: ${words} words, keep it under ${limit}.`);

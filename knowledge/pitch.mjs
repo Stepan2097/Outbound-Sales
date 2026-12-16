@@ -25,6 +25,10 @@ import { writeFileAtomic } from "../state/atomic-write.mjs";
  */
 
 const seedPath = join(dirname(fileURLToPath(import.meta.url)), "seed", "pitch-products.json");
+// Картки окремих компаній (таск f61f7f8b: Stelemind), які додаються в уже наповнену книгу один раз:
+// є картка з цим id (навіть в архіві) — нічого не робимо, правки адміністратора лишаються.
+const companySeedPath = join(dirname(fileURLToPath(import.meta.url)), "seed", "pitch-company-cards.json");
+const RULES_LIMIT = 12000;
 
 export const PITCH_MAX_FILE_BYTES = 20 * 1024 * 1024;
 const MAX_FILES = 300;
@@ -105,6 +109,11 @@ function normalizeProduct(raw) {
     sections: [],
     links: [],
     oneLiner: block(raw?.oneLiner, 1200),
+    // Таск f61f7f8b: картка іншої компанії (Stelemind). Порожньо — продукт ADvantage, як досі.
+    // Така картка не йде в каталог чернеток ADvantage, а її чернетки пишуться за linkedinRules,
+    // без правил, прикладів і ходів Степана.
+    company: line(raw?.company, 60),
+    linkedinRules: block(raw?.linkedinRules, RULES_LIMIT),
     files: Array.isArray(raw?.files) ? raw.files : [],
     updates: Array.isArray(raw?.updates) ? raw.updates : [],
     archived: Boolean(raw?.archived),
@@ -155,6 +164,7 @@ export async function loadPitchBook(stateFilePath) {
       introUpdatedBy: line(saved.introUpdatedBy, 120),
       products: (Array.isArray(saved.products) ? saved.products : []).map(normalizeProduct)
     };
+    await addCompanyCards();
     return;
   }
   const seed = JSON.parse(await readFile(seedPath, "utf8"));
@@ -166,7 +176,20 @@ export async function loadPitchBook(stateFilePath) {
     introUpdatedBy: "",
     products: seed.products.map((product) => normalizeProduct({ ...product, createdAt: at, updatedAt: at, updatedBy: "" }))
   };
-  await persist();
+  await addCompanyCards({ persistAnyway: true });
+}
+
+async function addCompanyCards({ persistAnyway = false } = {}) {
+  let cards = [];
+  try {
+    cards = JSON.parse(await readFile(companySeedPath, "utf8")).products || [];
+  } catch (error) {
+    if (error?.code !== "ENOENT") throw new Error(`pitch-company-cards.json не читається: ${error.message}`);
+  }
+  const at = nowIso();
+  const missing = cards.filter((card) => card?.id && !book.products.some((product) => product.id === card.id));
+  for (const card of missing) book.products.push(normalizeProduct({ ...card, createdAt: at, updatedAt: at, updatedBy: "" }));
+  if (missing.length || persistAnyway) await persist();
 }
 
 function publicFile(file) {
@@ -225,6 +248,8 @@ export async function updatePitchProduct(id, body, actor) {
   if (body?.price !== undefined) product.price = line(body.price, 300);
   if (body?.pitch !== undefined) product.pitch = block(body.pitch, 600);
   if (body?.oneLiner !== undefined) product.oneLiner = block(body.oneLiner, 1200);
+  if (body?.company !== undefined) product.company = line(body.company, 60);
+  if (body?.linkedinRules !== undefined) product.linkedinRules = block(body.linkedinRules, RULES_LIMIT);
   if (body?.sections !== undefined) product.sections = cleanSections(body.sections);
   touch(product, actor);
   await persist();
@@ -336,7 +361,17 @@ const sectionText = (product, title) => product.sections.find((section) => secti
 /** Поточні (не архівні) продукти — для вибору в кампанії. */
 export function pitchProductList() {
   return book.products.filter((product) => !product.archived)
-    .map((product) => ({ id: product.id, name: product.name, badgeLabel: product.badgeLabel, badgeTone: product.badgeTone }));
+    .map((product) => ({ id: product.id, name: product.name, badgeLabel: product.badgeLabel, badgeTone: product.badgeTone, company: product.company }));
+}
+
+/**
+ * Компанія картки і її правила LinkedIn (таск f61f7f8b). null — картка ADvantage або її немає:
+ * тоді чернетка йде за правилами команди, як досі.
+ */
+export function pitchCompanyOf(id) {
+  const product = id ? book.products.find((item) => item.id === id && !item.archived) : null;
+  if (!product?.company) return null;
+  return { company: product.company, rules: product.linkedinRules };
 }
 
 /** Картка «Смислів» так, як її читає модель: без файлів і службових полів. */
@@ -357,7 +392,8 @@ export function pitchCardForPrompt(id) {
 
 /** Коротко про всі поточні продукти — коли кампанія продукту не має. */
 export function pitchCatalogForPrompt() {
-  return book.products.filter((product) => !product.archived).map((product) => ({
+  // Картки інших компаній (Stelemind) у каталог ADvantage не йдуть: чернетка без продукту їх не пропонує.
+  return book.products.filter((product) => !product.archived && !product.company).map((product) => ({
     name: product.name,
     status: product.badgeLabel || "",
     pitch: product.pitch,

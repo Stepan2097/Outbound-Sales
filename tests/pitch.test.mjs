@@ -54,7 +54,7 @@ async function workspaceDir(t) {
   return dir;
 }
 
-test("a fresh volume opens with the six products from the artifact, in order, nothing dropped", async (t) => {
+test("a fresh volume opens with the six products from the artifact, in order, nothing dropped, and the Stelemind card after them", async (t) => {
   const dir = await workspaceDir(t);
   const server = await startServer(dir);
   t.after(() => server.stop());
@@ -64,9 +64,10 @@ test("a fresh volume opens with the six products from the artifact, in order, no
   assert.equal(body.canEdit, true);
   assert.deepEqual(body.products.map((product) => product.name), [
     "FB навчання — Black Affiliate", "FB аудит — Strategic Audit", "In-App / Unity навчання",
-    "Google Ads for iGaming · Playbook", "Платформа з тулами", "Трафік — тільки як виняток"
+    "Google Ads for iGaming · Playbook", "Платформа з тулами", "Трафік — тільки як виняток",
+    "Stelemind: AI-система для агенцій"
   ]);
-  for (const [index, product] of body.products.entries()) {
+  for (const [index, product] of body.products.filter((item) => !item.company).entries()) {
     const seeded = SEED.products[index];
     assert.deepEqual(product.sections.map((section) => section.title), seeded.sections.map((section) => section.title), `${product.name}: усі розділи`);
     assert.equal(product.links.length, seeded.links.length, `${product.name}: усі посилання`);
@@ -147,7 +148,7 @@ test("a seller reads and downloads, and every write is refused with 403", async 
   const read = await seller.call("/api/pitch");
   assert.equal(read.status, 200);
   assert.equal(read.body.canEdit, false);
-  assert.equal(read.body.products.length, 6);
+  assert.equal(read.body.products.length, 7);
   assert.equal((await seller.call(`/api/pitch/files/${fileId}`)).status, 200);
 
   const writes = [

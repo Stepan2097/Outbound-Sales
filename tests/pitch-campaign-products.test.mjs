@@ -18,7 +18,9 @@ test("вибір продукту кампанії — поточні картк
   t.after(() => rm(dir, { recursive: true, force: true }));
   await loadPitchBook(join(dir, "state.json"));
 
-  assert.deepEqual(pitchProductList().map((product) => product.id), ["fb-training", "fb-audit", "inapp-unity", "google-playbook", "platform", "traffic"]);
+  assert.deepEqual(pitchProductList().map((product) => product.id), ["fb-training", "fb-audit", "inapp-unity", "google-playbook", "platform", "traffic", "stelemind"]);
+  // Таск f61f7f8b: Stelemind у виборі кампанії є (на нього ставиться кампанія Stelemind), але в каталог ADvantage не йде.
+  assert.equal(pitchCatalogForPrompt().some((product) => /Stelemind/.test(product.name)), false, "Stelemind не в каталозі ADvantage");
   const options = pitchProductOptions(pitchProductList(), "", esc, esc);
   assert.match(options, /^<option value="" selected>Без продукту — AI підбере з каталогу<\/option>/);
   assert.match(options, /FB навчання — Black Affiliate · пріоритет/);
