@@ -7514,6 +7514,9 @@ function contentType(filePath) {
   if (ext === ".css") return "text/css; charset=utf-8";
   if (ext === ".js") return "text/javascript; charset=utf-8";
   if (ext === ".svg") return "image/svg+xml";
+  // Логотип «OUTBOUND · Sales OS» (таск e7e9da44).
+  if (ext === ".webp") return "image/webp";
+  if (ext === ".png") return "image/png";
   return "application/octet-stream";
 }
 

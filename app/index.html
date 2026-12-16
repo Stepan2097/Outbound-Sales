@@ -5,6 +5,9 @@
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>Outbound Sales OS · Аналітика продажів</title>
     <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@62..125,100..900&family=JetBrains+Mono:wght@400..700&display=swap" />
     <link rel="stylesheet" href="/styles/base.css" />
     <link rel="stylesheet" href="/styles/grammar.css" />
     <link rel="stylesheet" href="/styles/warmup-accounts.css" />
@@ -35,6 +38,8 @@
     <link rel="stylesheet" href="/styles/account-alerts.css" />
     <link rel="stylesheet" href="/styles/system-notice.css" />
     <link rel="stylesheet" href="/styles/dropdown.css" />
+    <!-- Стиль Stelemind Base із зеленим акцентом (таск e7e9da44): токени, оболонка, сайдбар. Останнім — перекриває старе. -->
+    <link rel="stylesheet" href="/styles/stelemind.css" />
     <script defer src="https://unpkg.com/lucide@1.74.0/dist/umd/lucide.min.js"></script>
     <script defer type="module" src="/main.js"></script>
   </head>
@@ -66,42 +71,49 @@
     </section>
 
     <div class="app-shell" id="appShell" hidden>
-      <aside class="sidebar">
+      <!-- Сайдбар у стилі Stelemind Base (таск e7e9da44, Марко 16.12): групи за роботою людини, одна мова,
+           налаштування внизу. «Нові ліди» і «Розмови LinkedIn» — один екран Workspace (view-inbox) у двох
+           режимах; data-inbox-go каже, який відкрити (app/screens/today.js). На телефоні — нижня панель
+           з п'ятьох пунктів і «Ще» (app/core.js). -->
+      <aside class="sidebar" id="sidebar">
         <div class="brand">
-          <div class="brand-mark" role="img" aria-label="Advantage"></div>
-          <div>
-            <strong>Outbound Sales OS</strong>
-            <span>Аналітика продажів</span>
-          </div>
+          <img class="brand-logo" src="/brand-outbound.webp" width="560" height="87" alt="Outbound · Sales OS" />
         </div>
         <nav class="nav-list" aria-label="Робочий простір">
-          <button class="nav-item active" data-view="home" aria-label="Головна" title="Головна"><i data-lucide="house"></i><span>Головна</span></button>
-          <button class="nav-item" data-view="work" aria-label="Звіт команди" title="Звіт команди: хто що зробив і з яким результатом — за день чи тиждень"><i data-lucide="chart-line"></i><span>Звіт команди</span></button>
-          <button class="nav-item" data-view="stats" aria-label="Статистика" title="Статистика продажів — та сама, що в CRM"><i data-lucide="chart-no-axes-column"></i><span>Статистика</span></button>
-          <!-- Папки каналів: LinkedIn і Пошта. Розгортаються кліком по назві; стан — у браузері (app/core.js). -->
-          <div class="nav-group" data-nav-group="linkedin">
-            <button class="nav-group-toggle" type="button" aria-expanded="true"><i data-lucide="folder-open"></i><span>LinkedIn</span><i data-lucide="chevron-down" class="nav-group-chevron"></i></button>
-            <div class="nav-group-items">
-              <!-- Від щоденного до технічного (аудит 16.10): кампанії → відповіді → смисли → прогрів акаунтів. -->
-              <button class="nav-item" data-view="workspace" aria-label="Campaign — кампанії LinkedIn" title="Campaign: кампанії лідгенів, сценарії, порівняння"><i data-lucide="megaphone"></i><span>Campaign</span></button>
-              <button class="nav-item" data-view="inbox" aria-label="Workspace — робочий простір лідгена" title="Workspace: розмови LinkedIn у роботі й нові контакти"><i data-lucide="layout-dashboard"></i><span>Workspace</span><span class="nav-badge" id="warmupNavBadge" hidden></span></button>
-              <button class="nav-item" data-view="pitch" aria-label="Смисли продуктів" title="Смисли продуктів: що продаємо і як про це говорити"><i data-lucide="book-open-text"></i><span>Смисли</span></button>
-              <button class="nav-item" data-view="warmup" aria-label="Прогрів LinkedIn" title="Прогрів LinkedIn: акаунти, розклад і ліміти"><i data-lucide="flame"></i><span>Прогрів</span></button>
-            </div>
+          <div class="nav-section">
+            <h6>Сьогодні</h6>
+            <button class="nav-item active" data-view="home" data-short="Головна" data-mobile-main aria-label="Головна" title="Головна: день команди і що потребує уваги"><i data-lucide="house"></i><span>Головна</span></button>
+            <button class="nav-item" data-view="inbox" data-inbox-go="new" data-short="Нові" data-mobile-main aria-label="Нові ліди" title="Люди з папки бази, яким ще ніхто не писав: по одному, з готовим повідомленням"><i data-lucide="user-plus"></i><span>Нові ліди</span></button>
+            <button class="nav-item" data-view="inbox" data-inbox-go="work" data-short="Розмови" data-mobile-main aria-label="Розмови LinkedIn" title="Розмови з лідами: кому відповісти, нагадати, написати першим, і всі переписки"><i data-lucide="messages-square"></i><span>Розмови LinkedIn</span><span class="nav-badge" id="warmupNavBadge" hidden></span></button>
+            <button class="nav-item" data-view="mail-inbox" aria-label="Відповіді на листи" title="Вхідні пошти: відповіді на холодні листи"><i data-lucide="mail-open"></i><span>Відповіді на листи</span></button>
           </div>
-          <div class="nav-group" data-nav-group="mail">
-            <button class="nav-group-toggle" type="button" aria-expanded="true"><i data-lucide="folder-open"></i><span>Пошта</span><i data-lucide="chevron-down" class="nav-group-chevron"></i></button>
-            <div class="nav-group-items">
-              <button class="nav-item" data-view="mail-warmup" aria-label="Прогрів пошт" title="Прогрів пошт"><i data-lucide="mail-plus"></i><span>Прогрів пошт</span></button>
-              <button class="nav-item" data-view="campaigns" aria-label="Кампанії" title="Кампанії"><i data-lucide="send"></i><span>Кампанії</span></button>
-              <button class="nav-item" data-view="mail-inbox" aria-label="Вхідні пошти" title="Вхідні пошти: відповіді на холодні листи"><i data-lucide="mail-open"></i><span>Вхідні</span></button>
-              <button class="nav-item" data-view="leads" aria-label="Ліди" title="Ліди"><i data-lucide="users"></i><span>Ліди</span></button>
-              <button class="nav-item" data-view="reports" aria-label="Звіти" title="Звіти"><i data-lucide="chart-column"></i><span>Звіти</span></button>
-            </div>
+          <div class="nav-section">
+            <h6>Ліди й контакти</h6>
+            <button class="nav-item" data-view="leads" data-short="Ліди" data-mobile-main aria-label="Ліди" title="Ліди: хто в роботі, статуси, кампанії"><i data-lucide="users"></i><span>Ліди</span></button>
+            <button class="nav-item" data-view="contacts" aria-label="Контакти й папки" title="Контакти з CRM і папки бази"><i data-lucide="contact"></i><span>Контакти й папки</span></button>
           </div>
-          <button class="nav-item" data-view="contacts" aria-label="Контакти" title="Контакти"><i data-lucide="contact"></i><span>Контакти</span></button>
-          <button class="nav-item" data-view="account" aria-label="Налаштування" title="Налаштування"><i data-lucide="settings"></i><span>Налаштування</span></button>
+          <div class="nav-section">
+            <h6>Кампанії</h6>
+            <button class="nav-item" data-view="workspace" aria-label="Кампанії LinkedIn" title="Кампанії лідгенів у LinkedIn: сценарії, порівняння"><i data-lucide="megaphone"></i><span>Кампанії LinkedIn</span></button>
+            <button class="nav-item" data-view="campaigns" aria-label="Кампанії пошти" title="Холодні листи: кампанії й ланцюжки"><i data-lucide="send"></i><span>Кампанії пошти</span></button>
+            <button class="nav-item" data-view="pitch" aria-label="Що продаємо" title="Смисли продуктів: кому що пропонувати, ціна, докази, заперечення"><i data-lucide="book-open-text"></i><span>Що продаємо</span></button>
+          </div>
+          <div class="nav-section">
+            <h6>Акаунти й прогрів</h6>
+            <button class="nav-item" data-view="warmup" aria-label="Акаунти LinkedIn" title="Акаунти LinkedIn: прогрів, розклад і ліміти"><i data-lucide="flame"></i><span>Акаунти LinkedIn</span></button>
+            <button class="nav-item" data-view="mail-warmup" aria-label="Скриньки й прогрів" title="Поштові скриньки та їхній прогрів"><i data-lucide="mail-plus"></i><span>Скриньки й прогрів</span></button>
+          </div>
+          <div class="nav-section">
+            <h6>Звіти</h6>
+            <button class="nav-item" data-view="work" aria-label="Звіт команди" title="Хто що зробив і з яким результатом, за день чи тиждень"><i data-lucide="chart-line"></i><span>Звіт команди</span></button>
+            <button class="nav-item" data-view="stats" aria-label="Статистика продажів" title="Статистика продажів, та сама, що в CRM"><i data-lucide="chart-no-axes-column"></i><span>Статистика продажів</span></button>
+            <button class="nav-item" data-view="reports" aria-label="Звіти кампаній" title="Звіти поштових кампаній"><i data-lucide="chart-column"></i><span>Звіти кампаній</span></button>
+          </div>
+          <div class="nav-section nav-section-end">
+            <button class="nav-item" data-view="account" aria-label="Налаштування" title="Налаштування: команда, акаунти, доступи"><i data-lucide="settings"></i><span>Налаштування</span></button>
+          </div>
         </nav>
+        <button class="nav-more" id="navMoreBtn" type="button" aria-expanded="false" aria-controls="sidebar"><i data-lucide="menu"></i><span>Ще</span></button>
         <div class="sidebar-footer">
           <button class="sidebar-user" id="sidebarUserBtn" type="button" title="Відкрити свою картку">
             <span class="sidebar-user-text" id="sidebarUserEmail">Не увійдено</span>

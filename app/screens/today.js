@@ -59,6 +59,12 @@ function applyInboxMode({ refresh = true } = {}) {
   for (const pane of document.querySelectorAll("[data-inbox-pane]")) pane.hidden = !pane.dataset.inboxPane.split(" ").includes(inboxMode);
   // «До роботи» і «Усі розмови» — одна панель, різна аудиторія (Марко 20.10): стиль за режимом.
   document.getElementById("view-inbox")?.setAttribute("data-mode", inboxMode);
+  // Сайдбар (таск e7e9da44): «Нові ліди» і «Розмови LinkedIn» — два пункти одного екрана; світиться той, що відкрито.
+  if (onInboxView()) {
+    for (const item of document.querySelectorAll(".nav-item[data-inbox-go]")) item.classList.toggle("active", item.dataset.inboxGo === tab);
+    const title = document.getElementById("pageTitle");
+    if (title) title.textContent = tab === "new" ? "Нові ліди" : "Розмови LinkedIn";
+  }
   if (inboxMode === "new") return void openNewContacts();
   leaveNewContacts();
   // Пінги потрібні й «Усім розмовам»: розмова з пінгом має кнопку «До роботи».
@@ -90,6 +96,15 @@ function renderModeCounts() {
   const hint = document.getElementById("inboxNewHint");
   if (hint) hint.textContent = today.data?.configured && today.data.newContactsAllowed === false ? "після розмов" : "";
 }
+
+// Пункт сайдбару, натиснутий людиною, вибирає режим до того, як core.js відкриє екран (капчур іде першим).
+// Кліки з коду (.click() інших екранів) режиму не міняють: вони спершу самі ставлять потрібний.
+document.addEventListener("click", (event) => {
+  const go = event.isTrusted && event.target.closest?.(".nav-item[data-inbox-go]");
+  if (!go) return;
+  const wanted = go.dataset.inboxGo === "new" ? "new" : "work";
+  if ((wanted === "new") !== (inboxMode === "new")) setInboxMode(wanted);
+}, true);
 
 document.addEventListener("click", (event) => {
   const tab = event.target.closest?.("[data-inbox-tab]");

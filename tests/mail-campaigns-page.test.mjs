@@ -14,7 +14,7 @@ const html = read("app/index.html");
 const page = read("app/screens/mail-campaigns.js");
 
 test("the page is in the menu, mounted, wired and styled", () => {
-  assert.match(html, /data-view="campaigns"[^>]*><i[^>]*><\/i><span>Кампанії<\/span>/);
+  assert.match(html, /data-view="campaigns"[^>]*><i[^>]*><\/i><span>Кампанії пошти<\/span>/);
   assert.match(html, /<section class="view" id="view-campaigns">[\s\S]*?id="mailCampaignsRoot"/);
   assert.match(html, /href="\/styles\/mail-campaigns\.css"/);
   assert.match(read("app/screens/esp.js"), /import "\.\/mail-campaigns\.js";/);

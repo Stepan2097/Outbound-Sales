@@ -411,17 +411,18 @@ function setView(viewName) {
     {
       home: "Головна",
       work: "Звіт команди",
-      stats: "Статистика",
-      workspace: "Campaign — кампанії LinkedIn",
-      warmup: "Прогрів LinkedIn",
-      "mail-warmup": "Прогрів пошт",
-      campaigns: "Кампанії",
-      "mail-inbox": "Вхідні пошти",
+      stats: "Статистика продажів",
+      workspace: "Кампанії LinkedIn",
+      warmup: "Акаунти LinkedIn",
+      "mail-warmup": "Скриньки й прогрів",
+      campaigns: "Кампанії пошти",
+      "mail-inbox": "Відповіді на листи",
       leads: "Ліди",
-      reports: "Звіти",
-      inbox: "Workspace",
-      pitch: "Смисли продуктів",
-      contacts: "Контакти з CRM",
+      reports: "Звіти кампаній",
+      // «Нові ліди» чи «Розмови LinkedIn»: заголовок ставить today.js за режимом (таск e7e9da44).
+      inbox: document.getElementById("pageTitle").textContent,
+      pitch: "Що продаємо",
+      contacts: "Контакти й папки",
       account: "Налаштування"
     }[viewName] || "Outbound Sales OS";
   rememberView(viewName);
@@ -534,7 +535,11 @@ for (const group of document.querySelectorAll("[data-nav-group]")) {
 }
 
 navItems.forEach((item) => {
-  item.addEventListener("click", () => setView(item.dataset.view));
+  item.addEventListener("click", () => {
+    setView(item.dataset.view);
+    document.getElementById("sidebar")?.classList.remove("is-more-open");
+    document.getElementById("navMoreBtn")?.setAttribute("aria-expanded", "false");
+  });
 });
 
 document.getElementById("authModeBtn").addEventListener("click", () => {
@@ -697,3 +702,11 @@ export function setAuthState(value) {
     ? JSON.stringify([window.location.origin, value.workspaceId || window.location.origin, identity, user.role || ""])
     : "");
 }
+
+// Телефон (таск e7e9da44): нижня панель з п'ятьох пунктів, «Ще» розгортає весь сайдбар аркушем.
+document.getElementById("navMoreBtn")?.addEventListener("click", () => {
+  const sidebar = document.getElementById("sidebar");
+  const open = !sidebar?.classList.contains("is-more-open");
+  sidebar?.classList.toggle("is-more-open", open);
+  document.getElementById("navMoreBtn")?.setAttribute("aria-expanded", String(open));
+});

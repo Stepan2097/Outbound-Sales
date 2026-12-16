@@ -45,7 +45,9 @@ function sources(dir = APP.pathname) {
   });
 }
 
-const SCREENS = [["home", "Головна"], ["work", "Звіт команди"], ["stats", "Статистика"], ["workspace", "Campaign"], ["inbox", "Workspace"], ["pitch", "Смисли"], ["warmup", "Прогрів"], ["mail-warmup", "Прогрів пошт"], ["campaigns", "Кампанії"], ["mail-inbox", "Вхідні"], ["leads", "Ліди"], ["reports", "Звіти"], ["contacts", "Контакти"], ["account", "Налаштування"]];
+// Сайдбар у стилі Stelemind Base згруповано за роботою людини (таск e7e9da44, Марко 16.12):
+// одна мова, «Нові ліди» і «Розмови LinkedIn» відкривають той самий екран inbox у двох режимах.
+const SCREENS = [["home", "Головна"], ["inbox", "Нові ліди"], ["inbox", "Розмови LinkedIn"], ["mail-inbox", "Відповіді на листи"], ["leads", "Ліди"], ["contacts", "Контакти й папки"], ["workspace", "Кампанії LinkedIn"], ["campaigns", "Кампанії пошти"], ["pitch", "Що продаємо"], ["warmup", "Акаунти LinkedIn"], ["mail-warmup", "Скриньки й прогрів"], ["work", "Звіт команди"], ["stats", "Статистика продажів"], ["reports", "Звіти кампаній"], ["account", "Налаштування"]];
 
 const REMOVED_VIEWS = ["email", "prospects", "ai", "products", "overview", "models", "routing", "budgets", "privacy", "evaluation"];
 
@@ -64,7 +66,7 @@ test("the menu is exactly the five screens, in this order", () => {
     .map((match) => [match[1], match[2]]);
   assert.deepEqual(nav, SCREENS);
   const views = [...html.matchAll(/<section class="view[^"]*" id="view-([a-z-]+)"/g)].map((match) => match[1]).sort();
-  assert.deepEqual(views, SCREENS.map(([view]) => view).sort(), "a screen for every menu item and no other");
+  assert.deepEqual(views, [...new Set(SCREENS.map(([view]) => view))].sort(), "a screen for every menu item and no other");
 });
 
 test("no removed screen is back in the page", () => {
