@@ -26,7 +26,13 @@ let previous;
 function matches(row, params) {
   for (let [column, expression] of params.entries()) {
     if (["select", "limit", "offset", "order"].includes(column)) continue;
-    // In a folder by membership (contact_folder_memberships): here a row's folder_id is its one membership.
+    // In a folder by membership (contact_folder_memberships): here a row's folder_id is its one membership,
+    // unless the row lists several in `folders` (таск 88192844: людина буває в кількох папках).
+    if (column === "fm.folder_id" && Array.isArray(row.folders)) {
+      const list = expression.startsWith("in.(") ? expression.slice(4, -1).split(",").map((item) => item.replace(/^"|"$/g, "")) : [expression.slice(3)];
+      if (!row.folders.some((folder) => list.includes(folder))) return false;
+      continue;
+    }
     if (column === "fm.folder_id") column = "folder_id";
     const value = column.includes("->>") ? (row[column.split("->>")[0]] || {})[column.split("->>")[1]] : row[column];
     if (expression.startsWith("eq.") && String(value) !== expression.slice(3)) return false;
@@ -158,6 +164,28 @@ test("«Усі контакти бази»: та сама черга без па
   const base = await all([id(2), id(7)]);
   assert.equal(base.phase, "folder");
   assert.equal(base.contact.id, id(1));
+});
+
+test("таск 88192844, правка судді: папка «лише для прогріву» відсіюється за членством, навіть коли вона в людини не перша, і понад 25 таких людей не ховають справжніх лідів", async () => {
+  const WARM = "33333333-3333-4333-8333-333333333333";
+  // Друг акаунта: перша папка звичайна, друга папка прогріву.
+  rows.contacts.find((row) => row.id === id(2)).folders = [FOLDER, WARM];
+  // 30 людей лише з папки прогріву стоять у базі раніше за всіх.
+  for (let n = 100; n < 130; n += 1) rows.contacts.push({ id: id(n), folder_id: WARM, folders: [WARM], name: `Warm ${n}`, company: "Warm", created_at: "2025-12-01T00:00:00Z" });
+  const seen = [];
+  let skip = [];
+  for (let step = 0; step < 6; step += 1) {
+    const answer = await nextContact({ folderId: "all", cursor: 0, skip, decisions, emailed, excludeFolders: [WARM] });
+    if (!answer.contact) break;
+    seen.push(answer.contact.id);
+    skip = [...skip, answer.contact.id];
+  }
+  assert.ok(!seen.includes(id(2)), "друг, що є в папці прогріву, у «Нових» не з'являється");
+  assert.ok(seen.every((contactId) => Number(contactId.slice(-12)) < 100), "жодного з папки прогріву");
+  assert.ok(seen.includes(id(1)), "до справжнього ліда черга доходить, попри 30 людей прогріву попереду");
+  // Без позначки той самий друг іде першим, тож відсів робить саме членство.
+  const plain = await nextContact({ folderId: "all", cursor: 0, skip: [], decisions, emailed });
+  assert.equal(plain.contact.id, id(2));
 });
 
 /* Правка судді 04.12 (таск 18778c2c): наступна картка не чекає на перечитування розмов і історії CRM. */

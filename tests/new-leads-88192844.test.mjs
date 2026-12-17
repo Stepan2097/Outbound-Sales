@@ -18,7 +18,7 @@ test("людина чи папка «лише для прогріву» не й�
   assert.match(server, /\["invalid", "warmup", "clear"\]\.includes\(decision\)/);
   assert.match(server, /const warmupOnly = \(contactId\) => state\.triageDecisions\[String\(contactId \|\| ""\)\]\?\.decision === "warmup";/);
   assert.match(server, /if \(warmupFolder\(args\.folderId\)\) return \{ contact: null/);
-  assert.match(server, /if \(!answer\.contact \|\| !warmupFolder\(answer\.contact\.folder_id\)\) return answer;/);
+  assert.match(server, /return nextTriageContact\(\{ \.\.\.args, excludeFolders: state\.triageWarmupFolders \}\);/);
   // Кожен платний крок, що стартує сам: підготовка наперед, Facebook, фото й профіль.
   assert.match(server, /prepare: \(contact\) => \(warmupOnly\(contact\.id\) \? null : prepareTriageContact/);
   assert.match(server, /\|\| warmupOnly\(contact\.id\)\) return false;/);
@@ -42,4 +42,15 @@ test("«Ця компанія»: цифри без самої людини, до
 test("ручне надсилання з «Нових» не чекає вікна прогріву", () => {
   assert.doesNotMatch(card, /у вікні прогріву\.<\/p>' : ""/);
   assert.match(card, /ручне надсилання вікна сесій не чекає/);
+});
+
+test("правка судді: папка прогріву звіряється за членством у папках, а не за першою папкою, і без 25 обходів", async () => {
+  const queue = readFileSync(new URL("../triage/queue.mjs", import.meta.url), "utf8");
+  assert.match(queue, /\.in\(IN_FOLDER, folderIds\)\.in\("id", ids\.slice\(at, at \+ 100\)\)/);
+  assert.match(queue, /!decided\(id\) && !warmupFriends\.has\(id\)/);
+  assert.match(queue, /\|\| warmupRows\.has\(id\)\) continue;/);
+  assert.doesNotMatch(server, /round < 25/);
+  const { inAnyFolder } = await import("../triage/queue.mjs");
+  assert.equal((await inAnyFolder([], ["f"])).size, 0);
+  assert.equal((await inAnyFolder(["a"], [])).size, 0);
 });

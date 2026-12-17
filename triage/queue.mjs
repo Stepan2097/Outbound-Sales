@@ -77,7 +77,21 @@ function alreadyWritten(contact, rows, signals) {
  * `cursor` is how far into the folder the seller has gone (the friends come
  * before it and do not move it); `skip` is who they passed over this session.
  */
-export async function nextContact({ folderId, cursor = 0, skip = [], decisions = {}, emailed = new Map(), cacheScope }) {
+/**
+ * Хто з цих людей є хоч в одній із папок (таск 88192844, правка судді): людина буває в кількох папках,
+ * а contacts.folder_id лише перша з них, тож папку «лише для прогріву» звіряємо за членством.
+ */
+export async function inAnyFolder(ids, folderIds = []) {
+  const found = new Set();
+  if (!ids.length || !folderIds.length) return found;
+  for (let at = 0; at < ids.length; at += 100) {
+    const rows = await crm.from("contacts").select(withFolder("id")).in(IN_FOLDER, folderIds).in("id", ids.slice(at, at + 100)).rows();
+    for (const row of rows) found.add(String(row.id));
+  }
+  return found;
+}
+
+export async function nextContact({ folderId, cursor = 0, skip = [], decisions = {}, emailed = new Map(), cacheScope, excludeFolders = [] }) {
   const skipped = new Set(skip.map(String));
   const decided = (id) => Boolean(decisions[id]);
   const accounts = await accountsById().catch(() => new Map());
@@ -98,7 +112,8 @@ export async function nextContact({ folderId, cursor = 0, skip = [], decisions =
     const rows = await crm.from("contacts").select(withFolder("id")).eq(IN_FOLDER, folderId).in("id", friendIds.slice(at, at + 100)).rows();
     for (const row of rows) inFolder.add(String(row.id));
   }
-  const friendsHere = friendIds.filter((id) => inFolder.has(id) && !decided(id));
+  const warmupFriends = await inAnyFolder(friendIds.filter((id) => inFolder.has(id)), excludeFolders);
+  const friendsHere = friendIds.filter((id) => inFolder.has(id) && !decided(id) && !warmupFriends.has(id));
   const friendsLeft = friendsHere.filter((id) => !skipped.has(id));
   const signals = await writtenSignals({ emailed });
 
@@ -116,9 +131,10 @@ export async function nextContact({ folderId, cursor = 0, skip = [], decisions =
       total = answer.total;
       if (!answer.contacts.length) break;
       const outreach = await outreachByContact(answer.contacts.map((row) => String(row.id)));
+      const warmupRows = await inAnyFolder(answer.contacts.map((row) => String(row.id)), excludeFolders);
       for (const [index, row] of answer.contacts.entries()) {
         const id = String(row.id);
-        if (decided(id) || skipped.has(id) || friendsHere.includes(id)) continue;
+        if (decided(id) || skipped.has(id) || friendsHere.includes(id) || warmupRows.has(id)) continue;
         if (alreadyWritten(row, outreach.get(id) || [], signals)) continue;
         contactId = id;
         position += index;

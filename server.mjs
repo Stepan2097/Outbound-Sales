@@ -4172,16 +4172,13 @@ const contactPhoto = (contactId) => linkedinPhotoUrl(prospectForCrmContact(conta
 const warmupFolder = (folderId) => state.triageWarmupFolders.includes(String(folderId || ""));
 const warmupOnly = (contactId) => state.triageDecisions[String(contactId || "")]?.decision === "warmup";
 
-/** Наступна людина в «Нових» повз позначених «лише для прогріву»; папка прогріву, то нікого. */
+/**
+ * Наступна людина в «Нових» повз позначених «лише для прогріву»; папка прогріву, то нікого. Люди з папок
+ * прогріву відсіюються в самій черзі за членством у папці, пачками, без повторних обходів (правка судді).
+ */
 async function nextForTriage(args) {
   if (warmupFolder(args.folderId)) return { contact: null, phase: "folder", cursor: Number(args.cursor) || 0, total: null, friendsLeft: 0, done: true, warmupFolder: true };
-  const skip = [...(args.skip || [])];
-  for (let round = 0; round < 25; round += 1) {
-    const answer = await nextTriageContact({ ...args, skip });
-    if (!answer.contact || !warmupFolder(answer.contact.folder_id)) return answer;
-    skip.push(String(answer.contact.id));
-  }
-  return { contact: null, phase: "folder", cursor: Number(args.cursor) || 0, total: null, friendsLeft: 0, done: true };
+  return nextTriageContact({ ...args, excludeFolders: state.triageWarmupFolders });
 }
 
 /** Що людина пише про себе в LinkedIn, для картки «Нових» (таск 88192844); профілю немає, то null. */
