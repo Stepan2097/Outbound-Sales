@@ -34,7 +34,7 @@ export const DEFAULT_STRATEGY = {
   name: "Standard 14-day warm-up",
   description: "Views first, then likes, then requests. Notes only in the last phase.",
   isDefault: true,
-  pauseDays: 2,
+  pauseDays: 7,
   phases: [
     {
       fromDay: 1, toDay: 3, label: "Look, do not touch",
@@ -401,6 +401,43 @@ export function dayOfRun(run, now = new Date()) {
 }
 
 /**
+ * The shortest pause a warning may cause (таск d6454259: «пауза після
+ * попередження не коротша, ніж зазвичай діє обмеження LinkedIn»). LinkedIn's
+ * invitation limit runs for about a week, so two days put a flagged account
+ * back to work while it was still flagged. A floor in code, like
+ * CONNECT_HARD_MAX: every run keeps the strategy it started with, and a
+ * snapshot that says 2 must not shorten the pause.
+ */
+export const MIN_WARNING_PAUSE_DAYS = 7;
+
+/**
+ * How long requests climb back after a pause ends: on the n-th date after it
+ * the day allows n/(RETURN_DAYS+1) of its quota, at least one. Back at full
+ * quota the morning after a week off was the same jump that drew the warning.
+ */
+export const RETURN_DAYS = 7;
+
+/** The pause a warning causes under this strategy, floor included. */
+export function warningPauseDays(pauseDays) {
+  const asked = Number.isInteger(pauseDays) && pauseDays >= 0 ? pauseDays : DEFAULT_STRATEGY.pauseDays;
+  return Math.max(MIN_WARNING_PAUSE_DAYS, asked);
+}
+
+/**
+ * Today's requests allowed by the climb back after the last warning's pause.
+ * `pausedUntil` is that pause's last date (the warning event's `meta.until`);
+ * none, or past the climb, leaves the quota as it is. Resumed early, the
+ * account starts the climb from its first step.
+ */
+export function returnCap(quota, pausedUntil, todayIso) {
+  if (!pausedUntil || !(quota > 0)) return quota;
+  const after = datesBetween(pausedUntil, todayIso);
+  if (after > RETURN_DAYS) return quota;
+  const step = Math.max(1, after);
+  return Math.min(quota, Math.max(1, Math.ceil((quota * step) / (RETURN_DAYS + 1))));
+}
+
+/**
  * What a warning today does to this run.
  *
  * A fresh pause takes `pauseDays` dates out of the count. A warning while one
@@ -411,7 +448,7 @@ export function dayOfRun(run, now = new Date()) {
  * morning.
  */
 export function warningPause(run, todayIso, pauseDays) {
-  const length = Number.isInteger(pauseDays) && pauseDays >= 0 ? pauseDays : DEFAULT_STRATEGY.pauseDays;
+  const length = warningPauseDays(pauseDays);
   const fresh = isoPlusDays(todayIso, length);
   const holding = pausedOn(run, todayIso);
   const pausedUntil = holding && run.paused_until > fresh ? run.paused_until : fresh;
@@ -434,7 +471,7 @@ export function warningPause(run, todayIso, pauseDays) {
  */
 export function resumeCredit(run, todayIso, pauseDays) {
   if (!pausedOn(run, todayIso)) return 0;
-  const length = Number.isInteger(pauseDays) && pauseDays >= 0 ? pauseDays : DEFAULT_STRATEGY.pauseDays;
+  const length = warningPauseDays(pauseDays);
   const ahead = datesBetween(todayIso, run.paused_until) + 1;
   return Math.max(0, Math.min(ahead, length, run.paused_days ?? 0));
 }

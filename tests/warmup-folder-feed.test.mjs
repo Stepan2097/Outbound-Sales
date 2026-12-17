@@ -10,7 +10,7 @@ import { resetFeedHints } from "../warmup/feed.mjs";
 import { MAX_INVITES_PER_RUN, skippedAmong } from "../warmup/invites.mjs";
 import { anty } from "../warmup/db.mjs";
 import { dueFrom, resetScheduler, sameDayGapMinutes } from "../warmup/scheduler.mjs";
-import { DEFAULT_STRATEGY, dailyQuota } from "../warmup/strategy.mjs";
+import { DEFAULT_STRATEGY, MIN_WARNING_PAUSE_DAYS, dailyQuota } from "../warmup/strategy.mjs";
 
 /**
  * A running campaign feeds its accounts from its folder, by itself.
@@ -1090,6 +1090,9 @@ function everythingElseDone() {
   });
 }
 
+// The morning after a warning pause (таск d6454259: a week, never shorter).
+const AFTER_PAUSE = MIN_WARNING_PAUSE_DAYS + 1;
+
 test("a block page on a person picked by hand pauses the account and parks them at once, even alone in the queue", async (t) => {
   onDay(8);
   campaigns = [];
@@ -1108,10 +1111,11 @@ test("a block page on a person picked by hand pauses the account and parks them 
   const pausedUntil = rows.wl_runs[0].paused_until;
 
   // The pause over: not handed out, not counted, and said to a person.
-  t.mock.timers.setTime(MORNING.getTime() + 3 * DAY_MS);
+  t.mock.timers.setTime(MORNING.getTime() + AFTER_PAUSE * DAY_MS);
   let agent = await agentWork();
   assert.equal(agent.payload.runnable, true);
-  assert.deepEqual(agent.payload.invites.toSend.map((row) => row.crmContactId), ["c-b", "c-c"]);
+  // The first morning back is the first step of the climb: one request, not the day's quota.
+  assert.deepEqual(agent.payload.invites.toSend.map((row) => row.crmContactId), ["c-b"]);
   const card = await call({ method: "GET", path: "/api/warmup/invites?crmContactId=c-a" });
   assert.equal(card.payload.invite.parked, true);
   const queue = await call({ method: "GET", path: "/api/warmup/queue?accountId=acc-1" });
@@ -1140,7 +1144,7 @@ test("a block page on a person picked by hand pauses the account and parks them 
 
   // Blocked there too, then cancelled and queued again: a new request, and
   // nothing about the old one parks it.
-  t.mock.timers.setTime(MORNING.getTime() + 3 * DAY_MS + 60 * 60_000);
+  t.mock.timers.setTime(MORNING.getTime() + AFTER_PAUSE * DAY_MS + 60 * 60_000);
   assert.equal((await report(idOf("c-a"), "blocked", "acc-2")).payload.parked, true);
   const blockedAgain = await call({ method: "GET", path: "/api/warmup/invites?crmContactId=c-a" });
   assert.equal(blockedAgain.payload.invite.parked, true, "a block page after the move parks it again");
@@ -1192,7 +1196,7 @@ test("a report while an earlier block page's pause holds is about the account: n
   // The pause over: the one the first page was about stays parked, the other
   // is handed out, and the folder's person is in the pool again.
   resetFeedHints();
-  t.mock.timers.setTime(MORNING.getTime() + 3 * DAY_MS);
+  t.mock.timers.setTime(MORNING.getTime() + AFTER_PAUSE * DAY_MS);
   assert.equal((await call({ method: "GET", path: "/api/warmup/invites?crmContactId=c-b" })).payload.invite.parked, false);
   assert.equal((await call({ method: "GET", path: "/api/warmup/invites?crmContactId=c-a" })).payload.invite.parked, true);
   const sending = (await agentWork()).payload.invites.toSend.map((row) => row.crmContactId);
@@ -1232,7 +1236,7 @@ test("a block page whose failure could not be written parks the person on the re
 
   // The pause over: the person whose page paused the account is not handed
   // out again to pause it a second time.
-  t.mock.timers.setTime(MORNING.getTime() + 3 * DAY_MS);
+  t.mock.timers.setTime(MORNING.getTime() + AFTER_PAUSE * DAY_MS);
   assert.equal((await call({ method: "GET", path: "/api/warmup/invites?crmContactId=c-a" })).payload.invite.parked, true);
   assert.deepEqual((await agentWork()).payload.invites.toSend.map((row) => row.crmContactId), ["c-b"]);
 });

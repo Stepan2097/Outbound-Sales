@@ -1,7 +1,7 @@
 import { anty, today } from "./db.mjs";
 import {
   ACTION_KINDS, ACTION_LABEL, DEFAULT_STRATEGY, dailyQuota, dayOfRun, pausedDaysOn, pausedOn, planForDay, runDay, totalDays,
-  warningPause
+  warningPause, warningPauseDays
 } from "./strategy.mjs";
 import { nextSession } from "./schedule.mjs";
 import { pauseCause } from "./status.mjs";
@@ -414,7 +414,7 @@ export async function invitesHeldOn(accountId, todayIso = today()) {
 }
 
 export async function pauseForWarning({ account, run, source, note = null, report = null, todayIso = today() }) {
-  const pauseDays = run.strategy_snapshot?.pauseDays ?? DEFAULT_STRATEGY.pauseDays;
+  const pauseDays = warningPauseDays(run.strategy_snapshot?.pauseDays);
   const pause = warningPause(run, todayIso, pauseDays);
   const now = new Date().toISOString();
 
@@ -564,7 +564,7 @@ export async function checkQuota(account, run, kind, step = 1) {
   const already = existing.reduce((total, row) => total + (Number(row.done) || 0), 0);
 
   const weekly = kind === "connect" ? await weeklyConnectAllowance(account.id) : null;
-  if (weekly) quota = connectCeiling(daily, already, weekly.done);
+  if (weekly) quota = connectCeiling(daily, already, weekly.done, weekly.pausedUntil);
   if (weekly && step > weekly.remaining) {
     return { ok: false, status: 409, error: "Weekly connection limit reached (60 in 7 days)", quota, done: already, weekly };
   }
@@ -745,7 +745,7 @@ export async function describeAccount(account) {
   }
 
   const weekly = await weeklyConnectAllowance(account.id);
-  plan.quotas.connect = connectCeiling(plan.quotas.connect, done.connect, weekly.done);
+  plan.quotas.connect = connectCeiling(plan.quotas.connect, done.connect, weekly.done, weekly.pausedUntil);
   const idle = {};
   for (const kind of ACTION_KINDS) idle[kind] = 0;
 

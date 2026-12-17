@@ -735,6 +735,16 @@
 .warmup-invites-count b {
   color: var(--ink);
 }
+.warmup-invites-stack {
+  display: inline-grid;
+  gap: 4px;
+}
+.warmup-invites-health {
+  font-size: 11px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
 .warmup-invites-bar {
   display: block;
   height: 3px;

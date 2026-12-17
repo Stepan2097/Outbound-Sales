@@ -10,7 +10,7 @@ import {
 } from "./invites.mjs";
 import { syncedTodayAccounts } from "./inbox.mjs";
 import { repliesToSend } from "./outbox.mjs";
-import { connectCeiling, weeklyConnectCounts } from "./weekly.mjs";
+import { connectCeiling, lastPauseEnds, weeklyConnectCounts } from "./weekly.mjs";
 import { claimCutoff, folderWork, fromDayLookup } from "./campaigns.mjs";
 import { folderFeeds } from "./feed.mjs";
 
@@ -604,7 +604,7 @@ export function upkeepFor({ accountId, inPlan, pendingInvites, openConversations
 export function dueFrom({
   accounts, runs, dayActions, openProfiles, invitesWaiting, invitesClaimed, folderFeeds: feedsByAccount,
   folderAdded, pendingInvites, openConversations, checkedToday, inboxSyncedToday, weeklyConnects,
-  invitesHeld = new Set(), todayIso, nowMs = Date.now()
+  invitesHeld = new Set(), pauseEnds = new Map(), todayIso, nowMs = Date.now()
 }) {
   const runByAccount = new Map((runs ?? []).map((row) => [row.account_id, row]));
 
@@ -659,7 +659,7 @@ export function dueFrom({
     // LinkedIn's invitation limit today holds the requests, nothing else (16.10).
     const connectQuota = inPlan && !invitesHeld.has(account.id) ? connectCeiling(
       dailyQuota(run.strategy_snapshot, account.id, day, "connect"), connectsDone,
-      weeklyConnects?.get(account.id) ?? connectsDone
+      weeklyConnects?.get(account.id) ?? connectsDone, pauseEnds?.get(account.id) ?? null, todayIso
     ) : 0;
 
     // Invitations are work only when there is somebody to invite. The evidence
@@ -822,6 +822,8 @@ async function candidates(todayIso, nowMs, campaigns = []) {
   const feeds = await boundedFolderFeeds({ campaigns, runs, nowMs, todayIso });
   const folderAdded = await folderAddedToday(ids, todayIso);
   const weeklyConnects = await weeklyConnectCounts(ids, todayIso);
+  // Unread, nobody climbs back: the pause floor still held, and the week still caps.
+  const pauseEnds = await lastPauseEnds(ids, todayIso).catch(() => new Map());
   // The upkeep evidence: what is outstanding, and what has already been done
   // today. Three queries for every account rather than three per account.
   const [pendingInvites, openConversations, checkedToday, inboxSyncedToday] = await Promise.all([
@@ -844,7 +846,7 @@ async function candidates(todayIso, nowMs, campaigns = []) {
   } catch { /* unread: nothing is held back for it */ }
   return dueFrom({
     accounts, runs, dayActions, openProfiles, invitesWaiting, invitesClaimed, folderFeeds: feeds, folderAdded,
-    pendingInvites, openConversations, checkedToday, inboxSyncedToday, weeklyConnects, invitesHeld, todayIso, nowMs
+    pendingInvites, openConversations, checkedToday, inboxSyncedToday, weeklyConnects, invitesHeld, pauseEnds, todayIso, nowMs
   });
 }
 

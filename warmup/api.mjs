@@ -6,7 +6,7 @@ import { diagnoseScreen, explainFailure } from "./diagnose.mjs";
 import { cachedAnswer } from "../state/answer-cache.mjs";
 import { LIVE_ACCOUNT_STATUSES, withAccountQuota } from "./store.mjs";
 import { applyResolved, profilesToResolve } from "./profile-resolve.mjs";
-import { connectCeiling, weeklyAllowance, weeklyConnectAllowance, weeklyConnectCounts } from "./weekly.mjs";
+import { connectCeiling, lastWarnings, requestHealth, weeklyAllowance, weeklyConnectAllowance, weeklyConnectCounts } from "./weekly.mjs";
 import { anty, crm, CONTACT_ID_BATCH, IN_FOLDER, antyTeamId, crmError, leadById, queueTotal, today, withFolder } from "./db.mjs";
 import { RestError, likeLiteral } from "./rest.mjs";
 import {
@@ -230,7 +230,7 @@ async function doneToday(run) {
 async function heldBackViews(account, run, campaigns, { day, viewsDone, doneByKind }) {
   const { quotas } = planForDay(run.strategy_snapshot, account.id, day);
   const weekly = await weeklyConnectAllowance(account.id);
-  quotas.connect = connectCeiling(quotas.connect, doneByKind.get("connect") ?? 0, weekly.done);
+  quotas.connect = connectCeiling(quotas.connect, doneByKind.get("connect") ?? 0, weekly.done, weekly.pausedUntil);
   return viewsHeldBackFor({
     account, run, campaigns,
     viewQuota: quotas.profile_view,
@@ -1644,6 +1644,7 @@ export async function handleWarmupApi({ request, response, url, sendJson, readJs
       const todayIso = today();
       const dayRows = await anty.from("wl_day_actions").select("account_id,on_date,kind,quota,done").rows();
       const weeklyByAccount = await weeklyConnectCounts(linked.map((account) => account.id), todayIso);
+      const warningsByAccount = await lastWarnings(linked.map((account) => account.id), todayIso).catch(() => new Map());
       const connectionsByAccount = new Map();
       const outstandingByAccount = new Map();
       const hasDayRow = new Set();
@@ -1660,10 +1661,13 @@ export async function handleWarmupApi({ request, response, url, sendJson, readJs
         }
       }
 
-      const outreachRows = await anty.from("wl_outreach").select("account_id").rows();
+      const outreachRows = await anty.from("wl_outreach").select("account_id,status").rows();
       const outreachByAccount = new Map();
+      const statusesByAccount = new Map();
       for (const row of outreachRows) {
         outreachByAccount.set(row.account_id, (outreachByAccount.get(row.account_id) ?? 0) + 1);
+        if (!statusesByAccount.has(row.account_id)) statusesByAccount.set(row.account_id, []);
+        statusesByAccount.get(row.account_id).push(row.status);
       }
 
       // Who each browser is actually signed in as — one query for the whole
@@ -1724,9 +1728,12 @@ export async function handleWarmupApi({ request, response, url, sendJson, readJs
             // Switched off for this account (16.10): said in the column, with the switch.
             off: Boolean(account && invitesOffSet.has(account.id)),
             quota: account && invitesOffSet.has(account.id) ? 0 : connectCeiling(connectQuotaToday(account, run, todayIso),
-              connectionsByAccount.get(account?.id)?.today ?? 0, weeklyByAccount.get(account?.id) ?? 0),
+              connectionsByAccount.get(account?.id)?.today ?? 0, weeklyByAccount.get(account?.id) ?? 0,
+              warningsByAccount.get(account?.id)?.until ?? null, todayIso),
             weekly: weeklyAllowance(weeklyByAccount.get(account?.id) ?? 0, todayIso),
-            startsDay: connectStartsDay(run)
+            startsDay: connectStartsDay(run),
+            // Як акаунт почувається (таск d6454259): частка прийнятих, скільки висить, останнє попередження.
+            health: account ? requestHealth(statusesByAccount.get(account.id), warningsByAccount.get(account.id)) : null
           },
           outreachTotal: outreachByAccount.get(account?.id ?? "") ?? 0,
           lastSession: last
@@ -2215,7 +2222,7 @@ export async function handleWarmupApi({ request, response, url, sendJson, readJs
         name: String(body.name).trim(),
         description: body.description ? String(body.description) : null,
         phases: body.phases,
-        pause_days: Number.isInteger(body.pauseDays) ? body.pauseDays : 2
+        pause_days: Number.isInteger(body.pauseDays) ? body.pauseDays : DEFAULT_STRATEGY.pauseDays
       }).select("*").single();
 
       await logEvent({ type: "strategy.created", message: `Strategy "${created.name}" created` });
@@ -3823,7 +3830,7 @@ export async function handleWarmupApi({ request, response, url, sendJson, readJs
 
       const doneByKind = await doneToday(run);
       const weekly = await weeklyConnectAllowance(account.id);
-      dayPlan.quotas.connect = connectCeiling(dayPlan.quotas.connect, doneByKind.get("connect") ?? 0, weekly.done);
+      dayPlan.quotas.connect = connectCeiling(dayPlan.quotas.connect, doneByKind.get("connect") ?? 0, weekly.done, weekly.pausedUntil);
       // LinkedIn's invitation limit hit today: no requests in the plan, the rest stays.
       // Requests switched off for this account: none in the plan either (16.10).
       if (await invitesHeldOn(account.id) || await invitesOff(account.id)) dayPlan.quotas.connect = 0;
@@ -4414,7 +4421,7 @@ export async function handleWarmupApi({ request, response, url, sendJson, readJs
         const counts = spends && allowance.ok;
         if (counts) await commitAction(account, run, "connect", allowance, `invite to ${outreach.person_name || "a contact"}`);
         await recordSent({
-          account, run, outreach: moved.row, by: "agent", overQuota, duringPause, allowance: counts ? allowance : null, sentNote
+          account, run, outreach: moved.row, by: "agent", overQuota, duringPause, allowance: counts ? allowance : null, sentNote, outcome
         });
 
         sendJson(response, 200, {

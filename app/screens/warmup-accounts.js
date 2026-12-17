@@ -261,7 +261,27 @@ function warmupConnectionsCell(profile) {
   // No requests today: the column is about today, so it says nothing — the
   // all-time count read as today's in a column headed «сьогодні».
   else count = `<span class="warmup-invites-count is-off" ${all}>—</span>`;
-  return `<span class="warmup-invites-cell">${warmupInvitesSwitchHtml(profile)}${count}</span>`;
+  const health = warmupHealthLine(profile);
+  const cell = `<span class="warmup-invites-cell">${warmupInvitesSwitchHtml(profile)}${count}</span>`;
+  return health ? `<span class="warmup-invites-stack">${cell}<span class="warmup-invites-health">${escapeHtml(health)}</span></span>` : cell;
+}
+
+/**
+ * Як акаунт почувається (таск d6454259): тижнева стеля запитів, частка
+ * прийнятих, скільки висить і коли LinkedIn востаннє попереджав.
+ */
+export function warmupHealthLine(profile) {
+  const week = profile?.connections?.weekly;
+  const health = profile?.connections?.health;
+  const parts = [];
+  if (week) parts.push(`тиждень ${week.done}/${week.limit}`);
+  if (health?.sent) parts.push(`прийнято ${health.acceptedShare}%`);
+  if (health?.pending) parts.push(`висить ${health.pending}`);
+  if (health?.lastWarningAt) {
+    const [year, month, day] = String(health.lastWarningAt).slice(0, 10).split("-");
+    parts.push(`попередження ${day}.${month}.${year.slice(2)}`);
+  }
+  return parts.join(" · ");
 }
 
 /**

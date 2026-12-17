@@ -503,7 +503,7 @@ export async function reassignInvite({ outreachId, account, movedBy = "" }) {
  * The same event then goes onto the person's CRM timeline (`copyRequestToCrm`),
  * so the conversation there starts where it really started.
  */
-export async function recordSent({ account, run = null, outreach, by, overQuota = false, duringPause = false, allowance = null, sentNote = null }) {
+export async function recordSent({ account, run = null, outreach, by, overQuota = false, duringPause = false, allowance = null, sentNote = null, outcome = null }) {
   const name = outreach.person_name || "a contact";
   const event = await logEvent({
     accountId: account.id,
@@ -526,6 +526,8 @@ export async function recordSent({ account, run = null, outreach, by, overQuota 
       by,
       overQuota,
       ...(duringPause ? { duringPause: true } : {}),
+      // `already_pending`: out before we asked, counted toward the week only.
+      ...(outcome ? { outcome } : {}),
       ...(allowance ? { day: allowance.day, done: allowance.done, quota: allowance.quota } : {}),
       ...(sentNote ? { note: sentNote.note, noteDropped: sentNote.dropped } : {})
     }
