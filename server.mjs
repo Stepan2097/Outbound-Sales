@@ -543,6 +543,8 @@ const state = {
   // Головна (12.10): what a seller decided about a CRM contact while working a
   // folder — «не валідний» — by contact id. Such a person is not offered again.
   triageDecisions: {},
+  // Папки, з яких люди лише для прогріву (таск 88192844): у «Нових» їх немає і платних кроків на них теж.
+  triageWarmupFolders: [],
   // The day the leadgens' morning Telegram line last went out (triage/leadgen-notify.mjs).
   leadgenDigestSentOn: "",
   // What mail servers said about an address (contacts/email-check.mjs), by
@@ -1799,7 +1801,7 @@ async function handleApi(request, response, url) {
         const folderId = cleanText(url.searchParams.get("folderId") || "");
         if (!folderId) { sendJson(response, 400, { error: "Оберіть папку." }); return; }
         const skip = cleanText(url.searchParams.get("skip") || "").split(",").map((id) => id.trim()).filter(Boolean).slice(0, 300);
-        const answer = await nextTriageContact({
+        const answer = await nextForTriage({
           folderId,
           cursor: clampNumber(url.searchParams.get("cursor"), 0, 10000000, 0),
           skip,
@@ -1835,6 +1837,8 @@ async function handleApi(request, response, url) {
           companyBlock: answer.contact ? await companyBlock(answer.contact).catch(() => null) : null,
           prospectId: answer.contact ? prospectForCrmContact(answer.contact.id)?.id || null : null,
           photo: answer.contact ? contactPhoto(answer.contact.id) : "",
+          profile: answer.contact ? contactProfile(answer.contact.id) : null,
+          warmupFolders: state.triageWarmupFolders,
           facebook: answer.contact ? { known: knownFacebook(answer.contact) || null, lookup: facebookLookupView(findFacebookLookup(state.facebookLookups, { contactId: String(answer.contact.id) })) } : null
         });
         return;
@@ -1844,7 +1848,7 @@ async function handleApi(request, response, url) {
         const body = await readJson(request);
         const contactId = cleanText(body.contactId || "");
         const decision = cleanText(body.decision || "");
-        if (!contactId || !["invalid", "clear"].includes(decision)) { sendJson(response, 400, { error: "Кого і що вирішили?" }); return; }
+        if (!contactId || !["invalid", "warmup", "clear"].includes(decision)) { sendJson(response, 400, { error: "Кого і що вирішили?" }); return; }
         if (decision === "clear") delete state.triageDecisions[contactId];
         else {
           state.triageDecisions[contactId] = {
@@ -1852,7 +1856,12 @@ async function handleApi(request, response, url) {
             by: profile?.email || "", at: new Date().toISOString()
           };
         }
-        addEvent("triage", `${decision === "invalid" ? "Marked not valid" : "Decision cleared"}: CRM contact ${contactId}.`);
+        if (decision === "warmup") {
+          // Пошук Facebook, поставлений при показі, ще не почався: знімаємо, щоб не платити за людину прогріву.
+          const lookup = findFacebookLookup(state.facebookLookups, { contactId });
+          if (lookup?.state === "queued") Object.assign(lookup, { state: "failed", error: "Лише для прогріву: пошук знято.", finishedAt: new Date().toISOString() });
+        }
+        addEvent("triage", `${decision === "invalid" ? "Marked not valid" : decision === "warmup" ? "Marked warm-up only" : "Decision cleared"}: CRM contact ${contactId}.`);
         if (decision === "invalid") await logWork(profile, { action: "invalid", contactId, detail: state.triageDecisions[contactId]?.note || null });
         await writePersistentWorkspaceState();
         sendJson(response, 200, { success: true, decision: state.triageDecisions[contactId] || null });
@@ -1939,9 +1948,22 @@ async function handleApi(request, response, url) {
       }
 
       // The preparation as it stands: steps ticked, and the drafts once written.
+      // Папка «лише для прогріву» (таск 88192844): її люди не йдуть у «Нові» і не збагачуються.
+      if (request.method === "POST" && url.pathname === "/api/triage/warmup-folder") {
+        const body = await readJson(request);
+        const folderId = cleanText(body.folderId || "");
+        if (!folderId || folderId === "all") { sendJson(response, 400, { error: "Оберіть папку." }); return; }
+        state.triageWarmupFolders = state.triageWarmupFolders.filter((id) => id !== folderId);
+        if (body.on) state.triageWarmupFolders.push(folderId);
+        addEvent("triage", `Folder ${folderId} ${body.on ? "marked" : "unmarked"} warm-up only.`);
+        await writePersistentWorkspaceState();
+        sendJson(response, 200, { success: true, warmupFolders: state.triageWarmupFolders });
+        return;
+      }
       // Фото для кружка картки, коли воно дозбиралось після показу (таск e7e9da44).
       if (request.method === "GET" && url.pathname === "/api/triage/photo") {
-        sendJson(response, 200, { photo: contactPhoto(cleanText(url.searchParams.get("contactId") || "")) });
+        const id = cleanText(url.searchParams.get("contactId") || "");
+        sendJson(response, 200, { photo: contactPhoto(id), profile: contactProfile(id) });
         return;
       }
       if (request.method === "GET" && url.pathname === "/api/triage/prepare") {
@@ -4144,6 +4166,32 @@ function linkedinPhotoUrl(value) {
 const contactPhoto = (contactId) => linkedinPhotoUrl(prospectForCrmContact(contactId)?.personProfile?.photo || "");
 
 /**
+ * «Лише для прогріву» (таск 88192844): людей, яких додають у друзі заради прогріву акаунта, а не як лідів,
+ * не показуємо в «Нових» і не збагачуємо. Позначка на людині (рішення «warmup») або на папці.
+ */
+const warmupFolder = (folderId) => state.triageWarmupFolders.includes(String(folderId || ""));
+const warmupOnly = (contactId) => state.triageDecisions[String(contactId || "")]?.decision === "warmup";
+
+/** Наступна людина в «Нових» повз позначених «лише для прогріву»; папка прогріву, то нікого. */
+async function nextForTriage(args) {
+  if (warmupFolder(args.folderId)) return { contact: null, phase: "folder", cursor: Number(args.cursor) || 0, total: null, friendsLeft: 0, done: true, warmupFolder: true };
+  const skip = [...(args.skip || [])];
+  for (let round = 0; round < 25; round += 1) {
+    const answer = await nextTriageContact({ ...args, skip });
+    if (!answer.contact || !warmupFolder(answer.contact.folder_id)) return answer;
+    skip.push(String(answer.contact.id));
+  }
+  return { contact: null, phase: "folder", cursor: Number(args.cursor) || 0, total: null, friendsLeft: 0, done: true };
+}
+
+/** Що людина пише про себе в LinkedIn, для картки «Нових» (таск 88192844); профілю немає, то null. */
+function contactProfile(contactId) {
+  const profile = prospectForCrmContact(contactId)?.personProfile;
+  if (!profile || !(profile.headline || profile.about || profile.current?.title)) return null;
+  return { headline: profile.headline || "", about: profile.about || "", current: profile.current || null, checkedAt: profile.checkedAt || "" };
+}
+
+/**
  * Картку вже підготували без фото (профіль губився при збереженні, чи продукт без фреймів): профіль
  * дозбирується у фоні, коли людину показали. Той самий крок «Профіль людини в LinkedIn» з тим самим
  * перемикачем і обліком у «Збагаченні»; профіль тримається 30 днів, тож раз на людину.
@@ -4151,7 +4199,7 @@ const contactPhoto = (contactId) => linkedinPhotoUrl(prospectForCrmContact(conta
 const photoFetches = new Set();
 function fetchContactPhoto(contact, productId = "") {
   const id = String(contact?.id || "");
-  if (!id || photoFetches.has(id) || !/linkedin\.com\/in\//i.test(cleanText(contact.linkedin || ""))) return;
+  if (!id || warmupOnly(id) || photoFetches.has(id) || !/linkedin\.com\/in\//i.test(cleanText(contact.linkedin || ""))) return;
   if (!stepOn(state.enrichSettings, "profile", productId) || !state.integrations.apify.configured) return;
   const known = prospectForCrmContact(id)?.personProfile;
   if (known && "photo" in known && freshWithin(known.checkedAt, PERSON_PROFILE_FRESH_DAYS)) return;
@@ -4234,12 +4282,31 @@ const companyBlockCache = new Map();
  * хто ще з цієї компанії в базі, кому вже писали і з якого акаунта чи пошти, скільки дотиків разом,
  * і чи йде вже розмова (тоді фрейм «не пишемо холодно, узгодь з тим, хто веде»).
  */
+/**
+ * Цифри блоку рахуються лише по інших людях компанії (таск 88192844): раніше «0 ще в базі · 1 з них уже
+ * писали» рахувало й саму людину на картці. Її власні дотики окремо, у `self`.
+ */
+function companyBlockFor(name, everyone, contact) {
+  const id = String(contact?.id || "");
+  const people = everyone.filter((row) => row.id !== id);
+  const self = everyone.find((row) => row.id === id) || null;
+  const talking = people.filter((row) => row.talking);
+  return {
+    company: name,
+    people,
+    self: self ? { touches: self.touches, talking: self.talking } : null,
+    touches: people.reduce((total, row) => total + row.touchCount, 0),
+    written: people.filter((row) => row.touchCount).length,
+    conversation: talking.length ? { going: true, with: talking.map((row) => row.name).slice(0, 5), by: [...new Set(talking.flatMap((row) => row.touches.map((touch) => touch.by)).filter(Boolean))].slice(0, 5) } : { going: false }
+  };
+}
+
 async function companyBlock(contact) {
   const name = cleanText(contact?.company || "");
   if (!name || !warmupCrm.configured()) return null;
   const key = name.toLowerCase();
   const cached = companyBlockCache.get(key);
-  if (cached && Date.now() - cached.at < 120_000) return { ...cached.value, people: cached.value.people.filter((row) => row.id !== String(contact.id)) };
+  if (cached && Date.now() - cached.at < 120_000) return companyBlockFor(name, cached.value.people, contact);
   const rows = await warmupCrm.from("contacts").select("id,name,position,lead_status,email,linkedin")
     .ilike("company", likeLiteral(name)).limit(40).rows().catch(() => []);
   const ids = rows.map((row) => String(row.id));
@@ -4255,29 +4322,27 @@ async function companyBlock(contact) {
   const people = rows.map((row) => {
     const id = String(row.id);
     const touches = [];
+    // Словами, що саме сталося (таск 88192844): запит у черзі й запит надісланий, що чекає, різні речі.
+    const INVITE_WORDS = { queued: "запит у друзі стоїть у черзі, ще не надіслано", waiting: "запит у друзі стоїть у черзі, ще не надіслано", pending: "запит у друзі надіслано, чекає відповіді", sent: "запит у друзі надіслано, чекає відповіді", accepted: "прийняв запит у друзі", connected: "у друзях, йде розмова", declined: "відхилив запит у друзі", withdrawn: "запит у друзі відкликано" };
     for (const out of outreach.filter((item) => String(item.crm_contact_id) === id)) {
-      if (["accepted", "connected", "sent", "pending", "queued", "waiting"].includes(out.status)) touches.push({ channel: "linkedin", kind: out.status === "connected" ? "розмова" : "запит у друзі", by: accounts.get(out.account_id) || "акаунт", at: out.created_at });
+      if (INVITE_WORDS[out.status]) touches.push({ channel: "linkedin", kind: INVITE_WORDS[out.status], by: `з акаунта ${accounts.get(out.account_id) || "LinkedIn"}`, at: out.responded_at || out.created_at, waiting: ["queued", "waiting"].includes(out.status) });
     }
     for (const entry of contactWork(entries, { contactId: id, emails: row.email ? [row.email] : [] })) {
-      if (entry.action === "wrote" || entry.action === "replied") touches.push({ channel: entry.channel || "linkedin", kind: entry.action === "wrote" ? "написали" : "відповіли", by: entry.accountName || entry.mailbox || entry.user || "", at: entry.at });
+      if (entry.action !== "wrote" && entry.action !== "replied") continue;
+      const email = entry.channel === "email";
+      const from = entry.accountName ? `з акаунта ${entry.accountName}` : entry.mailbox ? `з пошти ${entry.mailbox}` : "";
+      const kind = email ? (entry.action === "wrote" ? "надіслали лист" : "відповіли листом") : (entry.action === "wrote" ? "написали повідомлення в LinkedIn" : "відповіли в LinkedIn");
+      touches.push({ channel: entry.channel || "linkedin", kind, by: [from, entry.userName || entry.user].filter(Boolean).join(", "), at: entry.at });
     }
     const mail = row.email ? emailed.get(String(row.email).toLowerCase()) : null;
-    if (mail && !touches.some((touch) => touch.channel === "email")) touches.push({ channel: "email", kind: "лист", by: mail.from || "", at: mail.at });
+    if (mail && !touches.some((touch) => touch.channel === "email")) touches.push({ channel: "email", kind: "надіслали лист", by: mail.from ? `з пошти ${mail.from}` : "", at: mail.at });
     touches.sort((left, right) => String(left.at).localeCompare(String(right.at)));
     const talking = TALKING.has(row.lead_status) || outreach.some((item) => String(item.crm_contact_id) === id && item.status === "connected");
     return { id, name: row.name || "", position: row.position || "", status: row.lead_status || "", talking, touches: touches.slice(-6), touchCount: touches.length };
   });
-  const talking = people.filter((row) => row.talking);
-  const value = {
-    company: name,
-    people,
-    touches: people.reduce((total, row) => total + row.touchCount, 0),
-    written: people.filter((row) => row.touchCount).length,
-    conversation: talking.length ? { going: true, with: talking.map((row) => row.name).slice(0, 5), by: [...new Set(talking.flatMap((row) => row.touches.map((touch) => touch.by)).filter(Boolean))].slice(0, 5) } : { going: false }
-  };
-  companyBlockCache.set(key, { at: Date.now(), value });
+  companyBlockCache.set(key, { at: Date.now(), value: { company: name, people } });
   if (companyBlockCache.size > 300) companyBlockCache.delete(companyBlockCache.keys().next().value);
-  return { ...value, people: value.people.filter((row) => row.id !== String(contact.id)) };
+  return companyBlockFor(name, people, contact);
 }
 
 /** Чи пише ця картка «Смислів» фреймами Stelemind. */
@@ -4525,7 +4590,8 @@ function prepView(job) {
     drafts: state.contactDrafts[job.contactId] || null,
     tactics: job.tactics || null,
     companyBlock: job.companyBlock || null,
-    photo: contactPhoto(job.contactId)
+    photo: contactPhoto(job.contactId),
+    profile: contactProfile(job.contactId)
   };
 }
 
@@ -4742,7 +4808,7 @@ function trimContactDrafts() {
  */
 async function queueTriageFacebook(contact, profile, productId = "") {
   // Перемикач «Facebook з порівнянням фото» (таск 95ef8e5d): вимкнено, то сам не шукаємо; кнопка в картці лишається.
-  if (!stepOn(state.enrichSettings, "facebook", productId)) return false;
+  if (!stepOn(state.enrichSettings, "facebook", productId) || warmupOnly(contact.id)) return false;
   facebookProductOf.set(String(contact.id), productId || "");
   if (facebookProductOf.size > 2000) facebookProductOf.delete(facebookProductOf.keys().next().value);
   try {
@@ -4763,8 +4829,8 @@ async function prepareAhead({ folderId, answer, skip, decisions, emailed, cacheS
   prepareTriageContact(String(answer.contact.id), options, { cacheScope });
   const { queued } = await walkAhead({
     answer, skip,
-    next: (cursor, passed) => nextTriageContact({ folderId, cursor, skip: passed, decisions, emailed, cacheScope }),
-    prepare: (contact) => prepareTriageContact(String(contact.id), options, { cacheScope }),
+    next: (cursor, passed) => nextForTriage({ folderId, cursor, skip: passed, decisions, emailed, cacheScope }),
+    prepare: (contact) => (warmupOnly(contact.id) ? null : prepareTriageContact(String(contact.id), options, { cacheScope })),
     facebook: (contact) => queueTriageFacebook(contact, profile, options?.productId || "")
   });
   if (queued) await writePersistentWorkspaceState();
@@ -6708,6 +6774,7 @@ function applyPersistentWorkspaceState(saved = {}) {
   if (saved.triageDecisions && typeof saved.triageDecisions === "object" && !Array.isArray(saved.triageDecisions)) {
     state.triageDecisions = saved.triageDecisions;
   }
+  if (Array.isArray(saved.triageWarmupFolders)) state.triageWarmupFolders = saved.triageWarmupFolders.map(String).filter(Boolean).slice(0, 200);
   if (typeof saved.leadgenDigestSentOn === "string") state.leadgenDigestSentOn = saved.leadgenDigestSentOn;
   if (saved.emailChecks && typeof saved.emailChecks === "object" && !Array.isArray(saved.emailChecks)) {
     state.emailChecks = saved.emailChecks;
@@ -7154,6 +7221,7 @@ async function writeWorkspaceStateNow() {
       researchJobs: state.researchJobs.slice(0, 100),
       contactDrafts: state.contactDrafts,
       triageDecisions: state.triageDecisions,
+      triageWarmupFolders: state.triageWarmupFolders,
       leadgenDigestSentOn: state.leadgenDigestSentOn,
       emailChecks: state.emailChecks,
       workSeen: state.workSeen,

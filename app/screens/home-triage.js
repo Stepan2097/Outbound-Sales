@@ -216,6 +216,7 @@ async function loadNext() {
     });
     const item = await api(`/api/triage/next?${params}`);
     triage.item = item;
+    triage.warmupFolders = item.warmupFolders || triage.warmupFolders || [];
     triage.cursor = item.cursor || triage.cursor;
     triage.dirty = new Set();
     triage.prep = item.prep || null;
@@ -425,7 +426,12 @@ async function watchPhoto(item) {
   for (let attempt = 0; attempt < 5; attempt += 1) {
     await new Promise((resolve) => setTimeout(resolve, 6000));
     if (String(triage.item?.contact?.id || "") !== id || triage.item.photo || triage.prep?.photo) return;
-    const { photo } = await api(`/api/triage/photo?contactId=${encodeURIComponent(id)}`).catch(() => ({}));
+    const { photo, profile } = await api(`/api/triage/photo?contactId=${encodeURIComponent(id)}`).catch(() => ({}));
+    if (profile && !triage.item.profile && String(triage.item?.contact?.id || "") === id) {
+      triage.item.profile = profile;
+      const host = rootEl()?.querySelector(".tri-who .tri-person");
+      if (host && !rootEl().querySelector(".tri-profile")) host.insertAdjacentHTML("afterend", profileHtml(profile));
+    }
     if (!photo) continue;
     if (String(triage.item?.contact?.id || "") !== id) return;
     triage.item.photo = photo;
@@ -483,6 +489,7 @@ function foldersHtml() {
       ${dropdownHtml({ id: "triage-language", field: "language", value: triage.language, options: LANGUAGES.map(([code, label]) => ({ value: code, label })) })}
     </div>
   </div>
+  ${triage.folderId && triage.folderId !== "all" ? `<label class="triage-switch tri-warmup-folder"><input type="checkbox" data-triage-warmup-folder ${isWarmupFolder() ? "checked" : ""} /> <span>Папка лише для прогріву: її люди не з'являються в «Нових» і не збагачуються</span></label>` : ""}
   ${triage.foldersError ? `<p class="esp-notice is-bad">${escapeHtml(triage.foldersError)}</p>` : ""}`;
 }
 
@@ -743,7 +750,7 @@ function linkedinHtml(item) {
       ${triage.language === "uk" ? "" : `<details class="tri-fold" data-tri-acc="uk" ${triage.opened.has("uk") ? "open" : ""}><summary>Переклад українською<small>для перевірки; правка тут змінює англійський текст</small></summary>${translationHtml()}</details>`}
     </div>
     ${writable.length ? sendFromHtml(writable) : ""}
-    ${writable.length ? '<p class="triage-muted">Повідомлення стане в чергу акаунта й піде в його наступній сесії, у вікні прогріву.</p>' : ""}
+    ${writable.length ? '<p class="triage-muted">Повідомлення стане в чергу акаунта й піде за кілька хвилин: ручне надсилання вікна сесій не чекає.</p>' : ""}
     ${!writable.length && friends.length ? '<p class="triage-muted">Через ці акаунти звідси не написати.</p>' : ""}
     ${canInvite ? inviteHtml(accounts) : ""}
     ${!friends.length && !pending.length && !item.contact.linkedin ? '<p class="triage-muted">У базі немає посилання на LinkedIn — запит у друзі нікуди надіслати. «Збагатити» може знайти профіль.</p>' : ""}
@@ -898,6 +905,28 @@ function mainSignal(item) {
   return null;
 }
 
+/**
+ * Що людина сама пише в LinkedIn (таск 88192844): заголовок, нинішня посада зі стажем і «про себе»,
+ * згорнуте, якщо довге. Профіль збирає крок «Профіль людини в LinkedIn»; немає, то блоку немає.
+ */
+function profileHtml(profile) {
+  if (!profile) return "";
+  const job = profile.current || {};
+  const since = [job.since && `з ${job.since}`, job.duration].filter(Boolean).join(", ");
+  const role = [job.title, job.company].filter(Boolean).join(" · ");
+  const about = String(profile.about || "");
+  return `<div class="tri-profile">
+    <span class="tri-k">LinkedIn</span>
+    <div>
+      ${profile.headline ? `<p class="tri-profile-headline">${escapeHtml(profile.headline)}</p>` : ""}
+      ${role ? `<p class="tri-profile-job">${escapeHtml(role)}${since ? ` <span class="triage-muted">(${escapeHtml(since)})</span>` : ""}</p>` : ""}
+      ${about ? (about.length > 180
+        ? `<details class="tri-profile-about"><summary>${escapeHtml(about.slice(0, 160))}… <span>ще</span></summary><p>${escapeHtml(about)}</p></details>`
+        : `<p class="tri-profile-about">${escapeHtml(about)}</p>`) : ""}
+    </div>
+  </div>`;
+}
+
 /** Зона 1: хто це і чому саме він. */
 function whoHtml(item) {
   const contact = item.contact;
@@ -929,6 +958,7 @@ function whoHtml(item) {
         ${links ? `<div class="tri-links">${links}</div>` : ""}
       </div>
     </div>
+    ${profileHtml(item.profile || triage.prep?.profile)}
     <div class="tri-signal">
       <span class="tri-k">Сигнал</span>
       <span>${signal ? escapeHtml(signal.text) : preparing ? '<span class="triage-muted">шукаємо: пости, новини, зміни в компанії…</span>' : '<span class="triage-muted">свіжого сигналу не знайдено: пишемо від ролі й ринку</span>'}</span>
@@ -956,6 +986,7 @@ function messageHtml(item) {
       <button type="button" data-triage="draft" ${triage.drafting ? "disabled" : ""} title="Написати повідомлення й лист заново за правилами й даними про людину"><i data-lucide="refresh-cw"></i><span>${triage.drafting ? "Пишемо…" : item.drafts ? "Переписати" : "Написати"}</span></button>
       <span class="tri-spacer"></span>
       <button type="button" class="tri-ghost" data-triage="skip"><i data-lucide="skip-forward"></i><span>Пропустити</span></button>
+      <button type="button" class="tri-ghost" data-triage="warmup-only" title="Людина в друзях лише для прогріву акаунта: більше не з'явиться в «Нових», і на неї нічого не витрачаємо"><i data-lucide="flame"></i><span>Лише прогрів</span></button>
       <button type="button" class="tri-ghost is-danger" data-triage="invalid"><i data-lucide="ban"></i><span>Не валідний</span></button>
     </div>
   </section>`;
@@ -986,7 +1017,7 @@ function detailsHtml(item) {
   const fb = triage.facebook;
   return `<aside class="tri-zone tri-details">
     <div class="tri-zone-label"><i>3</i>Деталі</div>
-    ${detailHtml("company-block", "users-round", "Ця компанія", block ? `${(block.people || []).length} в базі · ${block.touches || 0} дотиків` : "", block ? companyBlockHtml(block) : "")}
+    ${detailHtml("company-block", "users-round", "Ця компанія", block ? ((block.people || []).length ? `ще ${(block.people || []).length} у базі, писали ${block.written || 0}` : "більше нікого в базі") : "", block ? companyBlockHtml(block) : "")}
     ${detailHtml("company", "building-2", "Про компанію", company?.researchedAt ? `досьє ${escapeHtml(shortDate(company.researchedAt))}` : triage.companyLoading ? "збираємо…" : "", companyHtml(item))}
     ${detailHtml("before", "message-circle-question", "Перед розмовою", item.beforeCall ? (item.beforeCall.empty ? "сигналів немає" : `${facts || 0} фактів`) : "", beforeCallHtml(item))}
     ${detailHtml("enrich", "search", "Знайдені контакти", triage.enriching ? "шукаємо…" : enrich ? ((enrich.added || []).length ? `+${enrich.added.length} у базі` : "нового немає") : "", enrichHtml())}
@@ -1089,6 +1120,7 @@ export function renderTriage() {
   if (!triage.folderId) body = '<div class="triage-empty"><i data-lucide="folder-open"></i><strong>Оберіть папку бази — і тут з\'явиться перша людина</strong><p>Люди з папки CRM, яким ще ніхто не писав, по одному: спершу ті, хто вже в друзях наших LinkedIn-акаунтів. Про кожного сервер сам збере пошти, компанію й напише лист; ви надсилаєте повідомлення в LinkedIn, запит у друзі чи лист — або «Не валідний», «Пропустити». «Продукт» і «Мова» — про що й якою мовою AI пише текст.</p></div>';
   else if (triage.loading && !item) body = `<div class="empty-state triage-searching" role="status">Шукаю ${triage.cursor ? "наступну" : "першу"} людину в папці «${escapeHtml(folderName())}»… У великій папці це може тривати до хвилини.</div>`;
   else if (triage.error) body = `<p class="esp-notice is-bad">${escapeHtml(triage.error)}</p>`;
+  else if (item?.warmupFolder) body = '<div class="triage-empty"><i data-lucide="flame"></i><strong>Ця папка лише для прогріву</strong><p>Її люди додаються в друзі заради прогріву акаунтів: у «Нових» їх немає, і на них нічого не витрачаємо. Зняти позначку можна в налаштуваннях «Нових».</p><button type="button" data-triage="warmup-folder-off">Зняти позначку з папки</button></div>';
   else if (item?.done || !item?.contact) body = '<div class="triage-empty"><i data-lucide="party-popper"></i><strong>У цій папці всіх уже опрацьовано</strong><p>Кожному або вже писали, або його позначено невалідним. Пропущені сьогодні повернуться після перезавантаження.</p><button type="button" data-triage="restart">Почати папку спочатку</button></div>';
   else body = cardHtml(item);
   // Шухляда перемальовується разом з усім: прокрутка в ній не має скакати вгору після кожного перемикача.
@@ -1187,6 +1219,33 @@ function readTexts() {
 function say(text, tone = "is-ok") {
   triage.notice = text;
   triage.tone = tone;
+}
+
+const isWarmupFolder = () => (triage.warmupFolders || []).includes(String(triage.folderId || ""));
+
+/** «Лише прогрів» (таск 88192844): людина в друзях заради прогріву, не лід; пошук Facebook для неї знімається. */
+async function decideWarmup() {
+  const contact = triage.item?.contact;
+  if (!contact) return;
+  try {
+    await api("/api/triage/decide", { method: "POST", body: JSON.stringify({ contactId: contact.id, decision: "warmup" }) });
+    say(`${contact.name || "Контакт"}: лише для прогріву, у «Нових» більше не з'явиться і не збагачується.`);
+  } catch (error) {
+    return say(error.message, "is-bad"), renderTriage();
+  }
+  await loadNext();
+}
+
+async function setWarmupFolder(on) {
+  try {
+    const answer = await api("/api/triage/warmup-folder", { method: "POST", body: JSON.stringify({ folderId: triage.folderId, on }) });
+    triage.warmupFolders = answer.warmupFolders || [];
+    say(on ? "Папку позначено «лише для прогріву»." : "Позначку «лише для прогріву» з папки знято.");
+  } catch (error) {
+    return say(error.message, "is-bad"), renderTriage();
+  }
+  Object.assign(triage, { cursor: 0, skip: [], item: null });
+  await loadNext();
 }
 
 async function decideInvalid() {
@@ -1380,6 +1439,7 @@ root?.addEventListener("toggle", (event) => {
   renderTriage();
 }, true);
 root?.addEventListener("change", (event) => {
+  if (event.target.matches?.("[data-triage-warmup-folder]")) return void setWarmupFolder(event.target.checked);
   const step = event.target.dataset?.enrichStep;
   if (step) return void loadEnrichPanel({ steps: { [step]: event.target.checked } });
   const limit = event.target.dataset?.enrichLimit;
@@ -1462,6 +1522,8 @@ root?.addEventListener("click", (event) => {
     case "drawer-close": readTexts(); triage.drawer = false; return renderTriage();
     case "channel": readTexts(); triage.channel = button.dataset.channel === "email" ? "email" : "linkedin"; return renderTriage();
     case "invalid": return void decideInvalid();
+    case "warmup-only": return void decideWarmup();
+    case "warmup-folder-off": return void setWarmupFolder(false);
     case "skip": return void skip();
     case "draft": return void draftTexts();
     case "enrich": return void enrich();

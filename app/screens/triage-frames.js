@@ -55,24 +55,35 @@ export function framePickerHtml({ tactic, prep, drafts, drafting }) {
 
 const STATUS_WORD = { new: "новий", in_progress: "в обробці", responded: "відповів", qualified: "кваліфікований", booked_call: "дзвінок", no_response: "без відповіді", not_interested: "не актуально", not_icp: "не ICP", bad_timing: "невдалий час" };
 
-/** «Ця компанія»: хто ще з неї в базі, кому писали і звідки, скільки дотиків разом. */
+/**
+ * «Ця компанія» словами (таск 88192844): хто ще з компанії в базі, кому з них що зробили, з якого нашого
+ * акаунта чи пошти і коли. Сама людина з картки окремим рядком, у цифрах її немає.
+ */
 export function companyBlockHtml(block) {
   if (!block) return "";
   const people = block.people || [];
   const talk = block.conversation?.going
     ? `<p class="esp-notice is-bad">Розмова з компанією вже йде: ${escapeHtml((block.conversation.with || []).join(", "))}${block.conversation.by?.length ? ` · веде ${escapeHtml(block.conversation.by.join(", "))}` : ""}. Холодно не пишемо, узгодьте з тим, хто веде.</p>`
     : "";
-  const touch = (row) => `${escapeHtml(row.kind)}${row.by ? ` · ${escapeHtml(row.by)}` : ""}${row.at ? ` · ${escapeHtml(shortDay(row.at))}` : ""}`;
+  const touch = (row) => `${row.at ? `${escapeHtml(shortDay(row.at))}: ` : ""}${escapeHtml(row.kind)}${row.by ? ` ${escapeHtml(row.by)}` : ""}`;
+  const touchList = (touches) => `<ul class="triage-company-touches">${touches.map((row) => `<li>${touch(row)}</li>`).join("")}</ul>`;
+  const written = people.filter((row) => row.touches?.length);
+  const summary = !people.length
+    ? "Більше нікого з цієї компанії в нашій базі немає."
+    : `У базі ще ${people.length} ${people.length === 1 ? "людина" : people.length < 5 ? "людини" : "людей"} з цієї компанії. ${written.length ? `Писали ${written.length === people.length ? "всім" : `${written.length} з них`}: ${written.slice(0, 3).map((row) => escapeHtml(row.name || "без імені")).join(", ")}${written.length > 3 ? " та іншим" : ""}.` : "Нікому з них ще не писали."}`;
+  const self = block.self?.touches?.length
+    ? `<div class="triage-company-self"><b>Цій людині вже:</b>${touchList(block.self.touches)}</div>`
+    : "";
   const list = people.length
     ? `<ul class="triage-company-people">${people.slice(0, 12).map((row) => `<li>
         <span><b>${escapeHtml(row.name || "без імені")}</b>${row.position ? ` <small class="triage-muted">${escapeHtml(row.position)}</small>` : ""}${row.status ? ` <span class="pill tone-muted">${escapeHtml(STATUS_WORD[row.status] || row.status)}</span>` : ""}</span>
-        <small class="triage-muted">${row.touches?.length ? row.touches.map(touch).join("; ") : "ще не писали"}</small>
+        ${row.touches?.length ? touchList(row.touches) : '<small class="triage-muted">ще не писали</small>'}
       </li>`).join("")}</ul>${people.length > 12 ? `<p class="triage-muted">і ще ${people.length - 12}</p>` : ""}`
-    : '<p class="triage-muted">Більше нікого з цієї компанії в базі немає.</p>';
+    : "";
   return `<section class="triage-company-block">
     <h3><i data-lucide="users-round"></i>Ця компанія${block.company ? ` · ${escapeHtml(block.company)}` : ""}</h3>
-    <p class="triage-company-totals"><span><b>${people.length}</b> ще в базі</span><span><b>${block.written || 0}</b> з них уже писали</span><span><b>${block.touches || 0}</b> дотиків разом</span></p>
-    ${talk}${list}
+    <p class="triage-company-summary">${summary}</p>
+    ${talk}${self}${list}
   </section>`;
 }
 

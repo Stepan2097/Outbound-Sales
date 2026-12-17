@@ -1509,3 +1509,55 @@ body {
     z-index: 95;
   }
 }
+
+/* Профіль LinkedIn на картці (таск 88192844). */
+.tri-profile {
+  display: grid;
+  grid-template-columns: 74px minmax(0, 1fr);
+  gap: 4px 12px;
+  margin-top: 12px;
+  padding: 10px 14px;
+  border: 1px solid var(--sm-line, rgba(255,255,255,.08));
+  border-radius: 12px;
+  font-size: 13px;
+  line-height: 1.45;
+}
+
+.tri-profile p {
+  margin: 0 0 4px;
+}
+
+.tri-profile-headline {
+  font-weight: 600;
+}
+
+.tri-profile-about summary {
+  cursor: pointer;
+  list-style: none;
+  color: var(--sm-muted, #a7a59c);
+}
+
+.tri-profile-about summary span {
+  color: var(--sm-accent-ink, #6fe0b4);
+}
+
+.tri-profile-about[open] summary {
+  display: none;
+}
+
+/* «Ця компанія» словами (таск 88192844). */
+.triage-company-summary {
+  margin: 0 0 10px;
+}
+
+.triage-company-touches {
+  margin: 4px 0 0;
+  padding-left: 16px;
+  font-size: 12.5px;
+  color: var(--sm-muted, #a7a59c);
+}
+
+.triage-company-self {
+  margin: 0 0 10px;
+  font-size: 13px;
+}
