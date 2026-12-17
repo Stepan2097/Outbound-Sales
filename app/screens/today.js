@@ -1169,7 +1169,8 @@ async function skipCampaignForWork() {
 }
 
 function canSend() {
-  return !today.sending && Boolean(today.text.trim()) && !needsCampaign();
+  // Кампанія не обов'язкова (Марко 17.12, таск 0559f441): поки кампанії сирі, їх обирали навмання.
+  return !today.sending && Boolean(today.text.trim());
 }
 
 async function assignCampaign() {
@@ -1247,7 +1248,7 @@ function workHtml() {
           </span>
         </div>
         ${today.draftNote ? `<p class="today-draft-note">${escapeHtml(today.draftNote)}</p>` : ""}
-        ${needsCampaign(detail) ? `<p class="today-draft-note">Спершу оберіть, створіть або пропустіть кампанію праворуч — без цього надіслати не можна.</p>` : ""}
+        ${needsCampaign(detail) ? `<p class="today-draft-note">Кампанію можна обрати праворуч, але не обов'язково: без неї чернетка бере типові налаштування продукту.</p>` : ""}
         <textarea id="todayText" rows="6" placeholder="${today.draftLoading ? "Модель пише чернетку…" : "Текст повідомлення"}">${escapeHtml(today.text)}</textarea>
         ${translationHtml()}
         <div class="today-actions">

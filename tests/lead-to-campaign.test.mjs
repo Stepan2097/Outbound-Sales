@@ -12,8 +12,9 @@ import { assignToCampaign, setLeadCampaignStore } from "../triage/lead-campaigns
 const today = readFileSync(new URL("../app/screens/today.js", import.meta.url), "utf8");
 const api = readFileSync(new URL("../triage/today.mjs", import.meta.url), "utf8");
 
-test("«Надіслати» недоступне, доки лід без кампанії; кампанії на паузі теж у списку", () => {
-  assert.match(today, /function canSend\(\) \{\n  return !today\.sending && Boolean\(today\.text\.trim\(\)\) && !needsCampaign\(\);/);
+test("Марко 17.12 (таск 0559f441): кампанія не обов'язкова, «Надіслати» доступне без неї; кампанії на паузі теж у списку", () => {
+  assert.match(today, /function canSend\(\) \{\n[^\n]*\n  return !today\.sending && Boolean\(today\.text\.trim\(\)\);\n\}/);
+  assert.match(today, /Кампанію можна обрати праворуч, але не обов'язково/);
   assert.match(today, /\$\{canSend\(\) \? "" : "disabled"\}/);
   assert.match(today, /sendButton\.disabled = !canSend\(\)/);
   assert.match(today, /entry\.state === "paused" \? " \(на паузі\)" : ""/);
