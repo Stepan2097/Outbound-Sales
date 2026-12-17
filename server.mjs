@@ -1,4 +1,4 @@
-import { accountLabel, setAccountNamer, standardName, technicalName } from "./warmup/account-names.mjs";
+import { accountLabel, personName as profilePersonName, setAccountNamer, standardName, technicalName } from "./warmup/account-names.mjs";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { createCipheriv, createDecipheriv, createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync } from "node:fs";
@@ -2103,7 +2103,7 @@ async function handleApi(request, response, url) {
           .map((row) => ({
             id: row.id,
             name: accountLabel(row),
-            profileName: accountNames.identities.get(String(row.id))?.name || "",
+            profileName: profilePersonName(accountNames.identities.get(String(row.id))?.name),
             technical: technicalName(row),
             status: row.status,
             blocked: row.health === "blocked",

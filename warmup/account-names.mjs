@@ -25,8 +25,20 @@ export function accountLabel(row, fallback = "акаунт", base = technicalNam
   try { return namer(row, base) || base; } catch { return base; }
 }
 
+/**
+ * Ім'я профілю, яке годиться в назву. Агент інколи читає при вході підпис картинки
+ * («Ver la imagen de empresa de Servicio Nacional de Empleo», Susana Alvarez 17.12): таке не ім'я людини,
+ * тож назва бере технічну.
+ */
+export function personName(name) {
+  const text = String(name || "").replace(/\s+/g, " ").trim();
+  if (!text || text.split(" ").length > 5) return "";
+  if (/\b(ver|view|imagen|image|photo|foto|logo|empresa|company|banner|profile picture)\b/i.test(text)) return "";
+  return text;
+}
+
 /** «Ім'я профілю · лідген»: profileName порожнє, то технічна назва. */
 export function standardName({ profileName = "", base = "", leadgen = "" } = {}) {
-  const person = String(profileName || "").trim() || String(base || "").trim() || "акаунт";
+  const person = personName(profileName) || String(base || "").trim() || "акаунт";
   return `${person} · ${String(leadgen || "").trim() || "без лідгена"}`;
 }

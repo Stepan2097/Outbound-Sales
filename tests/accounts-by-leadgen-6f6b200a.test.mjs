@@ -10,6 +10,7 @@ test("назва за стандартом: ім'я профілю LinkedIn · �
   assert.equal(standardName({ profileName: "Susana Alvarez", base: "Profile 42", leadgen: "Марко" }), "Susana Alvarez · Марко");
   assert.equal(standardName({ profileName: "Luisa Sanchez", base: "Luisa Sanchez", leadgen: "" }), "Luisa Sanchez · без лідгена");
   assert.equal(standardName({ profileName: "", base: "Profile 48- linkedin", leadgen: "Богдан" }), "Profile 48- linkedin · Богдан", "ім'я ще не прочитане: технічна назва");
+  assert.equal(standardName({ profileName: "Ver la imagen de empresa de Servicio Nacional de Empleo", base: "Susana Alvarez", leadgen: "Марко" }), "Susana Alvarez · Марко", "підпис картинки замість імені не береться");
 });
 
 test("accountLabel: без іменувальника як раніше, з ним за стандартом; технічна назва окремо", () => {
