@@ -15,6 +15,10 @@
  * навпаки (див. state/mcp.mjs). Інструмента «надіслати» тут немає.
  */
 
+import { readFileSync } from "node:fs";
+
+const PLAYBOOK = readFileSync(new URL("./message-playbook.md", import.meta.url), "utf8");
+
 export const ADACTION_FOLDER = "AdAction Prospecting";
 
 const CONTACT_FIELDS = "id,name,company,position,email,phone,linkedin,website,country,telegram,lead_status,lifecycle_stage,owner_id,description,created_at";
@@ -143,6 +147,13 @@ export const CRM_TOOLS = [
       required: ["folder"],
       additionalProperties: false
     },
+    annotations: { readOnlyHint: true, openWorldHint: false }
+  },
+  {
+    name: "message_playbook",
+    title: "Як писати новій людині",
+    description: "Плейбук з 1242 LinkedIn-діалогів Степана: схема розмови від першого повідомлення до дзвінка, довжина, зачіпки, містки до продукту, фоллоу-апи, тон, заперечення, кому не писати і чого не робити, зі справжніми цитатами й цифрами відповідей. Читай перед кожним текстом новій людині й перевіряй текст за списком у кінці.",
+    inputSchema: { type: "object", properties: {}, additionalProperties: false },
     annotations: { readOnlyHint: true, openWorldHint: false }
   },
   {
@@ -384,6 +395,10 @@ export function crmTools({ crm, me, ok, fail, outboundDraft }) {
       const counts = list.reduce((acc, row) => ({ ...acc, [row.todo]: (acc[row.todo] || 0) + 1 }), {});
       return ok({ folder, contacts: list },
         list.length ? `${list.length} на сьогодні: ${Object.entries(counts).map(([key, value]) => `${key} ${value}`).join(", ")}` : "У цій папці на сьогодні нікого (або такої папки немає: list_folders).");
+    },
+
+    async message_playbook() {
+      return ok({ playbook: PLAYBOOK }, PLAYBOOK);
     },
 
     async writing_examples(args) {
