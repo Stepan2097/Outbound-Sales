@@ -62,8 +62,8 @@ function draw() {
         <strong>${escapeHtml(account.name)}</strong>
         <small>Anty: ${escapeHtml(account.technical)}${account.profileName ? "" : " · ім'я в LinkedIn ще не прочитане"}${account.blocked ? " · заблоковано" : ""}</small>
       </div>
-      <label class="account-assign-pick"><span class="sr-only">Хто веде ${escapeHtml(account.name)}</span>
-        <select data-assign-account="${escapeAttr(account.id)}">
+      <label class="account-assign-pick">
+        <select data-assign-account="${escapeAttr(account.id)}" aria-label="Хто веде ${escapeAttr(account.name)}">
           <option value="">без лідгена</option>
           ${data.people.map((person) => `<option value="${escapeAttr(person.id)}"${person.id === account.leadgenId ? " selected" : ""}>${escapeHtml(person.shortName)} · ${escapeHtml(person.email)}</option>`).join("")}
         </select>
