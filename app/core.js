@@ -107,6 +107,8 @@ export async function api(path, options = {}) {
     ...options,
     headers: {
       "Content-Type": "application/json",
+      // «Мої / Усі» акаунти LinkedIn для адміна (таск 6f6b200a, app/account-assign.js).
+      ...((() => { try { return globalThis.localStorage?.getItem("outbound.accounts.scope") === "mine"; } catch { return false; } })() ? { "x-accounts-scope": "mine" } : {}),
       ...(options.headers || {})
     }
   };
@@ -305,6 +307,7 @@ function renderSidebarUser() {
   }
   const logout = document.getElementById("sidebarLogoutBtn");
   if (logout) logout.hidden = !user;
+  void import("./account-assign.js").then(({ renderAccountsScope }) => renderAccountsScope(user)).catch(() => {});
 }
 
 export const INVITE_NOTE_DROPPED = {

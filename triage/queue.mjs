@@ -15,6 +15,7 @@
 // are friends with (and whether that account can still write), which requests
 // are still pending, whether their address was already written to.
 
+import { accountLabel } from "../warmup/account-names.mjs";
 import { contactEmails } from "../contacts/enrich-crm.mjs";
 import { ALL_CONTACTS, listAllContacts, listFolderContacts, readContact } from "../contacts/store.mjs";
 import { IN_FOLDER, anty, crm, withFolder } from "../warmup/db.mjs";
@@ -31,7 +32,7 @@ async function accountsById() {
   const rows = await anty.from("wl_accounts").select("id,label,login,status,health").rows();
   return new Map(rows.map((row) => [row.id, {
     id: row.id,
-    name: row.login?.trim() || row.label || "акаунт",
+    name: accountLabel(row),
     retired: row.status === "excluded" || row.health === "blocked"
   }]));
 }
@@ -91,7 +92,7 @@ export async function inAnyFolder(ids, folderIds = []) {
   return found;
 }
 
-export async function nextContact({ folderId, cursor = 0, skip = [], decisions = {}, emailed = new Map(), cacheScope, excludeFolders = [] }) {
+export async function nextContact({ folderId, cursor = 0, skip = [], decisions = {}, emailed = new Map(), cacheScope, excludeFolders = [], accountVisible = null }) {
   const skipped = new Set(skip.map(String));
   const decided = (id) => Boolean(decisions[id]);
   const accounts = await accountsById().catch(() => new Map());
@@ -105,6 +106,13 @@ export async function nextContact({ folderId, cursor = 0, skip = [], decisions =
       friends = board.toWrite.filter((row) => row.crmContactId && !accounts.get(row.accountId)?.retired);
     }
   } catch { friends = []; }
+  // Лідген бачить лише людей своїх акаунтів (таск 6f6b200a): друг лише чужих акаунтів не показується ні серед
+  // друзів, ні далі в папці.
+  if (typeof accountVisible === "function") {
+    const mine = new Set(friends.filter((row) => accountVisible(row.accountId)).map((row) => row.crmContactId));
+    for (const row of friends) if (!mine.has(row.crmContactId)) skipped.add(String(row.crmContactId));
+    friends = friends.filter((row) => accountVisible(row.accountId));
+  }
   const friendIds = [...new Set(friends.map((row) => row.crmContactId))];
   const everyone = folderId === ALL_CONTACTS;
   const inFolder = new Set(everyone ? friendIds : []);

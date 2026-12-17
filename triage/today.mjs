@@ -6,6 +6,7 @@
 // Звірка йде сама кожні дві хвилини, одразу після відповіді ліда і після
 // відправки з «Сьогодні». Звірка лише з'ясовує й вирівнює — нічого не надсилає.
 
+import { accountLabel } from "../warmup/account-names.mjs";
 import { anyCampaignOf, campaignSkippedUntil, campaignsByContact, leadCampaignById, leadCampaigns } from "./lead-campaigns.mjs";
 import { anty, crm } from "../warmup/db.mjs";
 import { cachedAnswer } from "../state/answer-cache.mjs";
@@ -15,7 +16,7 @@ import { loadAccount } from "../warmup/store.mjs";
 import { repliesOf, sameText } from "../warmup/outbox.mjs";
 import { acceptedRows, firstMarks } from "../warmup/first-messages.mjs";
 import { INVITE_ACCEPTED, isRequestLine } from "../warmup/invites.mjs";
-import { accountName } from "../warmup/activities.mjs";
+
 import { acceptOpenDialogs, allRows, openDialogs, suggestOpenDialogs } from "./open-dialogs.mjs";
 import { OUTREACH_ACTIONS, dayOf, workEntries } from "./work-log.mjs";
 import { CLOSING, DEFAULT_EXIT, EXIT_REASONS, LEAD_STATUSES, NOT_RELEVANT_FOLDER, ORIGIN, statusPatch } from "./statuses.mjs";
@@ -187,7 +188,7 @@ export async function gatherDialogs() {
     firstMarks(outreachIds),
     accountIds.length ? anty.from("wl_accounts").select("*").in("id", accountIds).rows().catch(() => []) : []
   ]);
-  const accounts = new Map(accountRows.map((row) => [row.id, accountName(row)]));
+  const accounts = new Map(accountRows.map((row) => [row.id, accountLabel(row)]));
 
   const states = new Map();
   const stateOf = (contactId) => {

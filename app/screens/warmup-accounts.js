@@ -611,11 +611,8 @@ export function renderWarmupProfiles() {
       return `
         <tr data-warmup-profile="${escapeHtml(profile.id)}" class="${profile.id === warmupState.selectedProfileId ? "is-selected" : ""}">
           <td class="warmup-profile-cell">
-            <strong>${escapeHtml(profile.name)}</strong>
+            <strong title="${escapeHtml(identity?.name ? "Ім'я профілю LinkedIn · хто веде акаунт" : "Назва профілю в Anty: агент ще не прочитав ім'я в LinkedIn")}">${escapeHtml(profile.accountName || profile.name)}</strong>
             ${account ? warmupAccountUnreadHtml(account.id) : ""}
-            ${identity?.name
-              ? `<div class="warmup-identity" title="Під цим іменем акаунт залогінений у LinkedIn на останньому вході агента"><i data-lucide="badge-check"></i><span>${escapeHtml(identity.name)}</span></div>`
-              : ""}
             ${profile.proxy ? "" : '<div class="warmup-subtle warmup-no-proxy" title="LinkedIn бачить справжню адресу цього профілю">без проксі</div>'}
             <div class="warmup-row-phone">${warmupSyncSwitchHtml(profile)}${warmupStatusPill(profile)}${account && warmupPhoneLine(profile) ? ` <span class="warmup-subtle">${escapeHtml(warmupPhoneLine(profile))}</span>` : ""}</div>
           </td>

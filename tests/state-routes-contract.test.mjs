@@ -110,6 +110,7 @@ const SAVED_AS = {
   contactDrafts: "contactDrafts",
   triageDecisions: "triageDecisions",
   triageWarmupFolders: "triageWarmupFolders",
+  teamNames: "teamNames",
   leadgenDigestSentOn: "leadgenDigestSentOn",
   emailChecks: "emailChecks",
   workSeen: "workSeen",

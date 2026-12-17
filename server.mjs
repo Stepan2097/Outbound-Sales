@@ -1,3 +1,4 @@
+import { accountLabel, setAccountNamer, standardName, technicalName } from "./warmup/account-names.mjs";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { createCipheriv, createDecipheriv, createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync } from "node:fs";
@@ -35,7 +36,7 @@ import { contactEmails, crmPatch } from "./contacts/enrich-crm.mjs";
 import { logAdminAction } from "./esp/access.mjs";
 import { knowledgeExcerptsForPrompt, knowledgeFilesForProduct, loadKnowledgeLibrary } from "./knowledge/library.mjs";
 import { handleWarmupApi } from "./warmup/api.mjs";
-import { loadAccount } from "./warmup/store.mjs";
+import { loadAccount, loginIdentities } from "./warmup/store.mjs";
 import { networkStore } from "./warmup/network.mjs";
 import { adoptNetwork, networkFolderName } from "./warmup/network-contacts.mjs";
 import { inboxLabeler } from "./warmup/inbox-labels.mjs";
@@ -354,6 +355,8 @@ const state = {
   warmupCampaigns: null,
   // Хто з лідгенів веде який акаунт LinkedIn: { accountId: id користувача CRM }. Пінги діалогів акаунта — йому (16.10).
   accountLeadgens: {},
+  // Як звати людей команди в назвах акаунтів («Susana Alvarez · Марко», таск 6f6b200a): id профілю CRM → ім'я.
+  teamNames: {},
   // Особисті ключі для ChatGPT і інших клієнтів MCP (27.11): лише хеші — state/access-tokens.mjs.
   apiTokens: [],
   // Правила, за якими модель пише перші повідомлення (30.11): state/writing-rules.mjs.
@@ -1015,6 +1018,10 @@ server.listen(port, listenHost, () => {
   startScheduler();
   // Пінги (етап 1/6): задачі CRM вирівнюються з діалогами кожні дві хвилини. Без
   // CRM і бази прогріву в оточенні (тести, локальний запуск) — не стартує.
+  // Назви акаунтів «Ім'я профілю · лідген» (таск 6f6b200a): імена профілів і пошти команди тримаються в пам'яті
+  // й оновлюються раз на 5 хвилин, тож назва рахується без запиту до бази.
+  // Читаються ліниво: перша назва бере, що вже є, і запускає оновлення у фоні.
+  setAccountNamer((row, base) => (namesStale() && void refreshAccountNames(), standardName({ profileName: accountNames.identities.get(String(row.id))?.name || "", base, leadgen: teamMemberName(state.accountLeadgens?.[String(row.id)]) })));
   setLeadgenStore({
     read: () => state.accountLeadgens || {},
     async write(value) {
@@ -1470,6 +1477,7 @@ async function handleApi(request, response, url) {
       replyDrafts,
       // Відповідь і перше повідомлення ставить у чергу лише той, хто веде акаунт, або адмін.
       mayWriteAs: (accountId) => leadsAccount(request.auth?.profile, state.accountLeadgens, accountId),
+      seesAccount: accountSeer(request),
       onReply: announceReply,
       onTrouble: announceTrouble,
       onNetwork: async (account, people) => {
@@ -1791,7 +1799,8 @@ async function handleApi(request, response, url) {
   // ── Головна: a CRM folder worked one person at a time (12.10) ─────────────
   if (url.pathname.startsWith("/api/triage/")) {
     const profile = request.auth?.profile;
-    const cacheScope = profile ? JSON.stringify([state.workspaceId, profile.id, profile.role, profile.status]) : "";
+    const accountVisible = accountSeer(request);
+    const cacheScope = profile ? JSON.stringify([state.workspaceId, profile.id, profile.role, profile.status, accountVisible ? "mine" : "all"]) : "";
     if (!contactsConfigured()) {
       sendJson(response, 503, { error: `CRM не налаштована: не задано ${contactsMissingConfig().join(", ")}.` });
       return;
@@ -1807,7 +1816,8 @@ async function handleApi(request, response, url) {
           skip,
           decisions: state.triageDecisions,
           emailed: await emailedAddresses(),
-          cacheScope
+          cacheScope,
+          accountVisible
         });
         if (answer.contact) await logViewed(profile, answer.contact);
         const prepOptions = {
@@ -1825,7 +1835,7 @@ async function handleApi(request, response, url) {
             .then((queued) => (queued ? writePersistentWorkspaceState() : null))
             .catch((error) => console.warn(`[facebook] запис черги з «Головної»: ${error.message}`));
         }
-        void prepareAhead({ folderId, answer, skip, decisions: state.triageDecisions, emailed: await emailedAddresses(), cacheScope, options: prepOptions, profile })
+        void prepareAhead({ folderId, answer, skip, decisions: state.triageDecisions, emailed: await emailedAddresses(), cacheScope, options: prepOptions, profile, accountVisible })
           .catch((error) => console.warn(`[triage] prepare ahead: ${error.message}`));
         sendJson(response, 200, {
           ...answer,
@@ -2063,6 +2073,55 @@ async function handleApi(request, response, url) {
       sendJson(response, status, { error: error?.message || "Не вдалося." });
       return;
     }
+  }
+
+  // Налаштування → «Акаунти LinkedIn і лідгени» (таск 6f6b200a): усі акаунти на одній сторінці, хто веде кожен
+  // і як звати людей команди в назвах «Ім'я профілю · лідген». Бачить і змінює лише адміністратор.
+  if (url.pathname === "/api/accounts/assignments" || url.pathname === "/api/accounts/team-name") {
+    const profile = request.auth?.profile;
+    if (profile?.role !== "admin") { sendJson(response, 403, { error: "Закріплення акаунтів бачить і змінює адміністратор." }); return; }
+    try {
+      if (request.method === "POST" && url.pathname === "/api/accounts/team-name") {
+        const body = parseJsonBody(await readBody(request)) || {};
+        const userId = cleanText(body.userId || "");
+        const name = cleanText(body.name || "").slice(0, 40);
+        if (!userId) { sendJson(response, 400, { error: "Кому ім'я?" }); return; }
+        const next = { ...(state.teamNames || {}) };
+        if (name) next[userId] = name; else delete next[userId];
+        state.teamNames = next;
+        await writePersistentWorkspaceState();
+        sendJson(response, 200, { success: true, teamNames: next });
+        return;
+      }
+      if (request.method === "GET" && url.pathname === "/api/accounts/assignments") {
+        await refreshAccountNames();
+        const rows = warmupAnty.configured() ? await warmupAnty.from("wl_accounts").select("id,label,login,status,health,profile_remote_id").rows() : [];
+        const people = warmupCrm.configured() ? await warmupCrm.from("profiles").select("id,email,role").order("email").rows().catch(() => []) : [];
+        const leadgens = state.accountLeadgens || {};
+        const accounts = rows
+          .filter((row) => row.status !== "excluded")
+          .map((row) => ({
+            id: row.id,
+            name: accountLabel(row),
+            profileName: accountNames.identities.get(String(row.id))?.name || "",
+            technical: technicalName(row),
+            status: row.status,
+            blocked: row.health === "blocked",
+            leadgenId: leadgens[row.id] || ""
+          }))
+          .sort((left, right) => Number(Boolean(left.leadgenId)) - Number(Boolean(right.leadgenId)) || left.name.localeCompare(right.name, "uk"));
+        sendJson(response, 200, {
+          success: true,
+          accounts,
+          people: people.map((row) => ({ id: row.id, email: row.email, role: row.role, name: cleanText(state.teamNames?.[row.id] || ""), shortName: teamMemberName(row.id) }))
+        });
+        return;
+      }
+      sendJson(response, 405, { error: "Метод не підтримується." });
+    } catch (error) {
+      sendJson(response, 502, { error: error?.message || "Не вдалося." });
+    }
+    return;
   }
 
   // Сповіщення лідгену у верхньому куті (таск 4e97fa87): акаунти, що чекають людину, і «Перевірити вхід».
@@ -4311,7 +4370,7 @@ async function companyBlock(contact) {
     ids.length && warmupAnty.configured()
       ? warmupAnty.from("wl_outreach").select("id,account_id,crm_contact_id,status,created_at,responded_at").in("crm_contact_id", ids).rows().catch(() => [])
       : [],
-    warmupAnty.configured() ? warmupAnty.from("wl_accounts").select("id,label,login").rows().then((list) => new Map(list.map((row) => [row.id, row.login?.trim() || row.label || "акаунт"]))).catch(() => new Map()) : new Map(),
+    warmupAnty.configured() ? warmupAnty.from("wl_accounts").select("id,label,login").rows().then((list) => new Map(list.map((row) => [row.id, accountLabel(row)]))).catch(() => new Map()) : new Map(),
     workEntries().catch(() => []),
     emailedAddresses()
   ]);
@@ -4821,12 +4880,12 @@ async function queueTriageFacebook(contact, profile, productId = "") {
  * The person on screen, and the two after them in the same queue, prepared in the background;
  * Facebook is looked for five ahead (triage/ahead.mjs), so the next card opens with it already found.
  */
-async function prepareAhead({ folderId, answer, skip, decisions, emailed, cacheScope, options, profile = null }) {
+async function prepareAhead({ folderId, answer, skip, decisions, emailed, cacheScope, options, profile = null, accountVisible = null }) {
   if (!answer?.contact) return;
   prepareTriageContact(String(answer.contact.id), options, { cacheScope });
   const { queued } = await walkAhead({
     answer, skip,
-    next: (cursor, passed) => nextForTriage({ folderId, cursor, skip: passed, decisions, emailed, cacheScope }),
+    next: (cursor, passed) => nextForTriage({ folderId, cursor, skip: passed, decisions, emailed, cacheScope, accountVisible }),
     prepare: (contact) => (warmupOnly(contact.id) ? null : prepareTriageContact(String(contact.id), options, { cacheScope })),
     facebook: (contact) => queueTriageFacebook(contact, profile, options?.productId || "")
   });
@@ -4858,7 +4917,7 @@ async function accountName(accountId) {
   if (!accountId) return null;
   try {
     const [row] = await warmupAnty.from("wl_accounts").select("id,label,login").eq("id", accountId).limit(1).rows();
-    return row ? row.login?.trim() || row.label || null : null;
+    return row ? accountLabel(row) : null;
   } catch { return null; }
 }
 
@@ -5044,7 +5103,7 @@ async function announceReply({ account, participant, inbound }) {
   if (!messages.length) return;
   await leadgenBot.send(replyText({
     name: participant?.name, headline: participant?.headline,
-    account: account?.login?.trim() || account?.label || "",
+    account: account ? accountLabel(account, "") : "",
     messages, url: appUrl() ? `${appUrl()}/#inbox` : ""
   }));
 }
@@ -5055,7 +5114,7 @@ async function announceTrouble({ account, failures, reason, recovered }) {
   // (власник 28.10: «де нормальні причини? де скріни?»). Цей, текстовий, — лише з LEADGEN_TROUBLE_TELEGRAM=on.
   if (process.env.LEADGEN_TROUBLE_TELEGRAM !== "on") return;
   if (!leadgenBot.configured || process.env.LEADGEN_TELEGRAM === "off") return;
-  await leadgenBot.send(troubleText({ name: account?.login?.trim() || account?.label || "акаунт", failures, reason, recovered, url: appUrl() ? `${appUrl()}/#warmup` : "" }));
+  await leadgenBot.send(troubleText({ name: account ? accountLabel(account) : "акаунт", failures, reason, recovered, url: appUrl() ? `${appUrl()}/#warmup` : "" }));
 }
 
 /** The morning line: what waits for us today, and how yesterday went. */
@@ -5123,6 +5182,46 @@ async function linkedinMessagesAround(date) {
 async function linkedinSendsAround(date, entries, inbox = null) {
   const { events, accounts } = inbox || await linkedinMessagesAround(date);
   return linkedinSends(events.filter((event) => event.type === "message.out"), { accounts, entries });
+}
+
+const accountNames = { identities: new Map(), emails: new Map(), at: 0, busy: false };
+const namesStale = () => !accountNames.busy && Date.now() - accountNames.at > 5 * 60_000;
+
+async function refreshAccountNames() {
+  accountNames.busy = true;
+  accountNames.at = Date.now();
+  try {
+    if (warmupAnty.configured()) accountNames.identities = await loginIdentities();
+    if (warmupCrm.configured()) {
+      const profiles = await warmupCrm.from("profiles").select("id,email").rows();
+      accountNames.emails = new Map(profiles.map((row) => [String(row.id), String(row.email || "")]));
+    }
+  } catch (error) {
+    console.warn(`[accounts] назви акаунтів: ${error.message}`);
+  } finally {
+    accountNames.busy = false;
+  }
+}
+
+/** Ім'я людини команди для назви акаунта: задане в Налаштуваннях, інакше логін її пошти. */
+function teamMemberName(profileId) {
+  const id = String(profileId || "");
+  if (!id) return "";
+  return cleanText(state.teamNames?.[id] || "") || String(accountNames.emails.get(id) || "").split("@")[0] || "лідген";
+}
+
+/**
+ * Які акаунти LinkedIn бачить той, хто просить (таск 6f6b200a): лідген лише закріплені за ним, адмін усі,
+ * а з перемикачем «Мої» (заголовок x-accounts-scope: mine) лише свої. null означає «усі»: адмін, агент,
+ * локальний запуск без входу.
+ */
+function accountSeer(request) {
+  const profile = request?.auth?.profile;
+  if (!profile?.id) return null;
+  const admin = profile.role === "admin";
+  if (admin && String(request.headers?.["x-accounts-scope"] || "") !== "mine") return null;
+  const id = String(profile.id);
+  return (accountId) => (state.accountLeadgens || {})[String(accountId || "")] === id;
 }
 
 /** Акаунт LinkedIn → логін лідгена, що його веде (Налаштування → акаунти). */
@@ -6903,6 +7002,7 @@ function applyPersistentWorkspaceState(saved = {}) {
   if (saved.warmupTargeting && typeof saved.warmupTargeting === "object") {
     state.warmupTargeting = saved.warmupTargeting;
   }
+  if (saved.teamNames && typeof saved.teamNames === "object" && !Array.isArray(saved.teamNames)) state.teamNames = saved.teamNames;
   if (saved.accountLeadgens && typeof saved.accountLeadgens === "object" && !Array.isArray(saved.accountLeadgens)) {
     state.accountLeadgens = saved.accountLeadgens;
   }
@@ -7226,6 +7326,7 @@ async function writeWorkspaceStateNow() {
       accountDossiers: state.accountDossiers,
       warmupCampaigns: state.warmupCampaigns,
       accountLeadgens: state.accountLeadgens,
+      teamNames: state.teamNames,
       apiTokens: state.apiTokens,
       writingRules: state.writingRules,
       facebookLookups: state.facebookLookups,

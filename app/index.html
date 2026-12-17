@@ -115,6 +115,8 @@
               <!-- Акаунти, що чекають людину (таск 4e97fa87): дзвоник поруч із «Налаштування» (Марко 16.12, таск e7e9da44); app/screens/account-alerts.js. -->
               <div class="account-alerts" id="accountAlerts" hidden></div>
             </div>
+            <!-- «Мої / Усі» акаунти для адміна (таск 6f6b200a). -->
+            <div class="accounts-scope" id="accountsScope" hidden></div>
           </div>
         </nav>
         <button class="nav-more" id="navMoreBtn" type="button" aria-expanded="false" aria-controls="sidebar"><i data-lucide="menu"></i><span>Ще</span></button>
@@ -181,6 +183,20 @@
             <section class="panel blk-settings settings-card settings-wide" id="mcpLogPanel" hidden>
               <div class="settings-card-head"><h2>Журнал MCP</h2><p id="mcpLogNote"></p></div>
               <div class="mcp-log" id="mcpLogList"></div>
+            </section>
+
+            <!-- Акаунти LinkedIn за лідгенами (таск 6f6b200a): app/account-assign.js. -->
+            <section class="panel blk-settings settings-card settings-wide" id="accountAssignPanel" hidden>
+              <div class="settings-card-head">
+                <h2>Акаунти LinkedIn і лідгени</h2>
+                <p id="accountAssignNote"></p>
+              </div>
+              <div class="account-assign-list" id="accountAssignList"></div>
+              <details class="account-assign-names-box">
+                <summary>Як звати людей у назвах акаунтів</summary>
+                <p class="wa-muted">Назва акаунта: «Ім'я профілю LinkedIn · ім'я лідгена», наприклад «Susana Alvarez · Марко». Без імені тут береться початок пошти.</p>
+                <div class="account-assign-names" id="accountAssignNames"></div>
+              </details>
             </section>
 
             <section class="panel blk-settings settings-card settings-wide" id="teamPanel" hidden>

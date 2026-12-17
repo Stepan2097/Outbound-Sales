@@ -75,6 +75,7 @@ export function renderAccount() {
   const initials = (displayName || user.email || "?").split(/[\s@._-]+/).filter(Boolean).slice(0, 2).map((part) => part[0].toUpperCase()).join("");
   setText("profileInitials", initials);
   document.getElementById("teamPanel").hidden = user.role !== "admin";
+  void import("../account-assign.js").then(({ renderAccountAssignments }) => renderAccountAssignments(user)).catch(() => {});
 }
 
 /** Двоє-троє варіантів кнопками в рядок — замість випадного списку (власник 30.11). */

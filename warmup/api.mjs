@@ -1,3 +1,4 @@
+import { accountLabel } from "./account-names.mjs";
 import { FOREIGN_ACCOUNT_WRITE } from "./account-owner.mjs";
 import { LABELS as INBOX_LABELS, LABEL_ORDER as INBOX_LABEL_ORDER } from "./inbox-labels.mjs";
 import { scenarioForPrompt } from "./scenarios.mjs";
@@ -936,7 +937,8 @@ function describeThread(thread, { labels, identities, outreach }) {
     threadKey: thread.threadKey,
     accountId: thread.accountId,
     accountLabel: labels.get(thread.accountId) ?? null,
-    accountIdentity: identities.get(thread.accountId)?.name ?? null,
+    // Ім'я профілю, за стандартом таску 6f6b200a з лідгеном: «Susana Alvarez · Марко».
+    accountIdentity: identities.get(thread.accountId)?.name ? accountLabel({ id: thread.accountId, label: labels.get(thread.accountId) }, "", identities.get(thread.accountId).name) : null,
     participant: thread.participant,
     lastMessage: thread.lastMessage,
     messageCount: thread.messageCount,
@@ -1045,7 +1047,7 @@ async function homeView(campaigns, writer) {
   const live = described.filter((account) => !retiredAccount(account));
   const retiredIds = new Set(described.filter(retiredAccount).map((account) => account.id));
   const ids = live.map((account) => account.id);
-  const names = new Map(described.map((account) => [account.id, account.identity?.name || account.label || "акаунт"]));
+  const names = new Map(described.map((account) => [account.id, accountLabel(account, "акаунт", account.identity?.name || account.label || "акаунт")]));
 
   // Розмови читаються один раз, і воронка перших повідомлень іде поруч з ними, а не після них.
   const threadsAsked = listThreads();
@@ -1335,7 +1337,10 @@ const RECHECK_REFUSALS = {
   expired: "Посилання застаріло — дочекайся наступного повідомлення в групі."
 };
 
-export async function handleWarmupApi({ request, response, url, sendJson, readJson, campaigns: campaignStore, writer = null, network = null, onReply = null, onNetwork = null, onTrouble = null, inboxLabels = null, replyDrafts = null, mayWriteAs = null }) {
+export async function handleWarmupApi({ request, response, url, sendJson, readJson, campaigns: campaignStore, writer = null, network = null, onReply = null, onNetwork = null, onTrouble = null, inboxLabels = null, replyDrafts = null, mayWriteAs = null, seesAccount = null }) {
+  // `seesAccount(accountId)` (таск 6f6b200a): чи бачить той, хто просить, цей акаунт. Лідген бачить лише свої,
+  // адмін усі або, з перемикачем «Мої», лише свої. Без нього (тести, агент) видно все.
+  const sees = (accountId) => !seesAccount || seesAccount(String(accountId || ""));
   // `mayWriteAs(accountId)`: чи може той, хто просить, писати від імені цього акаунта
   // (warmup/account-owner.mjs). Сервер передає його завжди; без нього (прямі виклики в
   // тестах цього модуля) обмеження немає.
@@ -1745,7 +1750,10 @@ export async function handleWarmupApi({ request, response, url, sendJson, readJs
         .map(describe)
         .filter((profile) => (platform === "all" ? true : profile.platform === platform))
         .filter((profile) => (showExcluded ? profile.account?.phase === "excluded" : profile.account?.phase !== "excluded"))
-        .filter((profile) => (search ? profile.name.toLowerCase().includes(search) : true));
+        .filter((profile) => (search ? profile.name.toLowerCase().includes(search) : true))
+        // Лише свої акаунти: профіль Anty без акаунта (ще не на прогріві) теж нічий, його бачить і запускає адмін.
+        .filter((profile) => (seesAccount ? Boolean(profile.account && sees(profile.account.id)) : true))
+        .map((profile) => (profile.account ? { ...profile, accountName: accountLabel({ id: profile.account.id, label: profile.name }) } : profile));
 
       const counts = { all: 0, excluded: 0 };
       for (const row of profileRows) {
@@ -1860,7 +1868,7 @@ export async function handleWarmupApi({ request, response, url, sendJson, readJs
       let query = anty.from("wl_accounts").select("*");
       if (status && status !== "all") query = query.eq("status", status);
       if (search) query = query.or(`label.ilike.*${search}*,login.ilike.*${search}*`);
-      const rows = await query.order("created_at", { ascending: false }).rows();
+      const rows = (await query.order("created_at", { ascending: false }).rows()).filter((row) => sees(row.id));
 
       sendJson(response, 200, {
         success: true,
@@ -2874,9 +2882,9 @@ export async function handleWarmupApi({ request, response, url, sendJson, readJs
       // Named columns rather than `*`: this answer is assembled field by field
       // so nothing leaks today, but the next route copied from this one will
       // return whatever it selected, and `wl_accounts` holds a password cipher.
-      const rows = await anty.from("wl_accounts")
+      const rows = (await anty.from("wl_accounts")
         .select("id,label,login,status,health,profile_remote_id")
-        .neq("status", "excluded").rows();
+        .neq("status", "excluded").rows()).filter((account) => sees(account.id));
       const accounts = await Promise.all(rows.map(async (account) => {
         const allowance = await connectAllowance(account);
         const waiting = await anty.from("wl_outreach").select("id")
@@ -2892,7 +2900,8 @@ export async function handleWarmupApi({ request, response, url, sendJson, readJs
         const notesAllowed = Boolean(strategy) && noteAllowedOnDay(strategy, allowance.day);
         return {
           id: account.id,
-          label: account.label,
+          label: accountLabel(account, "", account.label),
+          antyLabel: account.label,
           login: account.login,
           status: account.status,
           health: account.health,
@@ -2973,7 +2982,7 @@ export async function handleWarmupApi({ request, response, url, sendJson, readJs
       const accountIds = [...new Set([...found, ...story, ...accepted].map((row) => row.accountId || row.meta?.accountId).filter(Boolean))];
       const labels = new Map((accountIds.length
         ? await anty.from("wl_accounts").select("id,label,login").in("id", accountIds).rows()
-        : []).map((row) => [row.id, row.login?.trim() || row.label || ""]));
+        : []).map((row) => [row.id, accountLabel(row, "")]));
       const messages = found.map((message) => ({ ...message, accountLabel: labels.get(message.accountId) || null }));
 
       const invite = await inviteView(outreach, events);
@@ -3296,12 +3305,13 @@ export async function handleWarmupApi({ request, response, url, sendJson, readJs
       // Everything first, then the filter: the per-account summary has to keep
       // saying how much an account holds in total while the list above it shows
       // only what is unread. Filtering first would make the two disagree.
-      const held = await listThreads({ accountId });
+      const held = (await listThreads({ accountId })).filter((thread) => sees(thread.accountId));
       const threads = unreadOnly ? held.filter((thread) => thread.unread) : held;
 
-      const accounts = await anty.from("wl_accounts").select("id,label,status,health,health_changed_at").rows();
+      const accounts = (await anty.from("wl_accounts").select("id,label,status,health,health_changed_at").rows()).filter((account) => sees(account.id));
       const [identities, outreach] = await Promise.all([loginIdentities(), outreachFor(threads)]);
       const healthOf = new Map(accounts.map((account) => [account.id, account]));
+      // Назва за стандартом «Ім'я профілю · лідген» (таск 6f6b200a); технічна назва Anty лишається в деталях акаунта.
       const labels = new Map(accounts.map((account) => [account.id, account.label]));
       const retired = new Set(accounts.filter(retiredAccount).map((account) => account.id));
 
@@ -3315,7 +3325,7 @@ export async function handleWarmupApi({ request, response, url, sendJson, readJs
         accounts: (accountId ? summarizeAccounts(held) : withQuietAccounts(summarizeAccounts(held), accounts)).map((account) => ({
           ...account,
           label: labels.get(account.accountId) ?? null,
-          identity: identities.get(account.accountId)?.name ?? null,
+          identity: identities.get(account.accountId)?.name ? accountLabel({ id: account.accountId }, "", identities.get(account.accountId).name) : null,
           // Blocked or excluded: shown apart, quietly, at the end.
           retired: retired.has(account.accountId),
           // «Потрібен вхід» чи капча (таск b0eb7c3a): Workspace попереджає лідгена, що акаунт не читається.

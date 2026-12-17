@@ -7,6 +7,7 @@
 // той самий запит, що посилання «Я увійшов» з Telegram-групи (login.recheck_requested з nonce):
 // вартовий забирає його за хвилину й відповідає login.recheck_done.
 
+import { accountLabel } from "../warmup/account-names.mjs";
 import { randomBytes } from "node:crypto";
 
 import { anty } from "../warmup/db.mjs";
@@ -59,7 +60,8 @@ export async function accountAlerts({ viewerId, admin, leadgens }) {
     return {
       id: account.id,
       label: account.label,
-      identity: identities.get?.(account.id)?.name || null,
+      // «Ім'я профілю · лідген» (таск 6f6b200a), а в дужках назва профілю Anty: її шукають, щоб увійти.
+      identity: identities.get?.(account.id)?.name ? accountLabel(account) : null,
       health: account.health,
       note: account.health_note || "",
       since: account.health_changed_at || null,

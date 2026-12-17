@@ -188,6 +188,24 @@ test("таск 88192844, правка судді: папка «лише для �
   assert.equal(plain.contact.id, id(2));
 });
 
+test("таск 6f6b200a: лідген бачить у «Нових» лише друзів своїх акаунтів; друг чужого акаунта не з'являється і в папці", async () => {
+  const mineOnly = (accountId) => accountId === "acc-other";
+  const seen = [];
+  let skip = [];
+  for (let step = 0; step < 6; step += 1) {
+    const answer = await nextContact({ folderId: FOLDER, cursor: 0, skip, decisions, emailed, accountVisible: mineOnly });
+    if (!answer.contact) break;
+    assert.notEqual(answer.phase, "friends", "своїх друзів у цього лідгена немає");
+    seen.push(answer.contact.id);
+    skip = [...skip, answer.contact.id];
+  }
+  assert.ok(!seen.includes(id(2)), "друг акаунта Profile 48 (не його) не показується");
+  assert.ok(seen.includes(id(1)), "звичайні люди папки лишаються");
+  const owner = await nextContact({ folderId: FOLDER, cursor: 0, skip: [], decisions, emailed, accountVisible: (accountId) => accountId === "acc-1" });
+  assert.equal(owner.phase, "friends");
+  assert.equal(owner.contact.id, id(2), "лідген акаунта бачить свого друга першим");
+});
+
 /* Правка судді 04.12 (таск 18778c2c): наступна картка не чекає на перечитування розмов і історії CRM. */
 
 const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
