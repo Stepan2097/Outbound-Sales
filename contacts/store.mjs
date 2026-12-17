@@ -193,8 +193,20 @@ export async function readContact(id, { cacheScope, fresh = false } = {}) {
   // handed to Postgres, which would reply with a type error about a table the
   // person reading it has never heard of.
   if (!id || !UUID.test(id)) return null;
-  return reads.read(cacheKey(cacheScope, "contact", id), { ttl: 30000, fresh, tags: [`contact:${id}`] },
+  const row = await reads.read(cacheKey(cacheScope, "contact", id), { ttl: 30000, fresh, tags: [`contact:${id}`] },
     () => crm.from("contacts").select(CONTACT_COLUMNS).eq("id", id).maybeSingle());
+  return withPersonLinkedin(row);
+}
+
+/**
+ * У базі агенцій поле linkedin тримає сторінку компанії, а писати можна лише людині (таск f61f7f8b).
+ * Знайдений профіль людини лежить у custom_fields.linkedin_person, бо наявні поля контакта не чіпаємо:
+ * тут він стає linkedin, а сторінка компанії йде в companyLinkedin.
+ */
+export function withPersonLinkedin(row) {
+  const person = String(row?.custom_fields?.linkedin_person || "").trim();
+  if (!row || !/^https:\/\/(www\.)?linkedin\.com\/in\//i.test(person) || /linkedin\.com\/in\//i.test(row.linkedin || "")) return row;
+  return { ...row, linkedin: person, companyLinkedin: row.linkedin || "" };
 }
 
 /**
@@ -210,6 +222,7 @@ export function contactAsProspect(contact = {}) {
     location: contact.country || "",
     website: contact.website || "",
     linkedin: contact.linkedin || "",
+    ...(contact.companyLinkedin ? { companyLinkedin: contact.companyLinkedin } : {}),
     email: contact.email || "",
     phone: contact.phone || "",
     telegram: contact.telegram || "",
