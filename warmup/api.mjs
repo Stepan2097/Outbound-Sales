@@ -67,6 +67,9 @@ import { reassignBlockedAccount } from "./reassign.mjs";
 
 const AGENT_SESSION_MAX_MS = 2 * 60 * 60 * 1000;
 
+/** Скільки людей за раз ставить «Запити в друзі» пачкою (таск 71e65fa0). */
+export const INVITE_BATCH_MAX = 50;
+
 function fail(response, sendJson, status, error) {
   sendJson(response, status, { success: false, error });
   return true;
@@ -3040,6 +3043,8 @@ export async function handleWarmupApi({ request, response, url, sendJson, readJs
       const body = await readJson(request);
       if (!body) return fail(response, sendJson, 400, "Некоректне тіло JSON");
       if (!body.crmContactId) return fail(response, sendJson, 400, "Який контакт?");
+      // Запит у друзі йде від імені акаунта: лише його лідген чи адмін (таск 71e65fa0).
+      if (body.accountId && mayWriteAs && !mayWriteAs(String(body.accountId))) return fail(response, sendJson, 403, FOREIGN_ACCOUNT_WRITE);
 
       const account = body.accountId ? await loadAccount(String(body.accountId)) : null;
       if (!account) return fail(response, sendJson, 404, "Акаунт не знайдено");
@@ -3081,6 +3086,54 @@ export async function handleWarmupApi({ request, response, url, sendJson, readJs
         success: true,
         invite: await inviteView(row, await inviteEvents(lead.id)),
         connectsLeft: allowance.blocked ? 0 : Math.max(0, (allowance.quota || 0) - (allowance.spent || 0))
+      });
+      return true;
+    }
+
+    // «Запити в друзі» пачкою (Марко 17.12, таск 71e65fa0): люди з папки стають у чергу запитів
+    // акаунта. Агент надсилає їх у вікні сесій у межах денної квоти прогріву, як і поодинокі;
+    // тут нічого не збагачується і не надсилається. Хто вже в аутрічі чи без LinkedIn, пропускається.
+    if (method === "POST" && path === "/invites/batch") {
+      const body = await readJson(request);
+      if (!body) return fail(response, sendJson, 400, "Некоректне тіло JSON");
+      const accountId = String(body.accountId || "");
+      const ids = [...new Set((Array.isArray(body.crmContactIds) ? body.crmContactIds : []).map((id) => String(id || "")).filter(Boolean))];
+      if (!accountId) return fail(response, sendJson, 400, "Оберіть акаунт");
+      if (!ids.length) return fail(response, sendJson, 400, "Оберіть людей");
+      if (ids.length > INVITE_BATCH_MAX) return fail(response, sendJson, 400, `За раз до ${INVITE_BATCH_MAX} людей`);
+      if (mayWriteAs && !mayWriteAs(accountId)) return fail(response, sendJson, 403, FOREIGN_ACCOUNT_WRITE);
+      const account = await loadAccount(accountId);
+      if (!account) return fail(response, sendJson, 404, "Акаунт не знайдено");
+      if (account.status === "excluded") return fail(response, sendJson, 409, "Цей акаунт виключено з прогріву, запити з нього не йдуть.");
+
+      const result = { queued: [], already: [], noLinkedin: [], gone: [], failed: [] };
+      for (const id of ids) {
+        let lead;
+        try {
+          lead = await leadById(id);
+        } catch (error) {
+          result.failed.push({ id, error: crmError(error) });
+          continue;
+        }
+        if (!lead) { result.gone.push(id); continue; }
+        if (!lead.linkedin) { result.noLinkedin.push(id); continue; }
+        if (await outreachForContact(lead.id).catch(() => null)) { result.already.push(id); continue; }
+        try {
+          await requestInvite({ account, lead, note: "", requestedBy: request.auth?.profile?.email || "" });
+          result.queued.push(id);
+        } catch (error) {
+          if (error instanceof RestError && error.code === "23505") { result.already.push(id); continue; }
+          result.failed.push({ id, error: error?.message || "не вдалося" });
+        }
+      }
+      const allowance = await connectAllowance(account);
+      const waiting = await anty.from("wl_outreach").select("id").eq("account_id", account.id).eq("status", WAITING_STATUS).count();
+      sendJson(response, 200, {
+        success: true,
+        queued: result.queued.length, already: result.already.length, noLinkedin: result.noLinkedin.length,
+        gone: result.gone.length, failed: result.failed.length, failures: result.failed.slice(0, 5),
+        connectsLeft: allowance.blocked ? 0 : Math.max(0, (allowance.quota || 0) - (allowance.spent || 0)),
+        blocked: Boolean(allowance.blocked), waiting, window: windowLabel()
       });
       return true;
     }

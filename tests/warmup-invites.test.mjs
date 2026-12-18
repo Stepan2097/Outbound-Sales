@@ -192,9 +192,10 @@ function startedForDay(day) {
   return started.toISOString();
 }
 
-async function call({ method, path, body = null, auth = "seller@example.com" }) {
+async function call({ method, path, body = null, auth = "seller@example.com", mayWriteAs = null }) {
   let captured = null;
   await handleWarmupApi({
+    mayWriteAs,
     request: { method, headers: {}, auth: { profile: { email: auth } } },
     response: {},
     url: new URL(`http://127.0.0.1${path}`),
@@ -1210,4 +1211,43 @@ test("a note waiting for a permitted day does not consume today's folder or sche
   const later = await heldCounts(["acc-1"], { notesAllowedOf: new Map([["acc-1", true]]) });
   assert.equal(later.waiting.get("acc-1"), 1);
   assert.equal(rows.wl_outreach[0].status, WAITING_STATUS);
+});
+
+
+// ── «Запити в друзі» пачкою (таск 71e65fa0) ──────────────────────────────────
+
+test("a batch from a folder holds each person once, skips the ones without LinkedIn, and spends nothing", async () => {
+  rows.contacts.push(
+    { id: "c-2", name: "Ivan Petrenko", company: "Northwind", position: "CEO", linkedin: "https://linkedin.com/in/ivan", country: "UK" },
+    { id: "c-3", name: "No Link", company: "Nowhere", position: "Owner", linkedin: "", country: "UK" }
+  );
+  const first = await call({ method: "POST", path: "/api/warmup/invites/batch", body: { accountId: "acc-1", crmContactIds: ["c-1", "c-2", "c-3", "c-2"] } });
+  assert.equal(first.status, 200);
+  assert.equal(first.payload.queued, 2);
+  assert.equal(first.payload.noLinkedin, 1);
+  assert.ok(Number.isFinite(first.payload.connectsLeft), "the screen gets today's remaining quota back");
+  assert.deepEqual(rows.wl_outreach.map((row) => row.status), [WAITING_STATUS, WAITING_STATUS]);
+  assert.equal(rows.wl_day_actions.length, 0, "asking spends no quota: the agent sends inside its session");
+  assert.ok(rows.wl_events.every((event) => event.type === "invite.requested"), "nothing but the request is written: no enrichment, no send");
+
+  const again = await call({ method: "POST", path: "/api/warmup/invites/batch", body: { accountId: "acc-1", crmContactIds: ["c-1", "c-2"] } });
+  assert.equal(again.payload.queued, 0);
+  assert.equal(again.payload.already, 2, "a person already in outreach is reported, not queued twice");
+  assert.equal(rows.wl_outreach.length, 2);
+});
+
+test("only the account's lead-gen may queue invitations from it, one by one or in a batch", async () => {
+  const notMine = () => false;
+  const batch = await call({ method: "POST", path: "/api/warmup/invites/batch", body: { accountId: "acc-1", crmContactIds: ["c-1"] }, mayWriteAs: notMine });
+  assert.equal(batch.status, 403);
+  const single = await call({ method: "POST", path: "/api/warmup/invites", body: { accountId: "acc-1", crmContactId: "c-1" }, mayWriteAs: notMine });
+  assert.equal(single.status, 403);
+  assert.equal(rows.wl_outreach.length, 0);
+});
+
+test("a batch is capped, so one click cannot queue a whole folder", async () => {
+  const ids = Array.from({ length: 51 }, (_, index) => `c-${index + 10}`);
+  const answer = await call({ method: "POST", path: "/api/warmup/invites/batch", body: { accountId: "acc-1", crmContactIds: ids } });
+  assert.equal(answer.status, 400);
+  assert.equal(rows.wl_outreach.length, 0);
 });

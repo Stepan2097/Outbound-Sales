@@ -7,6 +7,7 @@
 
 import { api, escapeHtml, refreshIcons } from "../core.js";
 import { openTriage } from "./home-triage.js";
+import { openInvitesStep } from "./invites-step.js";
 
 let gate = null;
 let shown = false;
@@ -14,6 +15,8 @@ let shown = false;
 /** Відкрити «Нові»: конвеєр — або рядок, що спершу розмови, і шлях до них. */
 export async function openNewContacts({ recheck = false } = {}) {
   shown = true;
+  // «Запити в друзі» (таск 71e65fa0): перший крок, над конвеєром; від воріт не залежить.
+  if (!recheck) void openInvitesStep();
   const slot = document.getElementById("triageGate");
   const conveyor = document.getElementById("triageRoot");
   const wasAllowed = !conveyor?.hidden;

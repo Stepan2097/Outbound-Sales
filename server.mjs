@@ -1651,6 +1651,40 @@ async function handleApi(request, response, url) {
         return;
       }
 
+      // «Запити в друзі» (Марко 17.12, таск 71e65fa0): сторінка папки разом зі станом запиту кожної
+      // людини. Лише читання: нічого не збагачує і не ставить, платних кроків тут немає.
+      if (request.method === "GET" && url.pathname === "/api/contacts/invite-step") {
+        const page = await listFolderContacts({
+          cacheScope,
+          folderId: cleanText(url.searchParams.get("folderId") || ""),
+          search: "",
+          limit: clampNumber(url.searchParams.get("limit"), 1, 100, 25),
+          offset: clampNumber(url.searchParams.get("offset"), 0, 100000, 0),
+          queueOrder: false
+        });
+        const ids = (page.contacts || []).map((contact) => String(contact.id));
+        const rows = ids.length && warmupAnty.configured()
+          ? await warmupAnty.from("wl_outreach").select("id,account_id,crm_contact_id,status,created_at").in("crm_contact_id", ids).rows().catch(() => [])
+          : [];
+        const byContact = new Map(rows.map((row) => [String(row.crm_contact_id), row]));
+        const visible = accountSeer(request);
+        sendJson(response, 200, {
+          total: page.total ?? null,
+          offset: page.offset ?? 0,
+          limit: page.limit ?? ids.length,
+          contacts: (page.contacts || []).map((contact) => {
+            const row = byContact.get(String(contact.id));
+            const mine = !row || !visible || visible(row.account_id);
+            return {
+              id: contact.id, name: contact.name || "", position: contact.position || "", company: contact.company || "",
+              linkedin: Boolean(contact.linkedin),
+              invite: row ? { state: inviteStepState(row.status), status: row.status, at: row.created_at, accountId: mine ? row.account_id : null, mine } : null
+            };
+          })
+        });
+        return;
+      }
+
       if (request.method === "GET" && url.pathname === "/api/contacts") {
         sendJson(response, 200, await listFolderContacts({
           cacheScope,
@@ -5215,6 +5249,16 @@ function teamMemberName(profileId) {
  * а з перемикачем «Мої» (заголовок x-accounts-scope: mine) лише свої. null означає «усі»: адмін, агент,
  * локальний запуск без входу.
  */
+/** Стан запиту в друзі словами екрана «Запити в друзі» (таск 71e65fa0). */
+function inviteStepState(status) {
+  if (status === "waiting" || status === "queued") return "queued";
+  if (status === "pending") return "sent";
+  if (status === "accepted" || status === "connected") return "accepted";
+  if (status === "declined") return "declined";
+  if (status === "withdrawn") return "expired";
+  return "other";
+}
+
 function accountSeer(request) {
   const profile = request?.auth?.profile;
   if (!profile?.id) return null;

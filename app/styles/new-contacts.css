@@ -11,3 +11,22 @@
 .triage-gate b { color: var(--ink); }
 .triage-allowance { margin: 0 0 var(--sp-3); color: var(--muted); font-size: 13px; }
 .triage-allowance b { color: var(--ink); font-variant-numeric: tabular-nums; }
+
+/* «Запити в друзі» (таск 71e65fa0). */
+#invitesStep { margin-bottom: 12px; }
+.invites-step-toggle { display: inline-flex; align-items: center; gap: 8px; background: none; border: 0; padding: 6px 0; color: inherit; font: inherit; font-weight: 600; cursor: pointer; }
+.invites-step { display: flex; flex-direction: column; gap: 10px; padding: 12px 14px; }
+.invites-step-head p { margin: 2px 0 0; font-size: 13px; opacity: 0.8; }
+.invites-step-controls { display: flex; flex-wrap: wrap; gap: 10px 16px; align-items: flex-end; }
+.invites-step-controls label { display: flex; flex-direction: column; gap: 4px; font-size: 12px; min-width: 0; }
+.invites-step-controls select { max-width: 280px; }
+.invites-step-quota { font-size: 13px; padding-bottom: 6px; }
+.invites-step-quota.is-warn { color: var(--amber, #c58a1d); }
+.invites-step-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 2px; max-height: 420px; overflow-y: auto; }
+.invites-step-row { display: grid; grid-template-columns: 20px minmax(0, 1fr) auto; gap: 10px; align-items: center; padding: 6px 4px; border-bottom: 1px solid rgba(127, 127, 127, 0.15); }
+.invites-step-person { display: flex; flex-direction: column; min-width: 0; font-size: 13px; }
+.invites-step-person span { opacity: 0.75; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.invites-step-foot { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+.invites-step-pages { display: inline-flex; gap: 8px; align-items: center; font-size: 13px; margin-left: auto; }
+.invites-step-empty { margin: 0; font-size: 13px; opacity: 0.8; }
+.invites-step-empty.is-error { color: var(--red, #d9534f); opacity: 1; }
