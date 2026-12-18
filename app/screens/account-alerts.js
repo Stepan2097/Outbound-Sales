@@ -98,10 +98,7 @@ function render() {
       <p class="account-alert-head"><b>${escapeHtml(name || "Акаунт")}</b> — ${escapeHtml(what)}${account.since ? (read ? ` (з ${escapeHtml(day(account.since))})` : ` з ${escapeHtml(day(account.since))}`) : ""}. Нові повідомлення з нього не підтягуються, відповіді з нього не йдуть.</p>
       ${stepsHtml(account)}
       ${recheckHtml(account)}
-      <div class="account-alert-actions">
-        <button type="button" class="primary-button" data-alerts-recheck="${escapeAttr(account.id)}" ${alerts.busy === account.id || waiting(account) ? "disabled" : ""}><i data-lucide="refresh-cw"></i><span>${waiting(account) ? "Перевіряю…" : "Перевірити вхід"}</span></button>
-        <button type="button" class="text-button" data-alerts-dismiss="${escapeAttr(account.id)}" ${alerts.busy === account.id ? "disabled" : ""} title="Більше не показувати мені це сповіщення про цей акаунт. Нова проблема з ним з'явиться знову."><i data-lucide="bell-off"></i><span>Закрити назавжди</span></button>
-      </div>
+      <button type="button" class="primary-button" data-alerts-recheck="${escapeAttr(account.id)}" ${alerts.busy === account.id || waiting(account) ? "disabled" : ""}><i data-lucide="refresh-cw"></i><span>${waiting(account) ? "Перевіряю…" : "Перевірити вхід"}</span></button>
     </li>`;
   }).join("");
   const title = !count ? "Сповіщення" : allGood ? "Вхід відновлено" : count === 1 ? "Акаунт потребує уваги" : "Акаунти потребують уваги";
@@ -110,7 +107,7 @@ function render() {
     </button>`;
   const layer = panelHost();
   layer.innerHTML = alerts.open ? `<section class="account-alerts-panel" role="dialog" aria-label="${escapeAttr(title)}">
-      <header><h2>${escapeHtml(title)}</h2><button type="button" class="icon-button" data-alerts="toggle" aria-label="Закрити"><i data-lucide="x"></i></button></header>
+      <header><h2>${escapeHtml(title)}</h2><button type="button" class="icon-button" data-alerts="close" aria-label="Закрити" title="Закрити: ці сповіщення більше не з'являться, нова проблема акаунта з'явиться знову"><i data-lucide="x"></i></button></header>
       ${alerts.notice ? `<p class="account-alert-state is-bad">${escapeHtml(alerts.notice)}</p>` : ""}
       ${count ? `<ul>${items}</ul>` : '<p class="account-alerts-empty">Усі акаунти LinkedIn працюють. Тут з\'явиться акаунт, який чекає на тебе: вхід, капча.</p>'}
     </section>` : "";
@@ -118,20 +115,27 @@ function render() {
   refreshIcons(layer);
 }
 
-// «Закрити назавжди» (таск 9cb501bf): сервер запам'ятовує в базі, і сповіщення не повертається ні
-// після перезавантаження, ні після нового входу, доки в акаунта не з'явиться нова проблема.
-async function dismiss(accountId) {
-  alerts.busy = accountId;
+// Хрестик ✕ закриває назавжди (Павло 18.12, таск 9cb501bf: «має бути можливість раз і на завжди закрити
+// сповіщення» · «це мав бути просто хрестик»). Сервер запам'ятовує в базі кожне показане сповіщення,
+// і воно не повертається ні після перезавантаження, ні після нового входу, доки в акаунта не з'явиться
+// нова проблема. «Вхід є» після перевірки просто позначається баченим.
+async function closeForGood() {
+  const shown = shownAlerts();
+  alerts.open = false;
   alerts.notice = "";
+  for (const account of shown.filter((row) => row.recovered)) markSeen(account);
+  const waitingOnes = shown.filter((row) => !row.recovered);
+  alerts.list = alerts.list.filter((row) => !waitingOnes.includes(row));
   render();
-  try {
-    await api("/api/account-alerts/dismiss", { method: "POST", body: JSON.stringify({ accountId }) });
-    alerts.list = alerts.list.filter((account) => account.id !== accountId);
-  } catch (error) {
-    alerts.notice = error?.message || "Не вдалося закрити сповіщення.";
-  }
-  alerts.busy = "";
+  const failed = (await Promise.all(waitingOnes.map((account) => api("/api/account-alerts/dismiss", { method: "POST", body: JSON.stringify({ accountId: account.id }) })
+    .then(() => null, (error) => error?.message || "Не вдалося закрити сповіщення.")))).filter(Boolean);
   await loadAlerts();
+  if (failed.length) {
+    // Не запам'яталось — кажемо, а не даємо сповіщенню мовчки повернутись при наступному оновленні.
+    alerts.notice = `${failed[0]} Закрий ще раз.`;
+    alerts.open = true;
+    render();
+  }
 }
 
 async function recheck(accountId) {
@@ -148,18 +152,18 @@ async function recheck(accountId) {
 }
 
 document.addEventListener("click", (event) => {
-  const target = event.target.closest?.(":is(#accountAlerts, #accountAlertsPanel) :is([data-alerts], [data-alerts-recheck], [data-alerts-dismiss], [data-alerts-seen])");
+  const target = event.target.closest?.(":is(#accountAlerts, #accountAlertsPanel) :is([data-alerts], [data-alerts-recheck], [data-alerts-seen])");
   if (!target) {
     if (alerts.open && !event.target.closest?.("#accountAlerts, #accountAlertsPanel")) { alerts.open = false; render(); }
     return;
   }
   if (target.dataset.alertsRecheck) return void recheck(target.dataset.alertsRecheck);
-  if (target.dataset.alertsDismiss) return void dismiss(target.dataset.alertsDismiss);
   if (target.dataset.alertsSeen) {
     const account = alerts.list.find((row) => row.id === target.dataset.alertsSeen);
     if (account) markSeen(account);
     return render();
   }
+  if (target.dataset.alerts === "close") return void closeForGood();
   alerts.open = !alerts.open;
   render();
 });

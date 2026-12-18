@@ -73,7 +73,10 @@ test("закрите назавжди сповіщення не повертає
   assert.deepEqual(notDismissed([{ ...captcha, health: "needs_login", health_changed_at: "2026-12-20T10:00:00Z" }], closed, "u1").map((a) => a.id), ["a1"], "нова проблема показується");
   assert.deepEqual(notDismissed([{ ...captcha, health_changed_at: "2026-12-20T10:00:00Z" }], closed, "u1").map((a) => a.id), ["a1"], "та сама капча вдруге показується");
   const ui = readFileSync(new URL("../app/screens/account-alerts.js", import.meta.url), "utf8");
-  assert.match(ui, /data-alerts-dismiss/);
+  // Повернення 18.12 «це мав бути просто хрестик»: закриває сам ✕, окремої кнопки немає.
+  assert.match(ui, /data-alerts="close" aria-label="Закрити"/);
+  assert.doesNotMatch(ui, /Закрити назавжди<|data-alerts-dismiss/);
+  assert.match(ui, /dataset\.alerts === "close"\) return void closeForGood\(\)/);
   assert.match(ui, /\/api\/account-alerts\/dismiss/);
   assert.match(readFileSync(new URL("../server.mjs", import.meta.url), "utf8"), /dismissAlert\(/);
 });
