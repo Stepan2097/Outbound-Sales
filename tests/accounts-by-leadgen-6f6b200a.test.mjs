@@ -58,3 +58,13 @@ test("клієнт: перемикач «Мої / Усі» шле заголов
   assert.match(assign, /node\.hidden = user\?\.role !== "admin";/);
   assert.match(assign, /\/api\/today\/leadgens/);
 });
+
+test("the first request after a restart waits for the account names, so no screen caches «login · лідген»", async () => {
+  const { readFileSync } = await import("node:fs");
+  const server = readFileSync(new URL("../server.mjs", import.meta.url), "utf8");
+  const wait = server.indexOf("await accountNamesReady()");
+  assert.ok(wait > 0, "awaited in the request handler");
+  for (const route of ['url.pathname === "/api/warmup" ||', 'url.pathname === "/api/today" ||', 'url.pathname.startsWith("/api/triage/")']) {
+    assert.ok(server.indexOf(route) > wait, `${route} comes after the wait`);
+  }
+});

@@ -1452,6 +1452,7 @@ async function handleApi(request, response, url) {
 
   // LinkedIn warm-up. Its own modules, its own Anty database, mounted behind
   // the workspace sign-in the rest of the app already enforces.
+  if (/^\/api\/(today|warmup|triage|accounts)(\/|$)/.test(url.pathname)) await accountNamesReady();
   if (url.pathname === "/api/warmup" || url.pathname.startsWith("/api/warmup/")) {
     const tap = workTap(request, url, sendJson);
     const handled = await handleWarmupApi({
@@ -5225,6 +5226,18 @@ async function linkedinSendsAround(date, entries, inbox = null) {
 
 const accountNames = { identities: new Map(), emails: new Map(), at: 0, busy: false };
 const namesStale = () => !accountNames.busy && Date.now() - accountNames.at > 5 * 60_000;
+
+/**
+ * Перший запит після старту чекає на назви акаунтів (таск 6f6b200a): інакше «Сьогодні» й «Розмови»
+ * запам'ятовували в кеші відповіді технічні назви («login · лідген») до наступного перечитування.
+ * Далі назви освіжаються у фоні, раз на 5 хвилин.
+ */
+let accountNamesFirst = null;
+function accountNamesReady() {
+  if (accountNames.at) return null;
+  accountNamesFirst ||= refreshAccountNames();
+  return accountNamesFirst;
+}
 
 async function refreshAccountNames() {
   accountNames.busy = true;
