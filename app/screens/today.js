@@ -18,6 +18,7 @@ import { api, escapeAttr, escapeHtml, keepScroll, onScreen, refreshIcons, uaPlur
 import { getCacheScope, onCacheReset, recallScreen, rememberScreen } from "../cache.js";
 import { connectInboxWork, renderWarmupInbox, warmupAccountsNeedingPerson, warmupThreadAiLabel, warmupThreadTotal, showWarmupInboxThread, warmupGoesOutText, warmupMessageHtml, warmupProfileUrl } from "./inbox.js";
 import { showContactCard } from "./contacts.js";
+import { warmupState } from "./warmup-accounts.js";
 import { createCampaignFor } from "./lead-campaigns.js";
 import { leaveNewContacts, openNewContacts } from "./new-contacts.js";
 
@@ -1386,9 +1387,11 @@ function render() {
             ? `<button type="button" data-today="import-toggle">До пінгів</button>`
             : `<button type="button" class="icon-button" data-today="import-toggle" title="Відкриті діалоги з 01.08 — підтягнути в пінги" aria-label="Відкриті діалоги з 01.08"><i data-lucide="history"></i></button>`) : ""}
           ${draftUsageHtml()}
+          ${threads ? "" : `<button type="button" class="icon-button ${today.askOpen ? "active" : ""}" data-today="ask-toggle" title="Оновити розмови зараз: агент прочитає нові повідомлення акаунта, навіть увечері" aria-label="Оновити розмови зараз" aria-expanded="${Boolean(today.askOpen)}"><i data-lucide="inbox"></i></button>`}
           <button type="button" class="icon-button" data-today="reload" title="Оновити" aria-label="Оновити"><i data-lucide="refresh-cw"></i></button>
         </div>
       </header>
+      ${threads ? "" : askHtml()}
       ${accountAlertsHtml()}
       ${today.helpOpen ? helpHtml() : ""}
       ${today.stepsOpen ? stepsHtml() : ""}
@@ -1500,6 +1503,63 @@ document.addEventListener("input", (event) => {
   }
 });
 
+// «Оновити розмови зараз» (Марко 18.12, таск 0559f441): скриньку акаунтів агент читає
+// лише у вікні 08:00–20:00, тож вечірня відповідь ліда до ранку тут не з'являлась.
+// Людина просить прочитати скриньку одного акаунта зараз; сесія коротка, лише читає й
+// надсилає погоджене, з тими самими запобіжниками, що й позачергова.
+const ASK_RELOAD_MS = 6 * 60_000;
+let askAccountRows = [];
+
+function askAccounts() {
+  const rows = askAccountRows.length ? askAccountRows : (warmupState.inbox?.accounts || []);
+  return rows.filter((row) => row.accountId && !row.retired);
+}
+
+async function loadAskAccounts() {
+  try {
+    const payload = await api("/api/warmup/inbox");
+    askAccountRows = Array.isArray(payload?.accounts) ? payload.accounts : [];
+  } catch {
+    askAccountRows = [];
+  }
+}
+
+function askHtml() {
+  if (!today.askOpen) return "";
+  const rows = askAccounts();
+  const list = rows.length
+    ? rows.map((row) => `<button type="button" class="inbox-chip" data-today="ask" data-account="${escapeAttr(row.accountId)}" ${today.askBusy ? "disabled" : ""}><span class="inbox-chip-name">${escapeHtml(row.identity || row.label || "акаунт")}</span></button>`).join("")
+    : `<span class="today-ask-empty">Акаунтів, з яких ти пишеш, тут немає.</span>`;
+  return `<div class="today-ask" role="group" aria-label="Оновити розмови зараз">
+    <p class="today-ask-lead">Оновити розмови зараз: агент відкриє акаунт, прочитає нові повідомлення й надішле погоджене. Працює й увечері, не частіше ніж раз на 5 хвилин.</p>
+    <div class="inbox-accounts">${list}</div>
+    ${today.askNote ? `<p class="today-notice ${today.askTone || ""}" role="status">${escapeHtml(today.askNote)}</p>` : ""}
+  </div>`;
+}
+
+async function askRefresh(accountId) {
+  if (!accountId || today.askBusy) return;
+  const name = askAccounts().find((row) => row.accountId === accountId);
+  const label = name?.identity || name?.label || "акаунт";
+  today.askBusy = true;
+  render();
+  try {
+    const answer = await api("/api/warmup/inbox/refresh", { method: "POST", body: JSON.stringify({ accountId }) });
+    const at = answer?.expectedAt ? new Date(answer.expectedAt).toLocaleTimeString("uk-UA", { hour: "2-digit", minute: "2-digit" }) : "";
+    today.askNote = answer?.already
+      ? `${label}: уже попросили, агент відкриє акаунт найближчим часом.`
+      : `${label}: агент відкриє акаунт${answer?.behind ? ` після ${answer.behind}` : ""}${at ? ` приблизно до ${at}` : " за кілька хвилин"}. Нові повідомлення з'являться тут самі.`;
+    today.askTone = "is-ok";
+    setTimeout(() => openToday({ keepSelection: true }), ASK_RELOAD_MS);
+  } catch (error) {
+    today.askNote = `${label}: ${error?.message || "не вдалося попросити оновлення."}`;
+    today.askTone = "is-error";
+  } finally {
+    today.askBusy = false;
+    render();
+  }
+}
+
 document.addEventListener("click", (event) => {
   const target = event.target.closest?.("#todayRoot [data-today]");
   if (!target) return;
@@ -1509,6 +1569,12 @@ document.addEventListener("click", (event) => {
     if (inboxMode === "all") document.getElementById("warmupInboxRefreshBtn")?.click();
     return void openToday({ keepSelection: true });
   }
+  if (act === "ask-toggle") {
+    today.askOpen = !today.askOpen;
+    if (today.askOpen && !askAccounts().length) return void loadAskAccounts().then(render);
+    return render();
+  }
+  if (act === "ask") return void askRefresh(target.dataset.account || "");
   if (act === "account") {
     today.account = target.dataset.account || "";
     return render();

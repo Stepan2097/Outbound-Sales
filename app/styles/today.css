@@ -411,3 +411,9 @@
 
 /* Частка чернеток без правок (таск dae44e78). */
 .today-usage { color: var(--muted); font-size: 12px; white-space: nowrap; font-variant-numeric: tabular-nums; }
+
+/* «Оновити розмови зараз» (таск 0559f441). */
+.today-ask { display: flex; flex-direction: column; gap: 8px; padding: 10px 12px; margin: 0 0 10px; border: 1px solid var(--line, rgba(127,127,127,0.25)); border-radius: 10px; }
+.today-ask-lead { margin: 0; font-size: 13px; }
+.today-ask-empty { font-size: 13px; opacity: 0.8; }
+.today-notice.is-ok { color: inherit; }

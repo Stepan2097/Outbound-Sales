@@ -59,6 +59,8 @@ test("outside the window with nothing asked the answer is still idle: warming st
 test("the inbox screen has the button and the server has the route, behind the write check", () => {
   const html = readFileSync(new URL("../app/index.html", import.meta.url), "utf8");
   assert.match(html, /id="warmupInboxAskBtn"[^>]*>.*Оновити розмови зараз/s);
+  const work = readFileSync(new URL("../app/screens/today.js", import.meta.url), "utf8");
+  assert.ok(work.includes('data-today="ask-toggle"') && work.includes('"/api/warmup/inbox/refresh"'), "the visible «Розмови LinkedIn» screen has the button too");
   const api = readFileSync(new URL("../warmup/api.mjs", import.meta.url), "utf8");
   const route = api.slice(api.indexOf('path === "/inbox/refresh"'), api.indexOf("// Чернетка відповіді (02.12"));
   assert.ok(route.includes("mayWriteAs(accountId)"), "only the account's lead-gen or an admin");
