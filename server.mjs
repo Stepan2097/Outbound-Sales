@@ -28,7 +28,7 @@ import { emptyLedger, frameSendEntry, frameTable, normalizeLedger, recordFrameSe
 import { LINKEDIN_POSTS_ACTOR, SIGNAL_MODEL, SIGNAL_WINDOW_DAYS, collectSignals, postsToSignals, productKind } from "./triage/account-signals.mjs";
 import { GOOD_REPLY_LABELS, coldReplyTelegram, coldReplyText, digestDue, digestText, freshReplies, leadgenTelegram, replyText, troubleText } from "./triage/leadgen-notify.mjs";
 import { readWindow, reportRange, REPORT_PERIODS, teamReport } from "./triage/team-report.mjs";
-import { accountAlerts, requestRecheck } from "./triage/account-alerts.mjs";
+import { accountAlerts, dismissAlert, requestRecheck } from "./triage/account-alerts.mjs";
 import { leadsAccount } from "./warmup/account-owner.mjs";
 import { addSendsToDays, contactKeyOf, contactWork, dayActivity, dayOf, daysAround, leadgenDay, linkedinSends, logWork, useWorkLog, withLeadgenDay, withLinkedinSends, workEntries, workUsers } from "./triage/work-log.mjs";
 import { checkEmail } from "./contacts/email-check.mjs";
@@ -2159,7 +2159,7 @@ async function handleApi(request, response, url) {
   }
 
   // Сповіщення лідгену у верхньому куті (таск 4e97fa87): акаунти, що чекають людину, і «Перевірити вхід».
-  if (url.pathname === "/api/account-alerts" || url.pathname === "/api/account-alerts/recheck") {
+  if (url.pathname === "/api/account-alerts" || url.pathname === "/api/account-alerts/recheck" || url.pathname === "/api/account-alerts/dismiss") {
     const profile = request.auth?.profile;
     const who = { viewerId: String(profile?.id || ""), admin: profile?.role === "admin", leadgens: state.accountLeadgens || {} };
     try {
@@ -2170,6 +2170,11 @@ async function handleApi(request, response, url) {
       if (request.method === "POST" && url.pathname === "/api/account-alerts/recheck") {
         const body = (await readJson(request)) || {};
         sendJson(response, 200, await requestRecheck({ ...who, accountId: body.accountId, by: String(profile?.email || "") }));
+        return;
+      }
+      if (request.method === "POST" && url.pathname === "/api/account-alerts/dismiss") {
+        const body = (await readJson(request)) || {};
+        sendJson(response, 200, await dismissAlert({ ...who, accountId: body.accountId, by: String(profile?.email || "") }));
         return;
       }
       sendJson(response, 405, { error: "Невідомий метод." });

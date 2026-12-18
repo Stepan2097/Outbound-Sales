@@ -108,6 +108,8 @@ body {
 }
 
 .sidebar .nav-list {
+  /* Меню гортається лише вниз; що ширше за меню, обрізається, а не дає прокрутки вбік (таск 9cb501bf). */
+  overflow-x: hidden;
   display: flex;
   flex-direction: column;
   gap: 12px;
@@ -1295,6 +1297,9 @@ body {
   display: flex;
   align-items: center;
   gap: 6px;
+  /* Місце під число на дзвонику (воно виступає на 5px угору й управо): без цього число
+     виходило за край меню, і меню прокручувалось убік (Павло 18.12, таск 9cb501bf). */
+  padding: 5px 5px 0 0;
 }
 
 .nav-settings-row > .nav-item {

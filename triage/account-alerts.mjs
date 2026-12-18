@@ -17,6 +17,20 @@ import { logEvent, loginIdentities } from "../warmup/store.mjs";
 /** Стани, за яких потрібна людина; «заблоковано» сюди не входить — акаунт уже поза роботою. */
 export const NEEDS_PERSON = ["needs_login", "captcha"];
 
+/**
+ * «Закрити назавжди» (Павло 18.12, таск 9cb501bf: «має бути можливість раз і на завжди закрити
+ * сповіщення»). Людина закриває сповіщення про цей акаунт і цю причину лише для себе; запис у
+ * wl_events з її id, станом і часом, коли стан настав. Нова, інша проблема акаунта (інший стан чи
+ * той самий, але знову, з новим часом) показується знову.
+ */
+export const ALERT_DISMISSED = "alert.dismissed";
+const reasonOf = (account) => `${account.health || ""}|${account.health_changed_at || ""}`;
+export function notDismissed(accounts, dismissals, viewerId) {
+  const gone = new Set(dismissals.filter((row) => String(row.meta?.viewerId || "") === String(viewerId || ""))
+    .map((row) => `${row.account_id}|${row.meta?.reason || ""}`));
+  return accounts.filter((account) => !gone.has(`${account.id}|${reasonOf(account)}`));
+}
+
 /** Скільки після вдалої перевірки акаунт ще лишається в сповіщенні з «Вхід є» (суддя 23.10). */
 export const RECOVERED_SHOW_MS = 30 * 60000;
 
@@ -47,7 +61,11 @@ export async function accountAlerts({ viewerId, admin, leadgens }) {
   const since = new Date(Date.now() - 24 * 3600000).toISOString();
   const done = await anty.from("wl_events").select("account_id,meta,created_at").eq("type", RECHECK_DONE).gte("created_at", since).order("created_at", { ascending: false }).limit(100).rows();
   const recovered = new Set(recoveredFor(rows, done, who).map((account) => account.id));
-  const mine = [...alertsFor(rows, who), ...rows.filter((account) => recovered.has(account.id))];
+  const waitingNow = alertsFor(rows, who);
+  const dismissals = waitingNow.length && viewerId
+    ? await anty.from("wl_events").select("account_id,meta").eq("type", ALERT_DISMISSED).in("account_id", waitingNow.map((account) => account.id)).limit(500).rows()
+    : [];
+  const mine = [...notDismissed(waitingNow, dismissals, viewerId), ...rows.filter((account) => recovered.has(account.id))];
   if (!mine.length) return [];
   const ids = mine.map((account) => account.id);
   const [asked, identities] = await Promise.all([
@@ -87,4 +105,23 @@ export async function requestRecheck({ accountId, viewerId, admin, leadgens, by 
     meta: { nonce, issuedAt: Date.now(), source: "portal" }
   });
   return { accountId: account.id, nonce };
+}
+
+/** «Закрити назавжди»: лише своє сповіщення, лише для того, хто закрив (чи адміна). */
+export async function dismissAlert({ accountId, viewerId, admin, leadgens, by = "" }) {
+  if (!viewerId) throw Object.assign(new Error("Невідомо, хто закриває."), { statusCode: 401 });
+  const [account] = await anty.from("wl_accounts").select("id,label,status,health,health_changed_at").eq("id", String(accountId || "")).limit(1).rows();
+  if (!account) throw Object.assign(new Error("Такого акаунта немає."), { statusCode: 404 });
+  if (!alertsFor([account], { leadgens, viewerId, admin }).length) {
+    throw Object.assign(new Error("Сповіщення про цей акаунт уже немає."), { statusCode: 409 });
+  }
+  const saved = await logEvent({
+    accountId: account.id,
+    type: ALERT_DISMISSED,
+    message: `Сповіщення закрито назавжди — ${account.label}${by ? ` (${by})` : ""}`,
+    meta: { viewerId, reason: reasonOf(account), health: account.health, by }
+  }, { returning: true });
+  // logEvent мовчки ковтає помилку; тут без запису сповіщення повернулось би, тож кажемо людині.
+  if (!saved) throw Object.assign(new Error("Не вдалося запам'ятати, спробуй ще раз."), { statusCode: 502 });
+  return { accountId: account.id, dismissed: true };
 }

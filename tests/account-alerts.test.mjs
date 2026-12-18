@@ -60,3 +60,26 @@ test("суддя 23.10: акаунт, що щойно відновився за 
   assert.match(ui, /data-alerts-seen=/);
   assert.match(ui, /"Вхід відновлено"/);
 });
+
+// «Закрити назавжди» (Павло 18.12, таск 9cb501bf): закрите не повертається, нова проблема показується.
+test("закрите назавжди сповіщення не повертається, а нова проблема акаунта показується", async () => {
+  const { notDismissed, ALERT_DISMISSED } = await import("../triage/account-alerts.mjs");
+  const captcha = { id: "a1", health: "captcha", health_changed_at: "2026-11-17T10:00:00Z" };
+  const other = { id: "a2", health: "needs_login", health_changed_at: "2026-12-01T10:00:00Z" };
+  const closed = [{ account_id: "a1", meta: { viewerId: "u1", reason: "captcha|2026-11-17T10:00:00Z" } }];
+  assert.equal(ALERT_DISMISSED, "alert.dismissed");
+  assert.deepEqual(notDismissed([captcha, other], closed, "u1").map((a) => a.id), ["a2"], "закрите зникло, інше лишилось");
+  assert.deepEqual(notDismissed([captcha], closed, "u2").map((a) => a.id), ["a1"], "інша людина бачить своє");
+  assert.deepEqual(notDismissed([{ ...captcha, health: "needs_login", health_changed_at: "2026-12-20T10:00:00Z" }], closed, "u1").map((a) => a.id), ["a1"], "нова проблема показується");
+  assert.deepEqual(notDismissed([{ ...captcha, health_changed_at: "2026-12-20T10:00:00Z" }], closed, "u1").map((a) => a.id), ["a1"], "та сама капча вдруге показується");
+  const ui = readFileSync(new URL("../app/screens/account-alerts.js", import.meta.url), "utf8");
+  assert.match(ui, /data-alerts-dismiss/);
+  assert.match(ui, /\/api\/account-alerts\/dismiss/);
+  assert.match(readFileSync(new URL("../server.mjs", import.meta.url), "utf8"), /dismissAlert\(/);
+});
+
+test("меню не прокручується вбік: nav-list обрізає по ширині, число на дзвонику має місце", () => {
+  const css = readFileSync(new URL("../app/styles/stelemind.css", import.meta.url), "utf8");
+  assert.match(css, /\.sidebar \.nav-list \{[^}]*overflow-x: hidden/);
+  assert.match(css, /\.nav-settings-row \{[^}]*padding: 5px 5px 0 0/);
+});

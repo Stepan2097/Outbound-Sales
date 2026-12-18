@@ -52,6 +52,7 @@ const SAVED_ELSEWHERE_OR_NOTHING = {
   "/api/triage/skip": "черга «Пропустити» живе в браузері; сервер лише дописує рядок у журнал роботи (triage/work-log.mjs, work-log.jsonl поруч зі станом)",
   "/api/drafts/sent": "стану робочого простору не змінює: дописує рядок у журнал чернеток (state/draft-journal.mjs, draft-journal.jsonl поруч зі станом)",
   "/api/triage/facebook-draft": "стану не змінює: модель пише текст для Messenger, і він іде лише у відповідь, у вікно людини (11.12)",
+  "/api/account-alerts/dismiss": "стану робочого простору не змінює: пише в журнал подій агента (wl_events, alert.dismissed) хто й про яку причину закрив сповіщення назавжди; його читає GET /api/account-alerts (triage/account-alerts.mjs, таск 9cb501bf)",
   "/api/account-alerts/recheck": "стану робочого простору не змінює: пише в журнал подій агента запит перевірки входу (login.recheck_requested), як посилання з Telegram-групи; відповідає вартовий входу (triage/account-alerts.mjs)"
 };
 

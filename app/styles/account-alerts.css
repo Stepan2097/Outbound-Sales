@@ -19,6 +19,7 @@
 .account-alert-state.is-ok { color: var(--teal); }
 .account-alert-state.is-bad { color: var(--amber); }
 .account-alert .primary-button { justify-self: start; }
+.account-alert-actions { display: flex; flex-wrap: wrap; gap: var(--sp-2); align-items: center; }
 /* Телефон: над нижнім меню й не на заголовку сторінки — значок лише з числом. */
 @media (max-width: 720px) {
   .account-alerts-bell span { display: none; }

@@ -98,7 +98,10 @@ function render() {
       <p class="account-alert-head"><b>${escapeHtml(name || "Акаунт")}</b> — ${escapeHtml(what)}${account.since ? (read ? ` (з ${escapeHtml(day(account.since))})` : ` з ${escapeHtml(day(account.since))}`) : ""}. Нові повідомлення з нього не підтягуються, відповіді з нього не йдуть.</p>
       ${stepsHtml(account)}
       ${recheckHtml(account)}
-      <button type="button" class="primary-button" data-alerts-recheck="${escapeAttr(account.id)}" ${alerts.busy === account.id || waiting(account) ? "disabled" : ""}><i data-lucide="refresh-cw"></i><span>${waiting(account) ? "Перевіряю…" : "Перевірити вхід"}</span></button>
+      <div class="account-alert-actions">
+        <button type="button" class="primary-button" data-alerts-recheck="${escapeAttr(account.id)}" ${alerts.busy === account.id || waiting(account) ? "disabled" : ""}><i data-lucide="refresh-cw"></i><span>${waiting(account) ? "Перевіряю…" : "Перевірити вхід"}</span></button>
+        <button type="button" class="text-button" data-alerts-dismiss="${escapeAttr(account.id)}" ${alerts.busy === account.id ? "disabled" : ""} title="Більше не показувати мені це сповіщення про цей акаунт. Нова проблема з ним з'явиться знову."><i data-lucide="bell-off"></i><span>Закрити назавжди</span></button>
+      </div>
     </li>`;
   }).join("");
   const title = !count ? "Сповіщення" : allGood ? "Вхід відновлено" : count === 1 ? "Акаунт потребує уваги" : "Акаунти потребують уваги";
@@ -115,6 +118,22 @@ function render() {
   refreshIcons(layer);
 }
 
+// «Закрити назавжди» (таск 9cb501bf): сервер запам'ятовує в базі, і сповіщення не повертається ні
+// після перезавантаження, ні після нового входу, доки в акаунта не з'явиться нова проблема.
+async function dismiss(accountId) {
+  alerts.busy = accountId;
+  alerts.notice = "";
+  render();
+  try {
+    await api("/api/account-alerts/dismiss", { method: "POST", body: JSON.stringify({ accountId }) });
+    alerts.list = alerts.list.filter((account) => account.id !== accountId);
+  } catch (error) {
+    alerts.notice = error?.message || "Не вдалося закрити сповіщення.";
+  }
+  alerts.busy = "";
+  await loadAlerts();
+}
+
 async function recheck(accountId) {
   alerts.busy = accountId;
   alerts.notice = "";
@@ -129,12 +148,13 @@ async function recheck(accountId) {
 }
 
 document.addEventListener("click", (event) => {
-  const target = event.target.closest?.(":is(#accountAlerts, #accountAlertsPanel) :is([data-alerts], [data-alerts-recheck], [data-alerts-seen])");
+  const target = event.target.closest?.(":is(#accountAlerts, #accountAlertsPanel) :is([data-alerts], [data-alerts-recheck], [data-alerts-dismiss], [data-alerts-seen])");
   if (!target) {
     if (alerts.open && !event.target.closest?.("#accountAlerts, #accountAlertsPanel")) { alerts.open = false; render(); }
     return;
   }
   if (target.dataset.alertsRecheck) return void recheck(target.dataset.alertsRecheck);
+  if (target.dataset.alertsDismiss) return void dismiss(target.dataset.alertsDismiss);
   if (target.dataset.alertsSeen) {
     const account = alerts.list.find((row) => row.id === target.dataset.alertsSeen);
     if (account) markSeen(account);
