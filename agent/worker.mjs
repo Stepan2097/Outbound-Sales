@@ -47,7 +47,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Portal } from './lib/portal.mjs';
 import { AntyApi, stopLeftOpen } from './lib/anty-api.mjs';
-import { humanReason, sessionRecord } from './lib/reasons.mjs';
+import { humanReason, isPersonSkip, sessionRecord } from './lib/reasons.mjs';
 import { writeFileAtomicSync } from './lib/atomic-write.mjs';
 import { cloudFromEnv } from './lib/anty-cloud.mjs';
 import { Telegram } from './lib/telegram.mjs';
@@ -442,6 +442,8 @@ async function tellTrouble({ accountId, label, ok, outcome, shots, closed }) {
   let result = {};
   try { result = JSON.parse(fs.readFileSync(path.join(shots, 'result.json'), 'utf8')); } catch { /* the run never wrote one */ }
   const raw = (result.errors || []).at(-1) || outcome.note || `код ${outcome.code}`;
+  // One person the visit could not reach is not the account failing: no count, no message.
+  if (isPersonSkip(raw)) return;
   failures[accountId] = { count: before + 1, at: new Date().toISOString(), reason: raw };
   writeFileAtomicSync(FAILURES_FILE, JSON.stringify(failures));
   if (before + 1 !== 2 || !telegramTrouble.configured) return;

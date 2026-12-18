@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { humanReason } from './lib/reasons.mjs';
+import { humanReason, isPersonSkip } from './lib/reasons.mjs';
 
 // 28.10: «The operation was aborted due to timeout» told the owner nothing.
 test('a failure is said in words, and an unknown one as it came', () => {
@@ -26,4 +26,11 @@ test('the session record handed to the model is short and says what happened', a
   assert.match(record, /помилка: портал Outbound не відповів/);
   assert.match(record, /пам'ять вкладки: 240 МБ JS/);
   assert.equal(sessionRecord({}), '');
+});
+
+// 18.12: Profile 42 worked, one queued person was redirected; the owner asked for no notice.
+test('a redirect away from one queued person is a skip, not an account failure', () => {
+  assert.equal(isPersonSkip('LinkedIn redirected away from the queued person'), true);
+  assert.equal(isPersonSkip('LinkedIn: checkpoint'), false);
+  assert.equal(isPersonSkip(''), false);
 });

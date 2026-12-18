@@ -46,3 +46,14 @@ export function sessionRecord(result) {
     ...(result.memory || []).slice(-3).map((row) => `пам'ять вкладки: ${typeof row === 'string' ? row : JSON.stringify(row)}`)
   ].join('\n').slice(0, 4000);
 }
+
+/**
+ * A failure that is about one person in the queue, not about the account:
+ * LinkedIn sent the visit to another profile (a person already invited, a
+ * renamed address). The account works and the system skips the person on its
+ * own, so it is neither counted as the account failing nor said to the group
+ * (власник 18.12: «не треба мені слати сповіщення про це, акаунт працює»).
+ */
+export function isPersonSkip(reason) {
+  return /LinkedIn redirected away from the queued person/i.test(String(reason || ''));
+}
