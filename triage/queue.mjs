@@ -64,8 +64,15 @@ async function writtenSignals({ emailed }) {
   return { slugs, emailed };
 }
 
+/**
+ * Запит у друзі вже стоїть у черзі чи надісланий і ще не прийнятий (таск 71e65fa0, правка судді):
+ * така людина чекає на акаунт, і конвеєр «Нових» її не бере, тож платних кроків до прийняття немає.
+ * Прийнявши, вона повертається фазою друзів.
+ */
+export const INVITE_OUT = new Set(["waiting", "queued", "pending"]);
+
 function alreadyWritten(contact, rows, signals) {
-  if (rows.some((row) => row.status === "connected")) return true;
+  if (rows.some((row) => row.status === "connected" || INVITE_OUT.has(row.status))) return true;
   const slug = linkedinSlug(contact.linkedin);
   if (slug && signals.slugs.has(slug)) return true;
   const email = String(contact.email || "").trim().toLowerCase();

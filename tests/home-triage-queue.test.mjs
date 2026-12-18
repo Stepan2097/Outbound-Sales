@@ -228,6 +228,29 @@ test("таск 6f6b200a, правка судді: на картці людини
   }
 });
 
+test("таск 71e65fa0, правка судді: людину із запитом у друзі в черзі чи надісланим конвеєр «Нових» не бере, доки не прийме", async () => {
+  const seen = async () => {
+    const ids = [];
+    let skip = [];
+    for (let step = 0; step < 8; step += 1) {
+      const answer = await nextContact({ folderId: FOLDER, cursor: 0, skip, decisions, emailed });
+      if (!answer.contact) break;
+      ids.push(answer.contact.id);
+      skip = [...skip, answer.contact.id];
+    }
+    return ids;
+  };
+  assert.ok((await seen()).includes(id(1)), "до запиту людина в конвеєрі");
+  for (const status of ["waiting", "queued", "pending"]) {
+    rows.wl_outreach.push({ id: `o-out-${status}`, account_id: "acc-1", crm_contact_id: id(1), status, person_linkedin: "https://www.linkedin.com/in/out", created_at: "2026-12-18T00:00:00Z", responded_at: null });
+    try {
+      assert.ok(!(await seen()).includes(id(1)), `запит «${status}»: картки, а з нею підготовки й платних кроків, немає`);
+    } finally {
+      rows.wl_outreach = rows.wl_outreach.filter((row) => row.id !== `o-out-${status}`);
+    }
+  }
+});
+
 /* Правка судді 04.12 (таск 18778c2c): наступна картка не чекає на перечитування розмов і історії CRM. */
 
 const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
