@@ -162,7 +162,7 @@ export async function nextContact({ folderId, cursor = 0, skip = [], decisions =
     cursor: position,
     total,
     friendsLeft: friendsLeft.length,
-    ...(await channelsFor(contact, { accounts, friends, emailed }))
+    ...(await channelsFor(contact, { accounts, friends, emailed, accountVisible }))
   };
 }
 
@@ -170,9 +170,12 @@ export async function nextContact({ folderId, cursor = 0, skip = [], decisions =
  * Where this person stands with us on each channel: LinkedIn friends and
  * pending requests by account, and whether their address was written to.
  */
-export async function channelsFor(contact, { accounts = null, friends = null, emailed = new Map(), emailSentAt = null } = {}) {
+export async function channelsFor(contact, { accounts = null, friends = null, emailed = new Map(), emailSentAt = null, accountVisible = null } = {}) {
   const byId = accounts || await accountsById().catch(() => new Map());
-  const rows = (await outreachByContact([String(contact.id)]).catch(() => new Map())).get(String(contact.id)) || [];
+  // Лідген бачить на картці лише свої акаунти (таск 6f6b200a, правка судді): друзі й запити чужих
+  // акаунтів не йдуть ні в «Писати з акаунта», ні в список запитів.
+  const rows = ((await outreachByContact([String(contact.id)]).catch(() => new Map())).get(String(contact.id)) || [])
+    .filter((row) => !accountVisible || accountVisible(row.account_id));
   const board = friends ? new Map(friends.map((row) => [row.outreachId, row])) : new Map();
   const { drafts } = rows.length ? await firstMarks(rows.map((row) => String(row.id))).catch(() => ({ drafts: new Map() })) : { drafts: new Map() };
   const linkedin = {

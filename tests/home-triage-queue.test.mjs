@@ -206,6 +206,28 @@ test("таск 6f6b200a: лідген бачить у «Нових» лише д
   assert.equal(owner.contact.id, id(2), "лідген акаунта бачить свого друга першим");
 });
 
+test("таск 6f6b200a, правка судді: на картці людини «Писати з акаунта» і запити лише з акаунтів лідгена", async () => {
+  // Людина в друзях і в акаунта лідгена (acc-1), і в чужого (acc-2); чужий рядок стоїть першим.
+  rows.wl_outreach.push(
+    { id: "o-card-foreign", account_id: "acc-2", crm_contact_id: id(2), status: "accepted", person_linkedin: "https://www.linkedin.com/in/card", created_at: "2026-10-01T00:00:00Z", responded_at: "2026-10-02T00:00:00Z" },
+    { id: "o-card-pending", account_id: "acc-2", crm_contact_id: id(2), status: "pending", person_linkedin: "https://www.linkedin.com/in/card", created_at: "2026-10-03T00:00:00Z", responded_at: null }
+  );
+  rows.wl_outreach.sort((left, right) => (left.id.startsWith("o-card") ? -1 : 0) - (right.id.startsWith("o-card") ? -1 : 0));
+  try {
+    const lead = await nextContact({ folderId: FOLDER, cursor: 0, skip: [], decisions, emailed, accountVisible: (accountId) => accountId === "acc-1" });
+    assert.equal(lead.contact.id, id(2));
+    const accounts = [...lead.linkedin.friends, ...lead.linkedin.pending].map((row) => row.accountId);
+    assert.ok(accounts.length > 0, "свій акаунт на картці є");
+    assert.ok(accounts.every((accountId) => accountId === "acc-1"), `чужих акаунтів на картці немає: ${accounts.join(",")}`);
+    assert.ok(lead.linkedin.friends.every((row) => !row.canWrite || row.accountId === "acc-1"), "надіслати можна лише зі свого");
+
+    const admin = await nextContact({ folderId: FOLDER, cursor: 0, skip: [], decisions, emailed });
+    assert.ok([...admin.linkedin.friends, ...admin.linkedin.pending].some((row) => row.accountId === "acc-2"), "адмін бачить усі акаунти");
+  } finally {
+    rows.wl_outreach = rows.wl_outreach.filter((row) => !row.id.startsWith("o-card"));
+  }
+});
+
 /* Правка судді 04.12 (таск 18778c2c): наступна картка не чекає на перечитування розмов і історії CRM. */
 
 const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
