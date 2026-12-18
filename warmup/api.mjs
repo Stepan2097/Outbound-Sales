@@ -47,7 +47,7 @@ import {
 import {
   REPLY_LIMIT, cancelReply, cleanReply, markReplyFailed, markReplySent, prepareReply, queueReply, repliesOf, repliesToSend, sameText, visibleReplies
 } from "./outbox.mjs";
-import { URGENT_POLL_SECONDS, activeLease, decideNext, finishRun, leaseAccount, leaseOf, upkeepFor, viewsHeldBackFor } from "./scheduler.mjs";
+import { URGENT_POLL_SECONDS, activeLease, askInboxRefresh, decideNext, finishRun, leaseAccount, leaseOf, upkeepFor, viewsHeldBackFor } from "./scheduler.mjs";
 import {
   DEFAULT_FROM_DAY, allowanceReason, claimCapacity, claimCutoff, defaultFilters, describeCampaign, feedingFor,
   folderRoom, fromDayLookup, isCampaignState, migrateCampaigns, moveTo, nextOrder, normalizeCampaign, parseFromDay,
@@ -3476,6 +3476,32 @@ export async function handleWarmupApi({ request, response, url, sendJson, readJs
         });
         return true;
       });
+    }
+
+    // «Оновити розмови зараз» (Марко 18.12, таск 0559f441): коротка сесія лише читає
+    // скриньку акаунта й надсилає погоджене, у будь-яку годину. Прогрів і автоматичне
+    // чергування лишаються у вікні; запобіжники ті самі, що в позачергової сесії.
+    if (method === "POST" && path === "/inbox/refresh") {
+      const body = await readJson(request);
+      if (!body) return fail(response, sendJson, 400, "Некоректне тіло JSON");
+      const accountId = String(body.accountId || "");
+      if (!accountId) return fail(response, sendJson, 400, "Потрібен accountId");
+      if (mayWriteAs && !mayWriteAs(accountId)) return fail(response, sendJson, 403, FOREIGN_ACCOUNT_WRITE);
+      const account = await loadAccount(accountId);
+      if (!account) return fail(response, sendJson, 404, "Акаунт не знайдено");
+      const door = await replyDoor(account);
+      if (!door.open) return fail(response, sendJson, 409, door.reason);
+      if ((await agentOffSince([account.id]).catch(() => new Map())).has(account.id)) {
+        return fail(response, sendJson, 409, "Синхронізацію повідомлень для цього акаунта вимкнено, тож агент його не відкриває.");
+      }
+      const asked = askInboxRefresh(account.id);
+      if (!asked.ok) return fail(response, sendJson, 429, asked.reason);
+      await logEvent({ accountId: account.id, type: "inbox.refresh_asked", message: "A person asked to refresh the conversations now", meta: { already: asked.already } }).catch(() => {});
+      sendJson(response, asked.already ? 200 : 202, {
+        success: true, already: asked.already, behind: asked.behind,
+        expectedAt: new Date(Date.now() + (URGENT_POLL_SECONDS + 180) * 1000).toISOString()
+      });
+      return true;
     }
 
     // Чернетка відповіді (02.12, таск 4d27919c): ChatGPT чи Claude через MCP готують текст, а

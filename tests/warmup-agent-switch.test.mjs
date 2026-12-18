@@ -35,7 +35,7 @@ test("вимикач агента: найновіша подія каже; ви�
 // Власник 25.11: «це просто чи синхронізуються повідомлення» — прогрів від перемикача не залежить.
 test("синхронізацію вимкнено: ні чергувань, ні відправок, сесія прогріву повідомлень не читає; прогрів іде", () => {
   const scheduler = readFileSync(new URL("../warmup/scheduler.mjs", import.meta.url), "utf8");
-  assert.equal((scheduler.match(/withoutAgentOff\(await anty\.from\("wl_accounts"\)/g) || []).length, 2, "термінові відправки й чергування");
+  assert.equal((scheduler.match(/withoutAgentOff\(await anty\.from\("wl_accounts"\)/g) || []).length, 3, "термінові відправки, чергування й «Оновити розмови зараз»");
   assert.match(scheduler, /for \(const id of \(await agentOffSince\(ids\)\.catch\(\(\) => new Map\(\)\)\)\.keys\(\)\) inboxSyncedToday\.add\(id\);/);
   assert.doesNotMatch(scheduler, /the server agent is switched off for this account/);
   const api = readFileSync(new URL("../warmup/api.mjs", import.meta.url), "utf8");

@@ -89,6 +89,8 @@ const WARMUP_SYNC_STALE_HOURS = 36;
  * and is what the screen opens on.
  */
 let inboxAccountFilter = null;
+// Що сервер відповів на «Оновити розмови зараз», по акаунту.
+const inboxAskNotes = new Map();
 
 /**
  * «Усі акаунти» (Марко 19.10, В1: вибір акаунта — однаковий у «До роботи» й «Усіх
@@ -1000,6 +1002,15 @@ export function renderWarmupInbox() {
   // Рядок стану оновлення — у підказці кнопки «Оновити» (аудит 16.10, D7).
   const refresh = document.getElementById("warmupInboxRefreshBtn");
   if (refresh) refresh.title = subtitle.textContent || "Оновити розмови";
+  // «Оновити розмови зараз» (18.12, таск 0559f441): лише для одного живого акаунта.
+  const ask = document.getElementById("warmupInboxAskBtn");
+  if (ask) ask.hidden = allAccounts || !openId || warmupInboxRetired(openId);
+  const askNote = document.getElementById("warmupInboxAskNote");
+  if (askNote) {
+    const said = inboxAskNotes.get(openId);
+    askNote.textContent = allAccounts ? "" : (said || "");
+    askNote.hidden = allAccounts || !said;
+  }
   // A put-away account is not read any more, and saying «агент зупинився» about
   // it is a yellow alarm about something nobody needs to fix.
   const note = warmupInboxRetired(openId)
@@ -1541,6 +1552,29 @@ function openWarmupInboxAccount(accountId) {
   if (inbox.openThreadKey !== null && accountId !== INBOX_ALL_ACCOUNTS && inbox.openAccountId !== accountId) closeWarmupThread();
   else renderWarmupInbox();
 }
+
+// «Оновити розмови зараз»: просить агента прочитати скриньку відкритого акаунта
+// поза чергою, у будь-яку годину. Відповідь сервера — рядок поруч із кнопкою.
+const INBOX_ASK_RELOAD_MS = 6 * 60_000;
+document.getElementById("warmupInboxAskBtn")?.addEventListener("click", async (event) => {
+  const button = event.currentTarget;
+  const accountId = warmupInboxAccountId();
+  if (!accountId || accountId === INBOX_ALL_ACCOUNTS || button.disabled) return;
+  button.disabled = true;
+  try {
+    const answer = await warmupApi("/inbox/refresh", { method: "POST", body: JSON.stringify({ accountId }) });
+    const at = answer?.expectedAt ? new Date(answer.expectedAt).toLocaleTimeString("uk-UA", { hour: "2-digit", minute: "2-digit" }) : "";
+    inboxAskNotes.set(accountId, answer?.already
+      ? "Уже попросили, агент відкриє акаунт найближчим часом."
+      : `Агент відкриє акаунт${answer?.behind ? ` після ${answer.behind}` : ""}${at ? ` приблизно до ${at}` : " за кілька хвилин"}; нові повідомлення з'являться тут.`);
+    setTimeout(() => { if (warmupInboxAccountId() === accountId) loadWarmupInbox(); }, INBOX_ASK_RELOAD_MS);
+  } catch (error) {
+    inboxAskNotes.set(accountId, error?.message || "Не вдалося попросити оновлення.");
+  } finally {
+    button.disabled = false;
+    renderWarmupInbox();
+  }
+});
 
 // «Оновити» перечитує список, а коли відкрита розмова — і її: інакше кнопка
 // оновила б лише те, що збоку.

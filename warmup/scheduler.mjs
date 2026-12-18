@@ -424,6 +424,81 @@ export async function urgentCandidates(nowMs = Date.now()) {
   return found;
 }
 
+// ── «Оновити розмови зараз» (Марко 18.12, таск 0559f441) ──────────────────
+//
+// The inbox is read only inside the window, so a lead's evening answer did not
+// show in «Розмови LinkedIn» until the morning. A person may now ask for one
+// account's inbox to be read at any hour: the same short session the duty look
+// is (read the inbox, send what is approved, nothing else), started by a
+// person's press as a manual send is. It keeps every guard the send-only
+// session keeps: a cool-off after a failed session, one account at a time, a
+// profile open by hand, and not more often than once in a few minutes. The
+// warming and the automatic duty look stay inside the window.
+export const REFRESH_MIN_GAP_MS = 5 * 60_000;
+export const REFRESH_WAIT_MS = 20 * 60_000;
+const refreshAsked = new Map();
+const refreshGranted = new Map();
+
+/** A person's press: remember the ask, or say why it cannot be taken now. */
+export function askInboxRefresh(accountId, nowMs = Date.now()) {
+  const id = String(accountId || "");
+  if (!id) return { ok: false, reason: "Не вказано акаунт." };
+  const cooling = coolingOff.get(id) ?? 0;
+  if (cooling > nowMs) return { ok: false, reason: "Акаунт відпочиває після невдалої сесії, спробуй пізніше.", retryAt: cooling };
+  const since = nowMs - (refreshGranted.get(id) ?? 0);
+  if (since < REFRESH_MIN_GAP_MS) {
+    return { ok: false, reason: "Розмови цього акаунта щойно оновлювались, спробуй за кілька хвилин.", retryAt: nowMs + REFRESH_MIN_GAP_MS - since };
+  }
+  const already = refreshAsked.has(id) && nowMs - refreshAsked.get(id) < REFRESH_WAIT_MS;
+  if (!already) refreshAsked.set(id, nowMs);
+  const running = activeLease(nowMs);
+  return { ok: true, already, askedAt: refreshAsked.get(id), behind: running && running.accountId !== id ? running.label : null };
+}
+
+/** Whether this account has an ask waiting — the inbox screen reads it to keep the button honest. */
+export function inboxRefreshAsked(accountId, nowMs = Date.now()) {
+  const at = refreshAsked.get(String(accountId || ""));
+  return Boolean(at && nowMs - at < REFRESH_WAIT_MS);
+}
+
+/**
+ * Who is due a look a person asked for, from rows. Split from the reads so it
+ * can be tested without a live Supabase. An ask nobody could serve in twenty
+ * minutes is dropped rather than carried into the night.
+ */
+export function refreshFrom({ accounts = [], runs = [], openProfiles = new Set(), nowMs = Date.now() } = {}) {
+  for (const [id, at] of refreshAsked) if (nowMs - at >= REFRESH_WAIT_MS) refreshAsked.delete(id);
+  const found = [];
+  for (const account of accounts) {
+    const askedAt = refreshAsked.get(account.id);
+    if (!askedAt) continue;
+    const run = runs.find((row) => row.account_id === account.id);
+    if (!run) continue;
+    if ((coolingOff.get(account.id) ?? 0) > nowMs) continue;
+    if ((leases.get(account.id)?.expiresAt ?? 0) > nowMs) continue;
+    if (openProfiles.has(account.profile_remote_id)) continue;
+    found.push({
+      account, run, day: dayOfRun(run, new Date(nowMs)), mode: "inbox", remaining: 0, kinds: [], invites: 0,
+      upkeep: { checks: 0, inbox: true, any: true }, askedAt, refresh: true
+    });
+  }
+  return found.sort((left, right) => left.askedAt - right.askedAt);
+}
+
+export async function refreshCandidates(nowMs = Date.now()) {
+  if (!refreshAsked.size) return [];
+  const ids = [...refreshAsked.keys()];
+  const accounts = await withoutAgentOff(await anty.from("wl_accounts").select("*").in("id", ids)
+    .in("status", LIVE_ACCOUNT_STATUSES).eq("health", "ok").notNull("profile_remote_id").rows());
+  if (!accounts.length) return refreshFrom({ nowMs });
+  const [runs, profiles] = await Promise.all([
+    anty.from("wl_runs").select("*").in("account_id", accounts.map((account) => account.id)).in("state", LIVE_RUN_STATES).rows(),
+    anty.from("anty_browser_profiles").select("id,status,is_deleted").in("id", accounts.map((account) => account.profile_remote_id)).rows()
+  ]);
+  const openProfiles = new Set(profiles.filter((profile) => profile.status === "running" && !profile.is_deleted).map((profile) => profile.id));
+  return refreshFrom({ accounts, runs, openProfiles, nowMs });
+}
+
 /**
  * Чергування (16.10): inside the window, an account whose inbox was last read
  * 12–20 minutes ago — and that is not on one of its breaks — is due a short
@@ -473,10 +548,16 @@ async function grantDuty(pick, nowMs) {
   // Not the day's session either: a look into the inbox leaves the warming as it was.
   const lease = grantLease(pick.account, nowMs, { light: true });
   lease.duty = true;
+  if (pick.refresh) {
+    refreshAsked.delete(pick.account.id);
+    refreshGranted.set(pick.account.id, nowMs);
+  }
   await logEvent({
     accountId: pick.account.id, runId: pick.run.id, type: "scheduler.started",
-    message: "Handed to a worker for a look into the inbox — read it, send what is approved, nothing else",
-    meta: { duty: true, leaseId: lease.leaseId }
+    message: pick.refresh
+      ? "Handed to a worker because a person asked to refresh the conversations — read the inbox, send what is approved, nothing else"
+      : "Handed to a worker for a look into the inbox — read it, send what is approved, nothing else",
+    meta: { duty: true, refresh: Boolean(pick.refresh), leaseId: lease.leaseId }
   });
   return { ok: true, lease: { ...offer(pick), duty: true, leaseId: lease.leaseId, leaseExpiresAt: new Date(lease.expiresAt).toISOString() } };
 }
@@ -529,6 +610,8 @@ export function resetScheduler() {
   coolingOff.clear();
   inboxOffered.clear();
   lastSession.clear();
+  refreshAsked.clear();
+  refreshGranted.clear();
   folderCheckFailing = false;
 }
 
@@ -946,8 +1029,13 @@ export async function decideNext({ now = new Date(), random = Math.random, campa
       retryAfterSeconds: URGENT_POLL_SECONDS
     };
   }
+  // A look a person asked for («Оновити розмови зараз»), window or not.
+  const asked = await refreshCandidates(nowMs).catch(() => []);
+  if (asked.length) {
+    return { success: true, window, next: { ...offer(asked[0]), duty: true, refresh: true, leaseId: null, leaseExpiresAt: null }, reason: null, retryAfterSeconds: URGENT_POLL_SECONDS };
+  }
   // Outside the window the worker still asks every two minutes — for the
-  // approved messages above, not for warming.
+  // approved messages and the asked-for looks above, not for warming.
   if (!window.open) {
     return idle(`outside ${window.label}`, Math.min(secondsUntilWindowOpens(now), URGENT_POLL_SECONDS));
   }
@@ -1047,6 +1135,9 @@ export async function leaseAccount({ accountId, now = new Date(), random = Math.
   // A send-only session for approved messages, window or not.
   const urgentPick = (await urgentCandidates(nowMs).catch(() => [])).find((item) => item.account.id === accountId);
   if (urgentPick && !activeLease(nowMs)) return grantUrgent(urgentPick, nowMs);
+  // A look a person asked for, window or not.
+  const askedPick = (await refreshCandidates(nowMs).catch(() => [])).find((item) => item.account.id === accountId);
+  if (askedPick && !activeLease(nowMs)) return grantDuty(askedPick, nowMs);
   if (!insideWindow(now)) {
     return refuse(`outside ${windowLabel()}`, Math.min(secondsUntilWindowOpens(now), URGENT_POLL_SECONDS));
   }

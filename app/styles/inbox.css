@@ -867,3 +867,10 @@
   #view-inbox[data-mode="all"] .inbox-split:not(.has-thread) .inbox-side { display: none; }
   .inbox-side { grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); }
 }
+
+/* «Оновити розмови зараз» (таск 0559f441): відповідь сервера поруч із кнопкою. */
+.warmup-inbox-ask-note {
+  font-size: 12px;
+  color: var(--muted, #667085);
+  max-width: 36ch;
+}
