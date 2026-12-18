@@ -75,7 +75,10 @@ test("закрите назавжди сповіщення не повертає
   const ui = readFileSync(new URL("../app/screens/account-alerts.js", import.meta.url), "utf8");
   // Повернення 18.12 «це мав бути просто хрестик»: закриває сам ✕, окремої кнопки немає.
   assert.match(ui, /data-alerts="close" aria-label="Закрити"/);
-  assert.doesNotMatch(ui, /Закрити назавжди<|data-alerts-dismiss/);
+  assert.doesNotMatch(ui, /Закрити назавжди</);
+  // Повернення 2 (18.12 «зроби мені хрестик щоб закрити сповіщення»): ✕ на кожному сповіщенні, закриває лише його.
+  assert.equal((ui.match(/class="icon-button account-alert-close" data-alerts-dismiss=/g) || []).length, 2, "✕ і на «потребує уваги», і на «вхід є»");
+  assert.match(ui, /dataset\.alertsDismiss\) return void closeOne\(/);
   assert.match(ui, /dataset\.alerts === "close"\) return void closeForGood\(\)/);
   assert.match(ui, /\/api\/account-alerts\/dismiss/);
   assert.match(readFileSync(new URL("../server.mjs", import.meta.url), "utf8"), /dismissAlert\(/);

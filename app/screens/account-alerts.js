@@ -86,6 +86,7 @@ function render() {
     const name = account.identity ? `${account.identity} (${account.label})` : account.label;
     if (account.recovered) {
       return `<li class="account-alert is-recovered">
+      <button type="button" class="icon-button account-alert-close" data-alerts-dismiss="${escapeAttr(account.id)}" aria-label="Закрити це сповіщення" title="Закрити це сповіщення: про цей акаунт і цю причину воно більше не з'явиться"><i data-lucide="x"></i></button>
       <p class="account-alert-head"><b>${escapeHtml(name || "Акаунт")}</b> — вхід є${account.recheck?.doneAt ? ` (перевірено о ${escapeHtml(time(account.recheck.doneAt))})` : ""}.</p>
       <p class="account-alert-state is-ok">Акаунт повертається в роботу: нові повідомлення знову підтягуватимуться, відповіді з нього підуть.</p>
       <button type="button" data-alerts-seen="${escapeAttr(account.id)}">Зрозуміло</button>
@@ -95,6 +96,7 @@ function render() {
     const read = account.note && !/^LinkedIn: |^Agent: /.test(account.note) ? account.note.replace(/[.\s]+$/, "") : "";
     const what = read || (account.health === "captcha" ? "LinkedIn показав капчу" : "LinkedIn просить увійти");
     return `<li class="account-alert">
+      <button type="button" class="icon-button account-alert-close" data-alerts-dismiss="${escapeAttr(account.id)}" aria-label="Закрити це сповіщення" title="Закрити це сповіщення: про цей акаунт і цю причину воно більше не з'явиться"><i data-lucide="x"></i></button>
       <p class="account-alert-head"><b>${escapeHtml(name || "Акаунт")}</b> — ${escapeHtml(what)}${account.since ? (read ? ` (з ${escapeHtml(day(account.since))})` : ` з ${escapeHtml(day(account.since))}`) : ""}. Нові повідомлення з нього не підтягуються, відповіді з нього не йдуть.</p>
       ${stepsHtml(account)}
       ${recheckHtml(account)}
@@ -119,6 +121,25 @@ function render() {
 // сповіщення» · «це мав бути просто хрестик»). Сервер запам'ятовує в базі кожне показане сповіщення,
 // і воно не повертається ні після перезавантаження, ні після нового входу, доки в акаунта не з'явиться
 // нова проблема. «Вхід є» після перевірки просто позначається баченим.
+// ✕ на самому сповіщенні (Павло 18.12, повернення 2: «зроби мені хрестик щоб закрити сповіщення»):
+// закриває назавжди лише це сповіщення, число на дзвонику зменшується одразу.
+async function closeOne(accountId) {
+  const account = alerts.list.find((row) => row.id === accountId);
+  if (!account) return;
+  alerts.notice = "";
+  if (account.recovered) { markSeen(account); return render(); }
+  alerts.list = alerts.list.filter((row) => row !== account);
+  if (!shownAlerts().length) alerts.open = false;
+  render();
+  try {
+    await api("/api/account-alerts/dismiss", { method: "POST", body: JSON.stringify({ accountId }) });
+  } catch (error) {
+    alerts.notice = `${error?.message || "Не вдалося закрити сповіщення."} Закрий ще раз.`;
+    alerts.open = true;
+  }
+  await loadAlerts();
+}
+
 async function closeForGood() {
   const shown = shownAlerts();
   alerts.open = false;
@@ -152,7 +173,7 @@ async function recheck(accountId) {
 }
 
 document.addEventListener("click", (event) => {
-  const target = event.target.closest?.(":is(#accountAlerts, #accountAlertsPanel) :is([data-alerts], [data-alerts-recheck], [data-alerts-seen])");
+  const target = event.target.closest?.(":is(#accountAlerts, #accountAlertsPanel) :is([data-alerts], [data-alerts-recheck], [data-alerts-dismiss], [data-alerts-seen])");
   if (!target) {
     if (alerts.open && !event.target.closest?.("#accountAlerts, #accountAlertsPanel")) { alerts.open = false; render(); }
     return;
@@ -163,6 +184,7 @@ document.addEventListener("click", (event) => {
     if (account) markSeen(account);
     return render();
   }
+  if (target.dataset.alertsDismiss) return void closeOne(target.dataset.alertsDismiss);
   if (target.dataset.alerts === "close") return void closeForGood();
   alerts.open = !alerts.open;
   render();

@@ -28,3 +28,8 @@
 .account-alerts-bell.is-ok svg { color: var(--teal); }
 .account-alerts-bell.is-ok b { background: var(--teal); color: #062320; }
 .account-alert.is-recovered button { justify-self: start; }
+/* ✕ на кожному сповіщенні (таск 9cb501bf): у правому верхньому куті запису, текст його не підпливає. */
+.account-alert { position: relative; }
+.account-alert > .account-alert-head { padding-right: 34px; }
+.account-alert-close { position: absolute; top: 8px; right: 8px; width: 28px; height: 28px; min-height: 0; padding: 0; display: grid; place-items: center; }
+.account-alert-close svg { width: 15px; height: 15px; }
