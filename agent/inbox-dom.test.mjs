@@ -156,6 +156,17 @@ describe('the conversation list', () => {
     assert.equal(await page.evaluate(() => document.querySelectorAll('[data-outbound-row]').length), 3);
   });
 
+  test('таск 2d65d058: список без посилань плюс посилання відкритої розмови читається весь, а не одним рядком', async (t) => {
+    if (!page) return t.skip('Chrome не знайдено');
+    await open('messaging-list-nolinks-open.html');
+    const raw = await page.evaluate(harvestConversations);
+    const rows = raw.rows.map((r) => conversationRow(r, NOW));
+    assert.equal(rows.length, 3, raw.notes.join(' | '));
+    assert.deepEqual(rows.map((r) => r.name), ['Marta Kowalczyk', 'Dmytro Herasymenko', 'Hiring Assistant']);
+    assert.ok(rows.every((r) => r.threadKey === null));
+    assert.ok(raw.notes.some((note) => /лише посилання відкритої розмови/.test(note)), raw.notes.join(' | '));
+  });
+
   test('сторінка з посиланнями читається по-старому: форма рядка не підмінює їх', async (t) => {
     if (!page) return t.skip('Chrome не знайдено');
     await open('messaging-list.html');

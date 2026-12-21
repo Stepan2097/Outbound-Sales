@@ -94,11 +94,21 @@ export function harvestConversations() {
   });
 
   const anchors = [...document.querySelectorAll('a[href*="/messaging/thread/"]')];
-  if (!anchors.length) {
+  // 21.12 (таск 2d65d058): у Mary рядки списку без посилань, але відкрита розмова дає одне посилання
+  // на сторінці. Через нього список читався як «з посиланнями», і з дня на день бралась одна розмова
+  // з усіх. Одне посилання на один ключ при кількох рядках списку означає список без посилань.
+  const threadKeysOnPage = new Set(anchors
+    .map((a) => ((a.getAttribute('href') || a.href || '').match(/\/messaging\/thread\/([^/?#]+)/) || [])[1])
+    .filter((key) => key && !/^(new|compose)$/i.test(key)));
+  const listCards = () => [...document.querySelectorAll('li')].filter((li) =>
+    li.querySelector('time') && li.querySelector('img[alt]') && !li.querySelector('li')
+    && !li.querySelector('a[href*="/messaging/thread/"]')
+    && (li.offsetWidth || li.offsetHeight || li.getClientRects().length));
+  const openThreadOnly = threadKeysOnPage.size <= 1 && listCards().length >= 2;
+  if (!anchors.length || openThreadOnly) {
     document.querySelectorAll(`[${'data-outbound-row'}]`).forEach((node) => node.removeAttribute('data-outbound-row'));
-    const cards = [...document.querySelectorAll('li')].filter((li) =>
-      li.querySelector('time') && li.querySelector('img[alt]') && !li.querySelector('li')
-      && (li.offsetWidth || li.offsetHeight || li.getClientRects().length));
+    const cards = listCards();
+    if (openThreadOnly) notes.push(`на сторінці лише посилання відкритої розмови, а рядків списку ${cards.length}: читаю список без посилань`);
     if (!cards.length) {
       notes.push(`жодного посилання на /messaging/thread/ (${location.pathname}, ${chars} символів тексту, ${times} міток часу)`);
       return { rows: [], notes, chars, times, url: location.href };
