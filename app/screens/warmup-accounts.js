@@ -162,7 +162,9 @@ function warmupPauseUntil(iso) {
 export function warmupStatusPill(profile) {
   const status = profile.status;
   const until = (status === "paused" || status === "limited") ? warmupPauseUntil(profile.pause?.until) : "";
-  const title = status === "limited"
+  const title = status === "working"
+    ? "Прогрів пройдено: акаунт працює з робочими лімітами (запити в друзі, активність). Розмови читаються й надсилаються так само, як завжди."
+    : status === "warming" ? "Акаунт ще прогрівається: ліміти ростуть день за днем за стратегією." : status === "limited"
     ? "LinkedIn не приймає нових запитів у друзі з цього акаунта: досягнуто тижневого ліміту запрошень. Акаунт відпочиває й продовжить сам."
     : status === "paused" ? "Зупинено після попередження LinkedIn. Акаунт продовжить сам." : "";
   const label = `${WARMUP_STATUS_LABEL[status] || status}${until ? ` · ${until}` : ""}`;
@@ -186,7 +188,7 @@ function warmupNextSessionCell(profile) {
   if (!next) return "";
   if (next.overdue) return '<span class="warmup-due">сесія зараз</span>';
   const time = new Date(next.at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
-  return `${next.today ? "сесія о" : "завтра о"} ${time}`;
+  return `<span title="Сесія прогріву: стрічка, перегляди, запити в друзі. Розмови читаються окремо, протягом дня.">прогрів ${next.today ? "о" : "завтра о"} ${time}</span>`;
 }
 
 /** Перемикач у таблиці акаунтів — один вигляд для режиму й для запитів у друзі. */
@@ -200,6 +202,16 @@ function warmupToggleHtml({ on, label = "", data, title, aria }) {
  * пише з акаунта сама, і сервер паралельно в повідомлення не лізе (LinkedIn бачить два входи й обмежує);
  * відповіді з платформи чекають. Прогрів від цього не залежить.
  */
+/** «читав о 11:06» / «читав 20.12 о 18:40» під перемикачем синхронізації (таск d06204ec). */
+export function warmupSyncedLine(profile, now = new Date()) {
+  if (!profile.account || profile.agentOff) return "";
+  const at = profile.inboxSyncedAt ? new Date(profile.inboxSyncedAt) : null;
+  if (!at || Number.isNaN(at.getTime())) return "розмови ще не читались";
+  const time = at.toLocaleTimeString("uk-UA", { hour: "2-digit", minute: "2-digit" });
+  const sameDay = at.toDateString() === now.toDateString();
+  return `розмови читались ${sameDay ? `о ${time}` : `${at.toLocaleDateString("uk-UA", { day: "2-digit", month: "2-digit" })} о ${time}`}`;
+}
+
 function warmupSyncSwitchHtml(profile) {
   const account = profile.account;
   if (!account || account.status === "excluded" || profile.status === "blocked") return "";
@@ -211,7 +223,7 @@ function warmupSyncSwitchHtml(profile) {
     on,
     data: `data-warmup-agent="${escapeAttr(account.id)}" data-warmup-agent-on="${on ? "0" : "1"}"`,
     title: on
-      ? "Повідомлення синхронізуються: агент сам читає нові й надсилає відповіді з платформи. Вимкніть, коли пишете з акаунта самі."
+      ? "Повідомлення синхронізуються: з 08:00 до 20:00 агент заходить у розмови приблизно кожні 15-30 хвилин, забирає нові й надсилає схвалені відповіді. Це окремо від сесії прогріву. Вимкніть, коли пишете з акаунта самі."
       : `Синхронізацію вимкнено${since ? ` з ${since}` : ""}: агент повідомлень не читає й не надсилає, відповіді з платформи чекають. Прогрів іде як ішов.`,
     aria: `Синхронізація повідомлень ${profile.name}: ${on ? "увімкнено" : "вимкнено"}`
   });
@@ -637,7 +649,7 @@ export function renderWarmupProfiles() {
             <div class="warmup-row-phone">${warmupSyncSwitchHtml(profile)}${warmupStatusPill(profile)}${account && warmupPhoneLine(profile) ? ` <span class="warmup-subtle">${escapeHtml(warmupPhoneLine(profile))}</span>` : ""}</div>
           </td>
           <td class="warmup-tags-cell">${warmupTagsCell(profile)}</td>
-          <td class="warmup-sync-cell">${account ? warmupSyncSwitchHtml(profile) || '<span class="warmup-subtle">—</span>' : adopt}</td>
+          <td class="warmup-sync-cell">${account ? (warmupSyncSwitchHtml(profile) ? `${warmupSyncSwitchHtml(profile)}${warmupSyncedLine(profile) ? `<div class="warmup-state-next">${escapeHtml(warmupSyncedLine(profile))}</div>` : ""}` : '<span class="warmup-subtle">—</span>') : adopt}</td>
           <td class="warmup-state-cell">${account ? `${warmupStatusPill(profile)}<div class="warmup-state-next">${warmupNextSessionCell(profile)}</div>` : '<span class="warmup-subtle">не на прогріві</span>'}</td>
           <td class="warmup-day-cell">${account && profile.day ? escapeHtml(profile.day) : '<span class="warmup-subtle">—</span>'}</td>
           <td class="warmup-invites-col">${account ? warmupConnectionsCell(profile) : '<span class="warmup-subtle">—</span>'}</td>

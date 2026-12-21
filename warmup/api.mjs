@@ -37,7 +37,7 @@ import {
   describeTargeting, folderNameOf, forecastFor, listFolders, normalizeFilters
 } from "./targeting.mjs";
 import {
-  AUDIT_HIDDEN_TYPES, MAX_THREADS_PER_RUN, adoptWaitingThreads, lastSyncedAt, listThreads, markRead, markSynced, normalizeThreadInput,
+  AUDIT_HIDDEN_TYPES, MAX_THREADS_PER_RUN, adoptWaitingThreads, lastSyncedAt, lastSyncedByAccount, listThreads, markRead, markSynced, normalizeThreadInput,
   messagesForContact, outreachFor, readAllRows, readThread, retryCrmCopies, storeThread, summarizeAccounts, syncSummary,
   syncedTodayAccounts, threadKeyOf, unreadCount
 } from "./inbox.mjs";
@@ -1684,6 +1684,7 @@ export async function handleWarmupApi({ request, response, url, sendJson, readJs
       const warningByAccount = await latestWarnings(pausedIds);
       const invitesOffSet = await invitesOffIds(linked.map((account) => account.id)).catch(() => new Set());
       const agentOffMap = await agentOffSince(linked.map((account) => account.id)).catch(() => new Map());
+      const syncedMap = await lastSyncedByAccount(linked.map((account) => account.id)).catch(() => new Map());
 
       const byProfile = new Map(linked.map((account) => [account.profile_remote_id, account]));
 
@@ -1726,6 +1727,8 @@ export async function handleWarmupApi({ request, response, url, sendJson, readJs
           isRunningNow: row.status === "running",
           // Синхронізацію повідомлень вимкнено — людина пише сама (25.11), і з якого часу.
           agentOff: account && agentOffMap.has(account.id) ? { since: agentOffMap.get(account.id) } : null,
+          // Коли агент востаннє читав розмови (таск d06204ec): окремо від сесії прогріву.
+          inboxSyncedAt: account ? syncedMap.get(account.id) ?? null : null,
           connections: {
             ...(connectionsByAccount.get(account?.id ?? "") || { today: 0, total: 0 }),
             // Switched off for this account (16.10): said in the column, with the switch.

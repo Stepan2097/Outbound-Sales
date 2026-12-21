@@ -1748,6 +1748,21 @@ export async function unreadCount() {
 }
 
 /** When this account was last swept, so the agent knows where to stop reading. */
+/**
+ * Коли кожен акаунт востаннє читав розмови (таск d06204ec): одна вибірка за дві доби на всю таблицю
+ * «Акаунти», щоб лідген бачив, що розмови читаються, і не плутав це з сесією прогріву.
+ */
+export async function lastSyncedByAccount(accountIds, nowMs = Date.now()) {
+  const found = new Map();
+  if (!anty.configured() || !accountIds.length) return found;
+  const rows = await anty.from("wl_events").select("account_id,created_at").eq("type", SYNCED_TYPE)
+    .in("account_id", accountIds).gte("created_at", new Date(nowMs - 2 * 86_400_000).toISOString()).rows();
+  for (const row of rows) {
+    if (!found.has(row.account_id) || row.created_at > found.get(row.account_id)) found.set(row.account_id, row.created_at);
+  }
+  return found;
+}
+
 export async function lastSyncedAt(accountId) {
   const row = await anty.from("wl_events").select("created_at")
     .eq("account_id", accountId).eq("type", SYNCED_TYPE)
