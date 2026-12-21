@@ -118,3 +118,31 @@ export function describeLoginState(state = {}) {
   else why = `LinkedIn не пустив у стрічку (${state.reason || 'невідомо чому'})`;
   return `${why}.${heading}`;
 }
+
+/**
+ * The sign-in page, filled from the account's saved login (власник 21.12:
+ * «скрипт на сторінці логіну підставить пароль»). Only when the page really is
+ * the form, with a password field on it: a checkpoint, a code or a chooser is
+ * left exactly as it is. Returns true when the form was submitted; the caller
+ * settles again and judges the result. The password is typed, never logged.
+ */
+export async function signInWithPassword(page, { login = null, password = null } = {}) {
+  if (!password) return false;
+  const field = page.locator('input#password, input[name="session_password"]').first();
+  if (!(await field.count().catch(() => 0)) || !(await field.isVisible().catch(() => false))) return false;
+  if (login) {
+    const user = page.locator('input#username, input[name="session_key"]').first();
+    if (await user.count().catch(() => 0) && await user.isVisible().catch(() => false)) {
+      const current = await user.inputValue().catch(() => '');
+      if (!current.trim()) { await user.click(); await user.type(login, { delay: 60 }); }
+    }
+  }
+  await field.click();
+  await field.fill('');
+  await field.type(password, { delay: 70 });
+  await sleep(600);
+  const submit = page.locator('button[type="submit"]').first();
+  if (await submit.count().catch(() => 0)) await submit.click();
+  else await field.press('Enter');
+  return true;
+}

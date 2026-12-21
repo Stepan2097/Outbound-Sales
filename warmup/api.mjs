@@ -25,7 +25,7 @@ import {
   reassignInvite, recordCheck, recordFailed, recordSent, releaseFedInvite, requestInvite, waitingFacts
 } from "./invites.mjs";
 import { antyTimestampToIso, describeSession, durationMin } from "./sessions.mjs";
-import { encryptSecret, secretsConfigured } from "./secretbox.mjs";
+import { decryptSecret, encryptSecret, secretsConfigured } from "./secretbox.mjs";
 import { RECHECK_DONE, RECHECK_REQUESTED, issueLoginCheck, readLoginCheck } from "./login-check.mjs";
 import {
   activeRun, checkQuota, commitAction, connectQuotaToday, describeAccount, ensureDefaultStrategy, heldUntil, holdInvites, invitesHeldOn,
@@ -4145,6 +4145,16 @@ export async function handleWarmupApi({ request, response, url, sendJson, readJs
       // Why a session failed, in a person's words: the worker hands over the
       // error, the session's record and the screenshot, the model answers
       // before the report goes to the group (власник 03.11).
+      // The saved password of this one account, for the sign-in page the agent
+      // lands on when LinkedIn has logged the profile out (власник 21.12). Only
+      // the account the agent is working on, only when a password was saved; it
+      // is never written to a log or an event.
+      if (action === "login.credentials") {
+        const password = account.password_cipher ? decryptSecret(account.password_cipher) : null;
+        sendJson(response, 200, { success: true, login: account.login || null, password: password || null });
+        return true;
+      }
+
       if (action === "explain") {
         const said = await explainFailure({
           shot: typeof body.shot === "string" ? body.shot : null,

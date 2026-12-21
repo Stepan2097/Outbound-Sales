@@ -29,7 +29,7 @@ import { AntyApi } from './lib/anty-api.mjs';
 import { Telegram } from './lib/telegram.mjs';
 import { cloudFromEnv } from './lib/anty-cloud.mjs';
 import { fileURLToPath } from 'node:url';
-import { settle } from './lib/login-probe.mjs';
+import { settle, signInWithPassword } from './lib/login-probe.mjs';
 import { UNREACTED_BUTTON, isUnreacted } from './lib/reactions.mjs';
 import { TAB_HEAP_LIMIT_MB, describeMemory, freshTab, isTabCrash, oneTab, tabMemory } from './lib/tab.mjs';
 import { resolveProfiles } from './lib/profiles.mjs';
@@ -309,7 +309,21 @@ log(`сесію відкрито (${session.sessionId}${session.resumed ? ', п�
 
   // ── are we signed in, and as whom ────────────────────────────────────────
   await page.goto('https://www.linkedin.com/feed/', { waitUntil: 'domcontentloaded', timeout: 60000 });
-  const { signedIn, url, reason, seen } = await settle(page);
+  let { signedIn, url, reason, seen } = await settle(page);
+  // Logged out on a sign-in page: the account's saved password goes in, once,
+  // and the page is judged again. A checkpoint or code is never touched.
+  if (!signedIn && /login form|сторінка входу/.test(reason)) {
+    try {
+      const saved = await portal.credentials();
+      if (await signInWithPassword(page, saved)) {
+        log('🔑 на сторінці входу підставлено збережений пароль акаунта');
+        await portal.log('agent.login', 'Saved password entered on the sign-in page', { url }, 'info');
+        ({ signedIn, url, reason, seen } = await settle(page, 60000));
+      }
+    } catch (error) {
+      log(`   вхід паролем не вийшов: ${error.message}`);
+    }
+  }
   // The bounce can still be in flight for a moment after the feed paints;
   // anything read during it throws "execution context was destroyed".
   await sleep(rand(2500, 4000));

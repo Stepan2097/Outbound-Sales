@@ -60,3 +60,32 @@ test('сторінка, яка поїхала з-під запиту, не вв�
   const state = await settle(page, 9000);
   assert.equal(state.signedIn, true);
 });
+
+// 21.12: the sign-in page gets the account's saved password, typed, and nothing else.
+function formPage({ visible = true, userValue = '' } = {}) {
+  const typed = [];
+  const field = (name, value = '') => ({
+    count: async () => (visible ? 1 : 0), isVisible: async () => visible, inputValue: async () => value,
+    click: async () => {}, fill: async () => {}, press: async () => typed.push([name, 'Enter']),
+    type: async (text) => typed.push([name, text]), first() { return this; }
+  });
+  const submit = { count: async () => 1, click: async () => typed.push(['submit']), first() { return this; } };
+  return { typed, locator: (selector) => /password/.test(selector) ? field('password') : /username|session_key/.test(selector) ? field('login', userValue) : submit };
+}
+
+test('signInWithPassword types the saved password and submits the form', async () => {
+  const { signInWithPassword } = await import('./lib/login-probe.mjs');
+  const page = formPage();
+  assert.equal(await signInWithPassword(page, { login: 'a@b.c', password: 'secret' }), true);
+  assert.deepEqual(page.typed, [['login', 'a@b.c'], ['password', 'secret'], ['submit']]);
+});
+
+test('signInWithPassword does nothing without a saved password or without the form', async () => {
+  const { signInWithPassword } = await import('./lib/login-probe.mjs');
+  const none = formPage();
+  assert.equal(await signInWithPassword(none, { login: 'a@b.c', password: null }), false);
+  assert.deepEqual(none.typed, []);
+  const hidden = formPage({ visible: false });
+  assert.equal(await signInWithPassword(hidden, { password: 'secret' }), false);
+  assert.deepEqual(hidden.typed, []);
+});
