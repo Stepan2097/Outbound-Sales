@@ -33,7 +33,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   harvestConversations, harvestThread,
-  parseStamp, conversationRow, pickConversations, buildThread, externalIdFor, trimBody, personNameFrom,
+  parseStamp, conversationRow, pickConversations, buildThread, skeletonOf, externalIdFor, trimBody, personNameFrom,
 } from './lib/inbox-dom.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -249,6 +249,16 @@ describe('one conversation', () => {
     assert.deepEqual(built.payload.messages.map((m) => m.direction), ['in', 'in', 'out'], built.notes.join(' | '));
     assert.match(built.payload.messages[1].body, /next week/);
     assert.ok(!built.payload.messages.some((m) => /Головна/.test(m.body)), 'меню навігації не повідомлення');
+  });
+
+  test('таск 2d65d058: знімок будови сторінки не несе ні імен, ні тексту, ні адрес профілів', async (t) => {
+    if (!page) return t.skip('Chrome не знайдено');
+    await open('thread-roles.html');
+    const html = await page.evaluate(skeletonOf);
+    assert.match(html, /role="listitem"/);
+    assert.match(html, /href="\/in\/SLUG\/"/);
+    assert.match(html, /00:00/);
+    for (const secret of ['Marta', 'Kowalczyk', 'Mary', 'Tuesday', 'marta-kowalczyk', 'next week']) assert.ok(!html.includes(secret), secret);
   });
 
   test('the sidebar full of other conversations is not read as messages', async (t) => {

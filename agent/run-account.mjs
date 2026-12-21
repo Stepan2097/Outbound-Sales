@@ -560,6 +560,7 @@ log(`сесію відкрито (${session.sessionId}${session.resumed ? ', п�
         self: { slug: selfSlug, name: me },
         log,
         shot,
+        dump: async (name, html) => { if (html) { await fs.promises.writeFile(path.join(SHOTS, `${name}.html`), html); log(`  🧩 ${name}.html`); } },
         since: Number.isFinite(since) ? since : null,
         limit: Number(plan.inbox?.maxThreads) > 0 ? Number(plan.inbox.maxThreads) : 20,
         backfill: plan.inbox?.backfill?.from ? {

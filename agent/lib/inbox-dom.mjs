@@ -752,3 +752,37 @@ function headlineFrom(harvest, name) {
   if (!next || next.length > 220 || /^\d/.test(next)) return null;
   return next;
 }
+
+/**
+ * The messenger's markup with everything personal taken out (21.12.2026, таск 2d65d058): tags,
+ * roles, tabindex, aria flags and classes stay; text becomes its length (a time like «13:57» stays
+ * as «00:00»), names in alt and aria-label become ALT and LABEL, profile and thread links keep only
+ * their shape. Saved next to the screenshots when the list has no links, so the next LinkedIn
+ * markup is copied into a fixture instead of guessed at. Runs in the page; self-contained.
+ */
+export function skeletonOf() {
+  const keep = new Set(['role', 'tabindex', 'class', 'type', 'contenteditable', 'data-outbound-row', 'datetime']);
+  const out = [];
+  const walk = (node, depth) => {
+    if (depth > 60) return;
+    if (node.nodeType === 3) {
+      const t = node.textContent.replace(/\s+/g, ' ').trim();
+      if (t) out.push(/^\d{1,2}:\d{2}$/.test(t) ? '00:00' : `[${t.length}]`);
+      return;
+    }
+    if (node.nodeType !== 1) return;
+    const tag = node.tagName.toLowerCase();
+    if (['script', 'style', 'svg', 'noscript', 'iframe', 'link', 'meta'].includes(tag)) return;
+    const attrs = [];
+    for (const a of node.attributes) {
+      if (keep.has(a.name) || a.name.startsWith('aria-') && a.name !== 'aria-label') attrs.push(`${a.name}="${a.value.replace(/"/g, '')}"`);
+      else if (a.name === 'alt' || a.name === 'aria-label') attrs.push(`${a.name}="${a.value ? (a.name === 'alt' ? 'ALT' : 'LABEL') : ''}"`);
+      else if (a.name === 'href') attrs.push(`href="${a.value.replace(/\/in\/[^/?#]+/, '/in/SLUG').replace(/\/messaging\/thread\/[^/?#]+/, '/messaging/thread/KEY').replace(/[?#].*$/, '')}"`);
+    }
+    out.push(`<${tag}${attrs.length ? ' ' + attrs.join(' ') : ''}>`);
+    for (const c of node.childNodes) walk(c, depth + 1);
+    if (!['img', 'br', 'input', 'hr'].includes(tag)) out.push(`</${tag}>`);
+  };
+  walk(document.querySelector('main') || document.body, 0);
+  return out.join('');
+}

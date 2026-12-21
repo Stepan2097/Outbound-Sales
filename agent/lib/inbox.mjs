@@ -29,7 +29,7 @@
  * is what separates "nothing arrived" from "nobody looked".
  */
 import { VisitStopped } from './connections.mjs';
-import { harvestConversations, harvestThread, conversationRow, pickConversations, buildThread } from './inbox-dom.mjs';
+import { harvestConversations, harvestThread, conversationRow, pickConversations, buildThread, skeletonOf } from './inbox-dom.mjs';
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const rand = (lo, hi) => lo + Math.random() * (hi - lo);
@@ -235,6 +235,8 @@ export async function syncInbox(page, {
   guard = async () => {},
   log = () => {},
   shot = async () => {},
+  // Saves the page's markup without anything personal (skeletonOf), for a list without links.
+  dump = async () => {},
   since = null,
   limit = 20,
   // The past month, read back a portion a session (owner 16.10): `{ from, before, maxThreads }`
@@ -336,6 +338,9 @@ export async function syncInbox(page, {
   log(`  розмов у списку: ${rows.length}, беру ${fresh.picked.length}${backlog.size ? ` + ${backlog.size} за минулий місяць` : ''}${skipped.length ? `, пропускаю ${skipped.length}` : ''}`);
 
   const opened = new Set();
+  let dumped = 0;
+  const keyless = picked.some((row) => !row.threadKey);
+  if (keyless) await dump('5-inbox-skeleton', await page.evaluate(skeletonOf).catch(() => null)).catch(() => {});
   for (const row of picked) {
     // Two names for one row: the key is what a reader of the notes greps for,
     // the person is what a reader of the log recognises. A row from a list
@@ -345,6 +350,7 @@ export async function syncInbox(page, {
     try {
       await guard();
       const how = await openConversation(page, row, origin, pace);
+      if (keyless && dumped < 1) { dumped += 1; await dump('6-after-click-skeleton', await page.evaluate(skeletonOf).catch(() => null)).catch(() => {}); }
       await guard();
       await sleep(rand(1200, 2400) * pace);
       const { ok, harvest } = await settleThread(page, row, { pace });
