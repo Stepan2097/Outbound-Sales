@@ -167,6 +167,17 @@ describe('the conversation list', () => {
     assert.ok(raw.notes.some((note) => /лише посилання відкритої розмови/.test(note)), raw.notes.join(' | '));
   });
 
+  test('таск 2d65d058: нова розмітка без li і <time> (role=listitem, час текстом) читається вся, без повідомлень відкритої розмови', async (t) => {
+    if (!page) return t.skip('Chrome не знайдено');
+    await open('messaging-list-roles.html');
+    const raw = await page.evaluate(harvestConversations);
+    const rows = raw.rows.map((r) => conversationRow(r, NOW));
+    assert.deepEqual(rows.map((r) => r.name), ['Marta Kowalczyk', 'Dmytro Herasymenko', 'Sam Ortega'], raw.notes.join(' | '));
+    assert.deepEqual(rows.map((r) => r.stampText), ['11:18', '20 груд.', 'Сб']);
+    assert.ok(rows[1].at != null, '«20 груд.» читається як дата');
+    assert.equal(await page.evaluate(() => document.querySelectorAll('[data-outbound-row]').length), 3, 'кожен рядок позначено для кліку');
+  });
+
   test('сторінка з посиланнями читається по-старому: форма рядка не підмінює їх', async (t) => {
     if (!page) return t.skip('Chrome не знайдено');
     await open('messaging-list.html');

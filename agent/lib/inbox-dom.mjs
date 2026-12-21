@@ -70,6 +70,17 @@ export function harvestConversations() {
   const times = document.querySelectorAll('time').length;
   const chars = (document.body?.innerText ?? '').length;
 
+  // 21.12 (таск 2d65d058): у новій розмітці LinkedIn (акаунт Mary) немає ні li, ні <time>: рядок це
+  // [role=listitem] з кнопкою, аватаркою у figure і часом простим текстом («11:18», «20 груд.», «Сб»).
+  const STAMP = /^(?:\d{1,2}:\d{2}(?:\s?[ap]\.?m\.?)?|\d{1,2}\s+[a-zа-яіїєґ]{3,9}\.?(?:\s+\d{4})?|[a-zа-яіїєґ]{3,9}\s+\d{1,2}(?:,\s*\d{4})?|yesterday|вчора|mon|tue|wed|thu|fri|sat|sun|пн|вт|ср|чт|пт|сб|нд)$/i;
+  const timeLeaf = (card) => [...card.querySelectorAll('span, p, div')]
+    .find((el) => !el.children.length && STAMP.test(flat(el))) ?? null;
+  const roleCards = () => [...document.querySelectorAll('[role="listitem"]')].filter((el) =>
+    !el.querySelector('[role="listitem"]') && el.querySelector('[role="button"][tabindex]')
+    && el.querySelector('img[alt]') && timeLeaf(el)
+    && !el.querySelector('a[href*="/messaging/thread/"]')
+    && (el.offsetWidth || el.offsetHeight || el.getClientRects().length));
+
   /** The strings one card gives up, however the card was found. */
   const describe = (card, order) => ({
     // The avatar's alt text is the participant's name in every build so far,
@@ -89,7 +100,7 @@ export function harvestConversations() {
       : flat(card).split('·')
     ).map((s) => s.trim()).filter(Boolean).slice(0, 8),
     stampIso: card.querySelector('time')?.getAttribute('datetime') ?? null,
-    stampText: flat(card.querySelector('time')) || null,
+    stampText: flat(card.querySelector('time')) || flat(timeLeaf(card)) || null,
     order,
   });
 
@@ -104,10 +115,11 @@ export function harvestConversations() {
     li.querySelector('time') && li.querySelector('img[alt]') && !li.querySelector('li')
     && !li.querySelector('a[href*="/messaging/thread/"]')
     && (li.offsetWidth || li.offsetHeight || li.getClientRects().length));
-  const openThreadOnly = threadKeysOnPage.size <= 1 && listCards().length >= 2;
+  const rowCards = () => { const li = listCards(); if (li.length >= 2) return li; const role = roleCards(); return role.length > li.length ? role : li; };
+  const openThreadOnly = threadKeysOnPage.size <= 1 && rowCards().length >= 2;
   if (!anchors.length || openThreadOnly) {
     document.querySelectorAll(`[${'data-outbound-row'}]`).forEach((node) => node.removeAttribute('data-outbound-row'));
-    const cards = listCards();
+    const cards = rowCards();
     if (openThreadOnly) notes.push(`на сторінці лише посилання відкритої розмови, а рядків списку ${cards.length}: читаю список без посилань`);
     if (!cards.length) {
       notes.push(`жодного посилання на /messaging/thread/ (${location.pathname}, ${chars} символів тексту, ${times} міток часу)`);
