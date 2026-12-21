@@ -219,7 +219,8 @@ export async function loadAccount(id) {
  */
 // LinkedIn's words on a picture, read as the account's name (20.10: Chloe's
 // account showed as «Переглянути зображення» — the alt of an image in a post).
-export const NOT_A_NAME = /^(?:переглянути|переглянуть|view|show|відкрити|open|фото|photo|зображення|image|picture|аватар|avatar|обкладинк|cover)(?:\s|$)|зображення|\bimage\b|фото профілю|\bprofile (?:photo|picture)\b/i;
+// 21.12: акаунт Богдана став «Грати в Zip» (заклик до гри LinkedIn у стрічці), тож заклики до гор теж не ім'я.
+export const NOT_A_NAME = /^(?:грати|грайте|зіграти|зіграйте|play|solve|розв['’]язати|розв['’]яжіть)(?:\s|$)|^(?:zip|queens|tango|pinpoint|crossclimb|mini sudoku)$|^(?:переглянути|переглянуть|view|show|відкрити|open|фото|photo|зображення|image|picture|аватар|avatar|обкладинк|cover)(?:\s|$)|зображення|\bimage\b|фото профілю|\bprofile (?:photo|picture)\b/i;
 
 function toIdentity(event) {
   const raw = typeof event?.meta?.who === "string" ? event.meta.who.trim() : "";

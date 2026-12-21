@@ -27,3 +27,11 @@ test("ім'я акаунта — останнє справжнє: один не�
   assert.equal(knownIdentity([login("Mary Lindsay", "2026-10-20T09:00:00Z"), login("Chloe Stewart", "2026-10-19T15:00:00Z")]).name, "Mary Lindsay", "новий справжній вхід — нове ім'я");
   assert.equal(knownIdentity([]), null);
 });
+
+test("21.12: заклик до гри LinkedIn («Грати в Zip») не ім'я, лишається останнє справжнє", async () => {
+  for (const text of ["Грати в Zip", "Play Zip", "Зіграйте в Queens", "Solve today's Tango", "Zip"]) assert.equal(NOT_A_NAME.test(text), true, text);
+  for (const text of ["Bohdan Naiborovskyi", "Mary Lindsay", "Playa Sanchez", "Zipora Cohen"]) assert.equal(NOT_A_NAME.test(text), false, text);
+  const { knownIdentity } = await import("../warmup/store.mjs");
+  const login = (who, at) => ({ meta: { who, slug: "bohdan-naiborovskyi-025464383" }, created_at: at });
+  assert.equal(knownIdentity([login("Грати в Zip", "2026-12-21T08:10:00Z"), login("Bohdan Naiborovskyi", "2026-12-20T08:00:00Z")]).name, "Bohdan Naiborovskyi");
+});
