@@ -240,6 +240,17 @@ describe('one conversation', () => {
     assert.equal(built.payload.messages[1].direction, 'in');
   });
 
+  test('таск 2d65d058: розмова в новій розмітці (role=list, без li і <time>) читається з авторами, меню не береться', async (t) => {
+    if (!page) return t.skip('Chrome не знайдено');
+    await open('thread-roles.html');
+    const harvest = await page.evaluate(harvestThread);
+    const built = buildThread({ threadKey: '2-ROLES', harvest, self: { slug: 'mary-lindsay', name: null }, nowMs: NOW });
+    assert.ok(!built.skip, built.skip);
+    assert.deepEqual(built.payload.messages.map((m) => m.direction), ['in', 'in', 'out'], built.notes.join(' | '));
+    assert.match(built.payload.messages[1].body, /next week/);
+    assert.ok(!built.payload.messages.some((m) => /Головна/.test(m.body)), 'меню навігації не повідомлення');
+  });
+
   test('the sidebar full of other conversations is not read as messages', async (t) => {
     if (!page) return t.skip('Chrome не знайдено');
     await open('thread-reply.html');

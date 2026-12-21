@@ -179,7 +179,12 @@ async function openConversation(page, row, origin, pace = 1) {
     }
   }
 
-  if (!row.threadKey) return link ? 'клік не спрацював' : 'рядок зник зі списку';
+  if (!row.threadKey) {
+    // 21.12 (таск 2d65d058): what the click changed, for the note, so a list whose rows do not move
+    // the address is told apart from a click that hit nothing.
+    const who = await page.evaluate(() => [...document.querySelectorAll('[role="list"] a[href*="/in/"]')].map((a) => (a.getAttribute('href') || '').split('?')[0]).slice(-1)[0] ?? null).catch(() => null);
+    return link ? `клік не змінив адресу; ${row.fromKey ? 'відкрита та сама' : 'без ключа'}; останній автор ${who ? 'є' : 'не видно'}; ${await link.evaluate((el) => `${el.tagName.toLowerCase()}${el.getAttribute('role') ? `[role=${el.getAttribute('role')}]` : ''}`).catch(() => '?')}` : 'рядок зник зі списку';
+  }
   await page.goto(`${origin}/messaging/thread/${encodeURIComponent(row.threadKey)}/`,
     { waitUntil: 'domcontentloaded', timeout: 45_000 });
   return link ? 'клік не спрацював, перехід' : 'перехід';
@@ -356,7 +361,7 @@ export async function syncInbox(page, {
         continue;
       }
       if (opened.has(threadKey)) {
-        result.notes.push(`${label}: той самий ключ ${threadKey} вже читали цього прогону`);
+        result.notes.push(`${label}: той самий ключ ${threadKey} вже читали цього прогону (${how})`);
         continue;
       }
       opened.add(threadKey);

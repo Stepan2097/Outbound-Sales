@@ -127,7 +127,7 @@ export function harvestConversations() {
     }
     notes.push(`список без посилань: беру ${cards.length} рядків за часом і аватаркою (${location.pathname})`);
     const rows = cards.map((card, index) => {
-      card.setAttribute('data-outbound-row', String(index));
+      (card.matches('[role="listitem"]') ? (card.querySelector('[role="button"][tabindex]') ?? card) : card).setAttribute('data-outbound-row', String(index));
       // No key until the click lands: the id lives only in the address bar.
       return { threadKey: null, rowMark: index, href: null, ...describe(card, index) };
     });
@@ -239,10 +239,14 @@ export function harvestThread(scope = 'document') {
   if (!items.length) {
     how = 'structure';
     let best = [];
-    for (const list of root.querySelectorAll('ul, ol')) {
-      // The conversation list. Not this one.
-      if (list.querySelector('a[href*="/messaging/thread/"]')) continue;
-      const kids = [...list.children].filter((li) => li.querySelector('p, time') || flat(li).length > 20);
+    for (const list of root.querySelectorAll('ul, ol, [role="list"]')) {
+      // The conversation list. Not this one. Nor a menu (21.12, таск 2d65d058: in Mary's markup the
+      // only ul on the page is the navigation, and its first item was read as message #0).
+      if (list.querySelector('a[href*="/messaging/thread/"], [data-outbound-row]') || list.closest('nav, header')) continue;
+      const own = list.matches('[role="list"]')
+        ? [...list.querySelectorAll('[role="listitem"]')].filter((el) => el.parentElement.closest('[role="list"]') === list)
+        : [...list.children];
+      const kids = own.filter((li) => li.querySelector('p, time') || flat(li).length > 20);
       if (kids.length > best.length) best = kids;
     }
     items = best;
@@ -253,6 +257,8 @@ export function harvestThread(scope = 'document') {
     return { items: [], header: [], how, notes, url: location.href, chars: (document.body?.innerText ?? '').length };
   }
 
+  const STAMP = /^(?:\d{1,2}:\d{2}(?:\s?[ap]\.?m\.?)?)$/i;
+  const timeLeaf = (el) => [...el.querySelectorAll('span, div')].find((n) => !n.children.length && STAMP.test(flat(n))) ?? null;
   const out = items.map((li, index) => {
     const link = li.querySelector('a[href*="/in/"]');
     const timeEl = li.querySelector('time');
@@ -269,7 +275,7 @@ export function harvestThread(scope = 'document') {
       linkText: link ? flat(link) : null,
       alts: [...li.querySelectorAll('img[alt]')].map((img) => (img.getAttribute('alt') || '').trim()).filter(Boolean),
       stampIso: timeEl?.getAttribute('datetime') ?? null,
-      stampText: flat(timeEl) || null,
+      stampText: flat(timeEl) || flat(timeLeaf(li)) || null,
       paragraphs,
       // The fallback body, for a build where the bubble is not a <p>. Kept
       // separately so the node side can prefer the paragraphs and still have
