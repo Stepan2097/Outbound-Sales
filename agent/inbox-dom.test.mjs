@@ -539,7 +539,25 @@ describe('service cards', () => {
     assert.equal(personNameFrom('Viewer Smith'), 'Viewer Smith');
     assert.equal(personNameFrom('Oleh Petrenko'), 'Oleh Petrenko');
     assert.equal(personNameFrom('Переглянути профіль'), '', 'без імені лишається порожньо, а не службові слова');
+    assert.equal(personNameFrom('Переглянути профіль учасника Mary Lindsay'), 'Mary Lindsay');
+    assert.equal(personNameFrom('Переглянути профіль користувача Oleh Petrenko'), 'Oleh Petrenko');
+    assert.equal(personNameFrom('View the profile of Anna Lee'), 'Anna Lee');
     assert.equal(personNameFrom(null), '');
+  });
+
+  test('our own messages in the new messenger stay ours: an /in/ link by member id and «учасника» before the name', () => {
+    // 21.12, Mary live: the thread links people by member id (ACoAA…), not by the
+    // vanity slug, and the link says «Переглянути профіль учасника Mary Lindsay».
+    // Neither matched us, so her own messages were filed as a stranger's replies.
+    const harvest = { items: [
+      { index: 0, slug: 'ACoAAE2jMyYBexample', linkText: 'Переглянути профіль учасника Mary Lindsay', alts: [], paragraphs: ['Hi Tom, quick question'], stampText: '9:12 AM' },
+      { index: 1, slug: 'ACoAAAXQ94oexample', linkText: 'Переглянути профіль учасника Tom Fake', alts: [], paragraphs: ['Sure, go ahead'], stampText: '9:40 AM' },
+      { index: 2, slug: null, linkText: null, alts: [], paragraphs: ['thanks!'], stampText: '9:41 AM' },
+    ] };
+    const built = buildThread({ threadKey: '2-SELF', harvest, self: { slug: 'mary-lindsay-432275304', name: 'Mary Lindsay' }, nowMs: NOW });
+    assert.deepEqual(built.payload.messages.map((m) => m.direction), ['out', 'in', 'in']);
+    assert.equal(built.payload.participant.name, 'Tom Fake');
+    assert.equal(built.inbound, 2);
   });
 
   test('a card does not decide who the next grouped bubble belongs to', () => {

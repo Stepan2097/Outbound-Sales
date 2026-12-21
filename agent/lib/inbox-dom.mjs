@@ -444,7 +444,9 @@ export function personNameFrom(value) {
   const text = String(value ?? '').replace(/\s+/g, ' ').trim();
   const owner = /^view\s+(.+?)['’]s\s+profile(?:\s+(?:photo|picture))?$/i.exec(text);
   if (owner) return owner[1].trim();
-  return text.replace(/^(?:переглянути\s+профіль|view\s+profile\s+of|view\s+profile)(?:\s+|$)/i, '').trim();
+  // 21.12 (таск 2d65d058): the Ukrainian build of the new messenger says «Переглянути профіль
+  // учасника Mary Lindsay». Left on, «учасника» made our own messages someone else's.
+  return text.replace(/^(?:переглянути\s+профіль(?:\s+(?:учасника|користувача))?|view\s+(?:the\s+)?profile\s+of|view\s+profile)(?:\s+|$)/i, '').trim();
 }
 
 /**
