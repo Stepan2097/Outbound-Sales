@@ -160,6 +160,16 @@ export function harvestConversations() {
     rows.push({ threadKey, href, rowMark: null, ...describe(card, rows.length) });
   }
 
+  // 21.12 (таск 2d65d058): у Mary список з кількох розмов, а читається одна, і не через рядки li.
+  // Будову сторінки кажемо числами й назвами тегів, без жодного імені чи тексту, щоб знайти рядок.
+  if (rows.length === 1) {
+    const avatars = [...document.querySelectorAll('img[alt]')].filter((img) => (img.offsetWidth || img.getClientRects().length));
+    const shape = (el) => el ? `${el.tagName.toLowerCase()}${el.getAttribute('role') ? `[role=${el.getAttribute('role')}]` : ''}${el.hasAttribute('tabindex') ? '[tabindex]' : ''}` : '-';
+    const chain = (img) => { const out = []; let node = img.parentElement; for (let i = 0; i < 7 && node; i += 1) { out.push(shape(node)); node = node.parentElement; } return out.join('<'); };
+    notes.push(`будова: li ${document.querySelectorAll('li').length}, li з time ${[...document.querySelectorAll('li')].filter((li) => li.querySelector('time')).length}, li з img[alt] ${[...document.querySelectorAll('li')].filter((li) => li.querySelector('img[alt]')).length}, time ${times}, role=listitem ${document.querySelectorAll('[role="listitem"]').length}, видимих аватарок ${avatars.length}`);
+    for (const img of avatars.slice(0, 4)) notes.push(`аватарка: ${chain(img)}`);
+  }
+
   if (!rows.length) notes.push(`знайшов ${anchors.length} посилань, але жодного ключа розмови в них`);
   return { rows, notes, chars, times, url: location.href };
 }
