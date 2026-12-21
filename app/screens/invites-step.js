@@ -5,6 +5,7 @@
 // прийняті з'являються в «Нових» серед друзів акаунта. Тут нічого не збагачується.
 
 import { api, escapeAttr, escapeHtml, refreshIcons } from "../core.js";
+import { dropdownHtml } from "../dropdown.js";
 
 const STORE_KEY = "outbound.invites.step";
 const PAGE = 25;
@@ -66,59 +67,66 @@ async function loadPage() {
 const account = () => step.accounts.find((row) => row.id === step.accountId) || null;
 const canPick = (contact) => contact.linkedin && !contact.invite;
 
-function quotaHtml() {
+function quotaText() {
   const row = account();
-  if (!row) return `<span class="invites-step-quota">Немає акаунта, з якого ти можеш надсилати запити.</span>`;
-  if (row.connectQuota === 0 && row.connectsLeft === 0) {
-    return `<span class="invites-step-quota is-warn">Сьогодні запитів з цього акаунта не буде (прогрів не дозволяє або LinkedIn обмежив). У черзі: ${row.waiting || 0}.</span>`;
-  }
-  return `<span class="invites-step-quota">Сьогодні ще <b>${row.connectsLeft}</b> з ${row.connectQuota} · у черзі ${row.waiting || 0}</span>`;
+  if (!row) return "немає свого акаунта";
+  if (row.connectQuota === 0 && row.connectsLeft === 0) return `сьогодні запитів не буде · у черзі ${row.waiting || 0}`;
+  return `сьогодні ще ${row.connectsLeft} з ${row.connectQuota} · у черзі ${row.waiting || 0}`;
 }
 
 function rowHtml(contact) {
   const state = contact.invite ? STATES[contact.invite.state] || STATES.other : null;
   const box = canPick(contact)
     ? `<input type="checkbox" data-invites-pick="${escapeAttr(contact.id)}" ${step.picked.has(contact.id) ? "checked" : ""} aria-label="Поставити в запити: ${escapeAttr(contact.name)}" />`
-    : `<span class="invites-step-box" aria-hidden="true"></span>`;
+    : `<span class="inv-box" aria-hidden="true"></span>`;
   const badge = state
-    ? `<span class="pill ${state[1]}">${state[0]}${contact.invite.mine === false ? " · інший акаунт" : ""}</span>`
-    : contact.linkedin ? "" : `<span class="pill tone-muted">без LinkedIn</span>`;
-  return `<li class="invites-step-row">${box}<span class="invites-step-person"><b>${escapeHtml(contact.name || "Без імені")}</b><span>${escapeHtml([contact.position, contact.company].filter(Boolean).join(" · "))}</span></span>${badge}</li>`;
+    ? `<span class="inv-state is-${escapeAttr(contact.invite.state)}">${state[0]}${contact.invite.mine === false ? " · інший акаунт" : ""}</span>`
+    : contact.linkedin ? "" : `<span class="inv-state is-none">без LinkedIn</span>`;
+  return `<li class="inv-row${step.picked.has(contact.id) ? " is-picked" : ""}">${box}<span class="inv-person"><b>${escapeHtml(contact.name || "Без імені")}</b><small>${escapeHtml([contact.position, contact.company].filter(Boolean).join(" · "))}</small></span>${badge}</li>`;
 }
 
 function render() {
   const root = document.getElementById("invitesStep");
   if (!root) return;
+  const folder = step.folders.find((row) => row.id === step.folderId);
+  const row = account();
+  const chip = (label, value) => `<button type="button" class="tri-chip" data-invites="toggle"><span>${label}</span><b>${escapeHtml(value)}</b></button>`;
+  const top = `<div class="tri-top inv-top">
+      <button type="button" class="inv-title" data-invites="toggle" aria-expanded="${step.open}"><i data-lucide="user-plus"></i><span>Запити в друзі</span></button>
+      ${step.open || !step.folderId ? "" : `<div class="tri-chips">${chip("Папка", folder?.name || "не вибрано")}${row ? chip("Акаунт", row.label || row.antyLabel || "акаунт") : ""}</div>`}
+      <span class="tri-spacer"></span>
+      ${step.accounts.length ? `<span class="tri-count">${escapeHtml(quotaText())}</span>` : ""}
+      <button type="button" class="tri-ghost" data-invites="toggle" aria-label="${step.open ? "Згорнути" : "Розгорнути"}"><i data-lucide="${step.open ? "chevron-up" : "chevron-down"}"></i></button>
+    </div>`;
   if (!step.open) {
-    root.innerHTML = `<button type="button" class="invites-step-toggle" data-invites="toggle" aria-expanded="false"><i data-lucide="user-plus"></i><span>Запити в друзі з папки: перший крок, до збагачення</span><i data-lucide="chevron-down"></i></button>`;
+    root.innerHTML = `<div class="triage-page inv">${top}</div>`;
     refreshIcons(root);
     return;
   }
   const contacts = step.page?.contacts || [];
   const pickable = contacts.filter(canPick);
   const total = Number(step.page?.total) || 0;
-  const list = !step.folderId ? `<p class="invites-step-empty">Обери папку.</p>`
-    : !step.page ? `<p class="invites-step-empty">Читаю папку…</p>`
-    : step.page.error ? `<p class="invites-step-empty is-error">${escapeHtml(step.page.error)}</p>`
-    : contacts.length ? `<ul class="invites-step-list">${contacts.map(rowHtml).join("")}</ul>` : `<p class="invites-step-empty">У папці нікого.</p>`;
-  root.innerHTML = `<section class="panel invites-step" aria-label="Запити в друзі">
-    <header class="invites-step-head">
-      <button type="button" class="invites-step-toggle" data-invites="toggle" aria-expanded="true"><i data-lucide="user-plus"></i><span>Запити в друзі</span><i data-lucide="chevron-up"></i></button>
-      <p>Агент надсилає запити в сесіях з 08:00 до 20:00 у межах денної квоти акаунта. Прийняті з'являються тут, у «Нових», і лише тоді їх можна збагачувати.</p>
-    </header>
-    <div class="invites-step-controls">
-      <label><span>Папка</span><select data-invites="folder"><option value="">Обери папку</option>${step.folders.map((folder) => `<option value="${escapeAttr(folder.id)}" ${folder.id === step.folderId ? "selected" : ""}>${escapeHtml(folder.name)} (${folder.contactCount ?? "?"})</option>`).join("")}</select></label>
-      <label><span>Акаунт</span><select data-invites="account">${step.accounts.map((row) => `<option value="${escapeAttr(row.id)}" ${row.id === step.accountId ? "selected" : ""}>${escapeHtml(row.label || row.antyLabel || "акаунт")}</option>`).join("")}</select></label>
-      ${quotaHtml()}
-    </div>
-    ${list}
-    <footer class="invites-step-foot">
-      ${pickable.length ? `<button type="button" class="text-button" data-invites="all">${pickable.every((contact) => step.picked.has(contact.id)) ? "Зняти всіх" : `Вибрати всіх на сторінці (${pickable.length})`}</button>` : ""}
-      <button type="button" class="primary-button" data-invites="queue" ${step.picked.size && account() && !step.busy ? "" : "disabled"}><span>${step.busy ? "Ставлю…" : `Поставити в запити (${step.picked.size})`}</span></button>
-      ${total > PAGE ? `<span class="invites-step-pages"><button type="button" class="text-button" data-invites="prev" ${step.offset ? "" : "disabled"}>Назад</button>${step.offset + 1}-${Math.min(step.offset + PAGE, total)} з ${total}<button type="button" class="text-button" data-invites="next" ${step.offset + PAGE < total ? "" : "disabled"}>Далі</button></span>` : ""}
-    </footer>
-    ${step.notice ? `<p class="today-notice ${step.tone}" role="status">${escapeHtml(step.notice)}</p>` : ""}
-  </section>`;
+  const list = !step.folderId ? `<p class="triage-muted">Обери папку, з якої ставити людей у запити.</p>`
+    : !step.page ? `<p class="triage-muted">Читаю папку…</p>`
+    : step.page.error ? `<p class="esp-notice is-bad">${escapeHtml(step.page.error)}</p>`
+    : contacts.length ? `<ul class="inv-list">${contacts.map(rowHtml).join("")}</ul>` : `<p class="triage-muted">У папці нікого.</p>`;
+  root.innerHTML = `<div class="triage-page inv">${top}
+    <section class="tri-zone inv-zone" aria-label="Запити в друзі">
+      <p class="triage-muted inv-lead">Перший крок до збагачення: агент надсилає запити в сесіях з 08:00 до 20:00 у межах денної квоти акаунта. Хто прийняв, з'являється нижче, у «Нових».</p>
+      <div class="inv-controls">
+        <div class="triage-field"><span>Папка</span>${dropdownHtml({ id: "invites-folder", field: "folder", dataAttr: "data-invites", value: step.folderId, placeholder: "Обери папку…", options: step.folders.map((row) => ({ value: row.id, label: row.name, hint: row.contactCount != null ? String(row.contactCount) : "" })) })}</div>
+        <div class="triage-field"><span>Акаунт</span>${dropdownHtml({ id: "invites-account", field: "account", dataAttr: "data-invites", value: step.accountId, placeholder: "Немає акаунта", options: step.accounts.map((row) => ({ value: row.id, label: row.label || row.antyLabel || "акаунт", hint: `ще ${row.connectsLeft} з ${row.connectQuota}` })) })}</div>
+      </div>
+      ${list}
+      <footer class="inv-foot">
+        ${pickable.length ? `<button type="button" class="text-button" data-invites="all">${pickable.every((contact) => step.picked.has(contact.id)) ? "Зняти всіх" : `Вибрати всіх на сторінці (${pickable.length})`}</button>` : ""}
+        ${total > PAGE ? `<span class="inv-pages"><button type="button" class="tri-ghost" data-invites="prev" ${step.offset ? "" : "disabled"} aria-label="Назад"><i data-lucide="chevron-left"></i></button><span class="tri-count">${step.offset + 1}-${Math.min(step.offset + PAGE, total)} з ${total}</span><button type="button" class="tri-ghost" data-invites="next" ${step.offset + PAGE < total ? "" : "disabled"} aria-label="Далі"><i data-lucide="chevron-right"></i></button></span>` : ""}
+        <span class="tri-spacer"></span>
+        <button type="button" class="primary-button" data-invites="queue" ${step.picked.size && row && !step.busy ? "" : "disabled"}><i data-lucide="send"></i><span>${step.busy ? "Ставлю…" : `Поставити в запити${step.picked.size ? ` (${step.picked.size})` : ""}`}</span></button>
+      </footer>
+      ${step.notice ? `<p class="esp-notice ${step.tone === "is-error" ? "is-bad" : step.tone === "is-warn" ? "is-warn" : "is-ok"}" role="status">${escapeHtml(step.notice)}</p>` : ""}
+    </section>
+  </div>`;
   refreshIcons(root);
 }
 
@@ -150,7 +158,7 @@ async function queuePicked() {
 
 document.addEventListener("click", (event) => {
   const target = event.target.closest?.("#invitesStep [data-invites]");
-  if (!target || target.tagName === "SELECT") return;
+  if (!target || target.tagName === "INPUT") return;
   const act = target.dataset.invites;
   if (act === "toggle") {
     step.open = !step.open;
@@ -177,7 +185,7 @@ document.addEventListener("change", (event) => {
     pick.checked ? step.picked.add(pick.dataset.invitesPick) : step.picked.delete(pick.dataset.invitesPick);
     return render();
   }
-  const select = event.target.closest?.("#invitesStep select[data-invites]");
+  const select = event.target.closest?.('#invitesStep input[type="hidden"][data-invites]');
   if (!select) return;
   if (select.dataset.invites === "folder") {
     step.folderId = select.value;
