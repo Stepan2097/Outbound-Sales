@@ -110,12 +110,18 @@ export async function settleThread(page, row, { timeoutMs = 20_000, pace = 1 } =
     try {
       const harvest = await page.evaluate(harvestThread);
       const url = page.url();
-      // A row that came without a key is "here" as soon as any thread is open:
-      // which thread it turned out to be is read from the address bar after.
+      // A row that came without a key is "here" once the address shows a thread other than the one
+      // open before the click (21.12, таск 2d65d058: the old check passed at once on the thread
+      // already open, and every row of Mary's list re-read it). The row that IS the open thread
+      // never changes the address, so after a while any thread counts.
+      const key = threadKeyFromUrl(url);
+      const waited = Date.now() - (deadline - timeoutMs);
       const here = row.threadKey
         ? (url.includes(encodeURIComponent(row.threadKey)) || url.includes(row.threadKey))
-        : Boolean(threadKeyFromUrl(url));
-      if (here && harvest.items.length) return { ok: true, harvest };
+        : Boolean(key) && (row.fromKey === undefined || key !== row.fromKey || waited > 6000 * pace);
+      // A thread still painting its grey placeholders has items without any author hint.
+      const painted = harvest.items.some((it) => it.slug || it.linkText || it.alts?.length) || waited > 8000 * pace;
+      if (here && harvest.items.length && painted) return { ok: true, harvest };
       last = harvest;
     } catch { /* still routing */ }
     await sleep(Math.max(50, 1200 * pace));
@@ -133,9 +139,10 @@ export async function settleThread(page, row, { timeoutMs = 20_000, pace = 1 } =
  * is kept as the fallback for when the row has scrolled out from under us.
  */
 async function openConversation(page, row, origin, pace = 1) {
+  if (!row.threadKey) row.fromKey = threadKeyFromUrl(page.url());
   const here = () => (row.threadKey
     ? (page.url().includes(encodeURIComponent(row.threadKey)) || page.url().includes(row.threadKey))
-    : Boolean(threadKeyFromUrl(page.url())));
+    : Boolean(threadKeyFromUrl(page.url())) && threadKeyFromUrl(page.url()) !== row.fromKey);
   // A row with no link is the marked element the harvest read, clicked where
   // it sits. There is no navigation to fall back on: the id it would need is
   // exactly what the page no longer carries.

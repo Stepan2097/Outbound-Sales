@@ -207,6 +207,18 @@ describe('a sweep of the messenger', () => {
    * says «Шукати повідомлення», nothing on the page says "message", and the
    * wait used to give up over two conversations on screen.
    */
+  // 21.12.2026, таск 2d65d058: у Mary клік по рядку без посилання міняє адресу не одразу, і агент
+  // брав ще відкриту розмову за нову: кожен рядок давав «той самий ключ вже читали».
+  test('a list without links that opens on a thread reads every row, not the open one again', async (t) => {
+    if (!page) return t.skip('Chrome не знайдено');
+    inboxFixture = 'messaging-roles-spa.html';
+    const portal = stubPortal();
+    const result = await sweep(portal);
+    const keys = portal.calls.threads.map((th) => th.threadKey);
+    assert.equal(new Set(keys).size, 3, `${keys.join(', ')} | ${result.notes.join(' | ')}`);
+    assert.ok(!result.notes.some((n) => /той самий ключ/.test(n)), result.notes.join(' | '));
+  });
+
   test('a messenger in Ukrainian is waited for and read, dates included', async (t) => {
     if (!page) return t.skip('Chrome не знайдено');
     inboxFixture = 'messaging-list-uk.html';

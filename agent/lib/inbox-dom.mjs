@@ -284,6 +284,19 @@ export function harvestThread(scope = 'document') {
     };
   });
 
+  // 21.12 (таск 2d65d058): when no message has any author hint, record how the thread is built
+  // (tags and counts only, no names or text) so the next markup can be read from evidence.
+  if (out.length && !out.some((it) => it.slug || it.linkText || it.alts.length)) {
+    const chain = (el) => { const parts = []; for (let n = el, i = 0; n && n !== document.body && i < 7; n = n.parentElement, i += 1) parts.push(n.tagName.toLowerCase() + (n.getAttribute('role') ? `[role=${n.getAttribute('role')}]` : '')); return parts.join('<'); };
+    const count = (sel) => root.querySelectorAll(sel).length;
+    notes.push(`будова розмови (${how}): елементів ${out.length}, li ${count('li')}, role=listitem ${count('[role="listitem"]')}, img[alt] ${count('img[alt]')}, a /in/ ${count('a[href*="/in/"]')}, time ${count('time')}, p ${count('p')}, aria-busy ${count('[aria-busy="true"]')}`);
+    notes.push(`перший елемент: ${chain(items[0])}`);
+    const alt = root.querySelector('main img[alt]:not([alt=""])') || root.querySelector('img[alt]:not([alt=""])');
+    if (alt) notes.push(`аватарка в розмові: ${chain(alt)}`);
+    const p = root.querySelector('main p') || root.querySelector('p');
+    if (p) notes.push(`абзац у розмові: ${chain(p)}`);
+  }
+
   return {
     items: out,
     // The top of the thread: the participant's name and headline are here in

@@ -1,0 +1,23 @@
+<!-- 21.12.2026 (таск 2d65d058): месенджер у новій розмітці, як у Mary, що відкривається одразу на
+     розмові. Рядки без посилань ([role=listitem] з кнопкою); клік міняє адресу не одразу, а за
+     ~0,4 с, і перемальовує розмову праворуч. Імена вигадані. -->
+<title>Messaging | LinkedIn</title>
+<div class="list"><div role="list">
+  <div role="listitem"><div role="button" tabindex="0" data-key="2-QUFBQQ=="><figure><img alt="Marta Kowalczyk" src="a.png"></figure><span>Marta Kowalczyk</span><span>11:18</span><span>Hi Mary</span></div></div>
+  <div role="listitem"><div role="button" tabindex="0" data-key="2-QkJCQg=="><figure><img alt="Dmytro Herasymenko" src="b.png"></figure><span>Dmytro Herasymenko</span><span>10:40</span><span>Привіт</span></div></div>
+  <div role="listitem"><div role="button" tabindex="0" data-key="2-Q0NDQw=="><figure><img alt="Sam Ortega" src="c.png"></figure><span>Sam Ortega</span><span>09:05</span><span>Thanks</span></div></div>
+</div></div>
+<section id="pane"></section>
+<script>
+  const draw = (key) => {
+    const who = document.querySelector(`[data-key="${key}"] img`).alt;
+    const slug = who.toLowerCase().replace(/\s+/g, '-');
+    document.getElementById('pane').innerHTML = `<ul>
+      <li class="msg-s-message-list__event"><a href="/in/${slug}/"><img alt="${who}" src="x.png"></a><time datetime="2026-09-16T09:00:00.000Z">09:00</time><p>Hello from ${who}</p></li></ul>`;
+  };
+  history.replaceState(null, '', '/messaging/thread/2-QUFBQQ==/');
+  draw('2-QUFBQQ==');
+  for (const b of document.querySelectorAll('[data-key]')) b.addEventListener('click', () => {
+    setTimeout(() => { history.pushState(null, '', `/messaging/thread/${b.dataset.key}/`); draw(b.dataset.key); }, 400);
+  });
+</script>
