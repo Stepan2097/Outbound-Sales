@@ -303,10 +303,25 @@ test('видалений профіль, що відповідає 200 і пер
   assert.deepEqual(await page.evaluate(() => window.sent), []);
 });
 
-test('a redirected profile is not treated as the queued recipient', async (t) => {
+// 21.12 (таск ba6d8fca): LinkedIn веде на нову адресу тієї самої людини, і Lourdes з 19.12 зупиняла на
+// цьому кожну сесію, а з нею й читання розмов. Те саме ім'я в заголовку: та сама людина, візит іде далі.
+test('редірект на іншу адресу з тим самим ім\'ям: та сама людина, запит іде, візит не зупиняється', async (t) => {
   const page = await profile(t, { redirected: true });
-  await assert.rejects(sendInvitation(page, queued, { sleep }), VisitStopped);
+  assert.equal(await sendInvitation(page, queued, { sleep }), 'sent');
+});
+
+test('редірект на профіль з іншим ім\'ям: людину пропущено як profile_gone, нічого не надіслано, візит не зупиняється', async (t) => {
+  const page = await profile(t, { redirected: true, nameless: true });
+  assert.equal(await sendInvitation(page, queued, { sleep }), 'profile_gone');
   assert.deepEqual(await page.evaluate(() => window.sent), []);
+});
+
+test('щоденна перевірка запитів не зупиняється на редіректі тієї самої людини', async (t) => {
+  const page = await profile(t, { redirected: true, pending: true });
+  let reported = null;
+  const portal = { invitesChecked: async (results) => { reported = results; return { success: true }; } };
+  await checkInvitations(page, portal, [queued], { sleep, guard: async () => {} });
+  assert.deepEqual(reported, [{ outreachId: 'invite-1', state: 'pending' }]);
 });
 
 // 16.10, the owner: the invitation limit holds the invitations until tomorrow

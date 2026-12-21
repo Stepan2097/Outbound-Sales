@@ -312,6 +312,16 @@ export async function relation(card) {
   return null;
 }
 
+/** Чи стоїть ім'я людини з черги в заголовку h1 сторінки (усі слова імені, без діакритики й регістру). */
+async function headingHasName(page, name) {
+  const tokens = nameTokens(name);
+  if (!tokens.length) return false;
+  return page.evaluate((tokens) => {
+    const flat = (text) => String(text || '').normalize('NFKD').replace(/\p{M}+/gu, '').toLowerCase();
+    return [...document.querySelectorAll('main h1, h1')].some((heading) => tokens.every((token) => flat(heading.textContent).includes(token)));
+  }, tokens).catch(() => false);
+}
+
 async function openProfile(page, invite, { sleep = wait, guard = async () => {} } = {}) {
   const expected = profileSlug(invite.linkedin);
   if (!expected) throw new VisitStopped('The queue contains an invalid LinkedIn profile URL');
@@ -322,14 +332,23 @@ async function openProfile(page, invite, { sleep = wait, guard = async () => {} 
   // page to /404/. On 09.10.2026 that read as «redirected away from the
   // queued person» and stopped Profile 48's every visit on the same person.
   if (response?.status() === 404 || /^\/404\/?$/.test(new URL(page.url()).pathname)) return { gone: true };
-  if (profileSlug(page.url()) !== expected) throw new VisitStopped('LinkedIn redirected away from the queued person');
-  let card = await profileCard(page, invite.name, expected);
+  let slug = expected;
+  const landed = profileSlug(page.url());
+  if (landed !== expected) {
+    // 21.12 (таск ba6d8fca): LinkedIn веде старе посилання чи посилання з id на нову адресу тієї самої
+    // людини. Lourdes з 19.12 зупиняла кожну сесію на такій людині, і через це не читала й розмов.
+    // Інший профіль з тим самим ім'ям у заголовку: та сама людина. Не профіль чи інше ім'я: людину
+    // пропускаємо, а не зупиняємо весь візит.
+    if (!landed || !(await headingHasName(page, invite.name))) return { gone: true, redirected: true };
+    slug = landed;
+  }
+  let card = await profileCard(page, invite.name, slug);
   for (let waited = 0; !card && waited < CARD_WAIT_TRIES; waited += 1) {
     await sleep(CARD_WAIT_MS);
     await guard();
-    card = await profileCard(page, invite.name, expected);
+    card = await profileCard(page, invite.name, slug);
   }
-  return { card, gone: false };
+  return { card, gone: false, slug };
 }
 
 /**
@@ -362,14 +381,15 @@ export async function sendInvitation(page, invite, { sleep = wait, guard = async
   // Asked before the profile is even opened: a request already out there is
   // the one thing worth not opening a browser tab for.
   if (pending?.has(slug)) return 'already_pending';
-  const { card, gone } = await openProfile(page, invite, { sleep, guard });
+  const { card, gone, slug: landedSlug } = await openProfile(page, invite, { sleep, guard });
+  const at = landedSlug || slug;
   await guard();
   if (gone) return 'profile_gone';
   if (!card) return 'no_button';
   const before = await relation(card);
   if (before) return before === 'pending' ? 'already_pending' : 'already_connected';
 
-  let connect = await visibleConnect(card, slug, invite.name);
+  let connect = await visibleConnect(card, at, invite.name);
   if (!connect) {
     const more = await visibleButton(card, MORE);
     if (more) {
