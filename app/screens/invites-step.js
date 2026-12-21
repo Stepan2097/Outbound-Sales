@@ -110,8 +110,9 @@ function render() {
     : !step.page ? `<p class="triage-muted">Читаю папку…</p>`
     : step.page.error ? `<p class="esp-notice is-bad">${escapeHtml(step.page.error)}</p>`
     : contacts.length ? `<ul class="inv-list">${contacts.map(rowHtml).join("")}</ul>` : `<p class="triage-muted">У папці нікого.</p>`;
-  root.innerHTML = `<div class="triage-page inv">${top}
-    <section class="tri-zone inv-zone" aria-label="Запити в друзі">
+  // Розгорнутий блок: один суцільний (Марко 21.12), заголовок і вміст в одній рамці.
+  root.innerHTML = `<div class="triage-page inv is-open"><section class="tri-zone inv-shell" aria-label="Запити в друзі">${top}
+    <div class="inv-zone">
       <p class="triage-muted inv-lead">Перший крок до збагачення: агент надсилає запити в сесіях з 08:00 до 20:00 у межах денної квоти акаунта. Хто прийняв, з'являється нижче, у «Нових».</p>
       <div class="inv-controls">
         <div class="triage-field"><span>Папка</span>${dropdownHtml({ id: "invites-folder", field: "folder", dataAttr: "data-invites", value: step.folderId, placeholder: "Обери папку…", options: step.folders.map((row) => ({ value: row.id, label: row.name, hint: row.contactCount != null ? String(row.contactCount) : "" })) })}</div>
@@ -125,8 +126,8 @@ function render() {
         <button type="button" class="primary-button" data-invites="queue" ${step.picked.size && row && !step.busy ? "" : "disabled"}><i data-lucide="send"></i><span>${step.busy ? "Ставлю…" : `Поставити в запити${step.picked.size ? ` (${step.picked.size})` : ""}`}</span></button>
       </footer>
       ${step.notice ? `<p class="esp-notice ${step.tone === "is-error" ? "is-bad" : step.tone === "is-warn" ? "is-warn" : "is-ok"}" role="status">${escapeHtml(step.notice)}</p>` : ""}
-    </section>
-  </div>`;
+    </div>
+  </section></div>`;
   refreshIcons(root);
 }
 

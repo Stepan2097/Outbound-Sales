@@ -13,7 +13,11 @@
 .triage-allowance b { color: var(--ink); font-variant-numeric: tabular-nums; }
 
 /* «Запити в друзі» (таск 71e65fa0): у мові нового дизайну «Нових» (stelemind.css: tri-top, tri-zone, tri-chip, dd). */
-#invitesStep { margin-bottom: 12px; }
+/* Над карткою «Нових»: списки папки й акаунта відкриваються поверх картки, а не під нею (Марко 21.12). */
+#invitesStep { margin-bottom: 12px; position: relative; z-index: 30; }
+.inv-shell { padding: 0; display: flex; flex-direction: column; }
+.inv-shell > .tri-top { background: none; box-shadow: none; padding: 10px 14px; }
+.inv-shell > .inv-zone { padding: 4px 20px 18px; border-top: 1px solid var(--sm-hair2); padding-top: 16px; }
 .inv { gap: 8px; }
 .triage-page .inv-title { background: none; box-shadow: none; padding: 0 4px; font: 600 13.5px/1 var(--sm-sans); color: var(--sm-ink); }
 .triage-page .inv-title:hover:not(:disabled) { background: none; }
