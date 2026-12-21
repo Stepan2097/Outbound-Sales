@@ -242,9 +242,13 @@ export function harvestThread(scope = 'document') {
     for (const list of root.querySelectorAll('ul, ol, [role="list"]')) {
       // The conversation list. Not this one. Nor a menu (21.12, таск 2d65d058: in Mary's markup the
       // only ul on the page is the navigation, and its first item was read as message #0).
-      if (list.querySelector('a[href*="/messaging/thread/"], [data-outbound-row]') || list.closest('nav, header')) continue;
+      // In the new markup (знімок Mary 21.12) the conversation list re-renders after a click and
+      // loses its marks; its rows are still told apart by their own [role=button] wrapper, which
+      // no message has.
+      if (list.querySelector('a[href*="/messaging/thread/"], [data-outbound-row], [role="button"][tabindex]') || list.closest('nav, header')) continue;
+      // Messages and the day separators between them («Сьогодні», «20 груд.»: an <hr> and a date).
       const own = list.matches('[role="list"]')
-        ? [...list.querySelectorAll('[role="listitem"]')].filter((el) => el.parentElement.closest('[role="list"]') === list)
+        ? [...list.querySelectorAll('[role="listitem"], :scope > div > div:has(> hr), :scope > div:has(> hr)')].filter((el) => el.parentElement.closest('[role="list"]') === list)
         : [...list.children];
       const kids = own.filter((li) => li.querySelector('p, time') || flat(li).length > 20);
       if (kids.length > best.length) best = kids;
@@ -257,12 +261,19 @@ export function harvestThread(scope = 'document') {
     return { items: [], header: [], how, notes, url: location.href, chars: (document.body?.innerText ?? '').length };
   }
 
-  const STAMP = /^(?:\d{1,2}:\d{2}(?:\s?[ap]\.?m\.?)?)$/i;
-  const timeLeaf = (el) => [...el.querySelectorAll('span, div')].find((n) => !n.children.length && STAMP.test(flat(n))) ?? null;
+  const STAMP = /^(?:\d{1,2}:\d{2}(?:\s?[ap]\.?\s?m\.?)?)$/i;
+  const timeLeaf = (el) => [...el.querySelectorAll('span, div, p')].find((n) => !n.children.length && STAMP.test(flat(n))) ?? null;
   const out = items.map((li, index) => {
+    // A day separator of the new markup: no message, only the date that the times under it need.
+    if (!li.matches('[role="listitem"], li') && li.querySelector(':scope > hr, hr')) {
+      return { index, externalId: null, slug: null, linkText: null, alts: [], stampIso: null, stampText: flat(li) || null, paragraphs: [], text: flat(li), hasMedia: false };
+    }
     const link = li.querySelector('a[href*="/in/"]');
     const timeEl = li.querySelector('time');
-    const paragraphs = [...li.querySelectorAll('p')].map((p) => (p.innerText || p.textContent || '').trim()).filter(Boolean);
+    // Not the sender's name line, the «·» or the time: those are <p> too in the new markup.
+    const paragraphs = [...li.querySelectorAll('p')]
+      .filter((p) => !p.querySelector('a[href*="/in/"]') && !STAMP.test(flat(p)) && flat(p).length > 1)
+      .map((p) => (p.innerText || p.textContent || '').trim()).filter(Boolean);
     return {
       index,
       externalId: [li, ...li.querySelectorAll('[data-event-urn], [data-message-urn], [data-entity-urn], [data-urn], [data-id]')]

@@ -146,9 +146,16 @@ async function openConversation(page, row, origin, pace = 1) {
   // A row with no link is the marked element the harvest read, clicked where
   // it sits. There is no navigation to fall back on: the id it would need is
   // exactly what the page no longer carries.
-  const link = row.href
+  let link = row.href
     ? await page.$(`a[href="${row.href}"]`)
     : (row.rowMark != null ? await page.$(`[data-outbound-row="${row.rowMark}"]`) : null);
+  // The new markup re-renders the list after every click and the mark goes with it (знімок Mary
+  // 21.12): the row is found again by the name it shows.
+  if (!link && !row.href && row.name) {
+    link = await page.evaluateHandle((name) => [...document.querySelectorAll('[role="list"] [role="button"][tabindex]')]
+      .find((el) => (el.textContent || '').replace(/\s+/g, ' ').includes(name)) ?? null, row.name)
+      .then((h) => h.asElement()).catch(() => null);
+  }
 
   if (link) {
     await link.scrollIntoViewIfNeeded().catch(() => {});

@@ -251,6 +251,17 @@ describe('one conversation', () => {
     assert.ok(!built.payload.messages.some((m) => /Головна/.test(m.body)), 'меню навігації не повідомлення');
   });
 
+  test('таск 2d65d058: розмова за знімком Mary: список розмов без позначок не береться, автори й дні на місці', async (t) => {
+    if (!page) return t.skip('Chrome не знайдено');
+    await open('thread-roles-live.html');
+    const harvest = await page.evaluate(harvestThread);
+    const built = buildThread({ threadKey: '2-LIVE', harvest, self: { slug: 'mary-lindsay', name: null }, nowMs: NOW });
+    assert.ok(!built.skip, built.skip);
+    const msgs = built.payload.messages;
+    assert.deepEqual(msgs.map((m) => [m.direction, m.body]), [['in', 'Hi Mary, thanks for connecting.'], ['out', 'Sure, Tuesday works.']], built.notes.join(' | '));
+    assert.ok(!msgs.some((m) => /Ortega|Відреагувати|·/.test(m.body)));
+  });
+
   test('таск 2d65d058: знімок будови сторінки не несе ні імен, ні тексту, ні адрес профілів', async (t) => {
     if (!page) return t.skip('Chrome не знайдено');
     await open('thread-roles.html');

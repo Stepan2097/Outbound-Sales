@@ -17,7 +17,12 @@
   };
   history.replaceState(null, '', '/messaging/thread/2-QUFBQQ==/');
   draw('2-QUFBQQ==');
-  for (const b of document.querySelectorAll('[data-key]')) b.addEventListener('click', () => {
-    setTimeout(() => { history.pushState(null, '', `/messaging/thread/${b.dataset.key}/`); draw(b.dataset.key); }, 400);
-  });
+  // Як у Mary: після кліку LinkedIn перемальовує список, і позначки агента зникають.
+  const bind = () => { for (const b of document.querySelectorAll('[data-key]')) b.addEventListener('click', () => {
+    setTimeout(() => {
+      history.pushState(null, '', `/messaging/thread/${b.dataset.key}/`); draw(b.dataset.key);
+      const list = document.querySelector('.list'); list.innerHTML = list.innerHTML.replace(/ data-outbound-row="\d+"/g, ''); bind();
+    }, 400);
+  }); };
+  bind();
 </script>
