@@ -14,7 +14,7 @@ const sleep = async () => {};
 const queued = { outreachId: 'invite-1', name: 'Person One', linkedin: 'https://www.linkedin.com/in/person-one/', note: '' };
 
 /** All LinkedIn URLs are intercepted. These are local synthetic pages. */
-async function profile(t, { more = false, pending = false, accepted = false, noButton = false, emailWall = false, nameless = false, connectLink = false, connectLong = false, suggestionInCard = false, acceptedUa = false, dialogDelay = 0, softGone = false, rerendersAfterSend = false, nameDelay = 0, chatOverlays = false, noteLimit = 200, warning = '', redirected = false, heading = 'h1', confirms = true, sentList = [] } = {}) {
+async function profile(t, { more = false, pending = false, accepted = false, noButton = false, emailWall = false, nameless = false, connectLink = false, connectLong = false, suggestionInCard = false, acceptedUa = false, dialogDelay = 0, softGone = false, rerendersAfterSend = false, nameDelay = 0, chatOverlays = false, noteLimit = 200, warning = '', redirected = false, redirectTo = '', heading = 'h1', confirms = true, sentList = [] } = {}) {
   const context = await browser.newContext();
   t.after(() => context.close());
   const page = await context.newPage();
@@ -80,7 +80,7 @@ async function profile(t, { more = false, pending = false, accepted = false, noB
         document.querySelectorAll('[data-outbound-profile]').forEach((node) => node.removeAttribute('data-outbound-profile'));
       }).observe(document.body, { subtree: true, attributes: true, attributeFilter: ['data-outbound-profile'] });` : ''}
       ${nameDelay ? `{ const h = document.querySelector('main section h1, main section h2'); const text = h.textContent; h.textContent = ''; setTimeout(() => { h.textContent = text; }, ${nameDelay}); }` : ''}
-      ${redirected ? "history.replaceState(null,'','/in/someone-else/');" : ''}
+      ${redirected ? "history.replaceState(null,'','/in/someone-else/');" : ''}${redirectTo ? `history.replaceState(null,'','${redirectTo}');` : ''}
       ${softGone ? "history.replaceState(null,'','/404/');" : ''}
       </script></body></html>` });
   });
@@ -315,6 +315,20 @@ test('редірект на профіль з іншим ім\'ям: людин�
   assert.equal(await sendInvitation(page, queued, { sleep }), 'profile_gone');
   assert.deepEqual(await page.evaluate(() => window.sent), []);
 });
+
+// Суддя 21.12: вихід із логіну посеред сесії не має робити людей profile_gone.
+for (const where of ['/authwall?trk=x', '/login', '/uas/login?session_redirect=x', '/checkpoint/challenge/x']) {
+  test(`редірект на ${where}: сесія зупиняється як справжній збій, людина не profile_gone`, async (t) => {
+    const page = await profile(t, { redirectTo: where });
+    await assert.rejects(sendInvitation(page, queued, { sleep }), VisitStopped);
+    assert.deepEqual(await page.evaluate(() => window.sent), []);
+    let reported = null;
+    const portal = { invitesChecked: async (results) => { reported = results; return { success: true }; } };
+    const check = await profile(t, { redirectTo: where });
+    await assert.rejects(checkInvitations(check, portal, [queued], { sleep, guard: async () => {} }), VisitStopped);
+    assert.equal(reported, null, 'перевірка нічого не звітує');
+  });
+}
 
 test('щоденна перевірка запитів не зупиняється на редіректі тієї самої людини', async (t) => {
   const page = await profile(t, { redirected: true, pending: true });

@@ -312,6 +312,9 @@ export async function relation(card) {
   return null;
 }
 
+/** Шляхи LinkedIn, куди веде розлогінений чи перевірений акаунт замість профілю. */
+export const SIGNED_OUT_PATH = /^\/(?:login|uas\/login|authwall|checkpoint|signup|uas\/|m\/login)/i;
+
 /** Чи стоїть ім'я людини з черги в заголовку h1 сторінки (усі слова імені, без діакритики й регістру). */
 async function headingHasName(page, name) {
   const tokens = nameTokens(name);
@@ -339,6 +342,9 @@ async function openProfile(page, invite, { sleep = wait, guard = async () => {} 
     // людини. Lourdes з 19.12 зупиняла кожну сесію на такій людині, і через це не читала й розмов.
     // Інший профіль з тим самим ім'ям у заголовку: та сама людина. Не профіль чи інше ім'я: людину
     // пропускаємо, а не зупиняємо весь візит.
+    // Сторінка входу, authwall чи checkpoint замість профілю: акаунт розлогінено чи перевіряють. Це
+    // справжній збій: сесія зупиняється, і жодна людина з черги не стає profile_gone (суддя 21.12).
+    if (SIGNED_OUT_PATH.test(new URL(page.url()).pathname)) throw new VisitStopped(`LinkedIn signed the account out (${new URL(page.url()).pathname})`);
     if (!landed || !(await headingHasName(page, invite.name))) return { gone: true, redirected: true };
     slug = landed;
   }
