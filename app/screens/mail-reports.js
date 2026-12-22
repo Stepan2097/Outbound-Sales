@@ -8,15 +8,16 @@
 // так і каже («Як рахуємо»).
 
 import { api, escapeAttr, escapeHtml, onScreen, refreshIcons, uaPlural } from "../core.js";
+import { segmentedHtml } from "../controls.js";
 
 const PERIODS = { 7: "Останні 7 днів", 30: "Останні 30 днів", 90: "Останні 90 днів", 365: "Останній рік", 0: "Увесь час" };
 const BUCKETS = { day: "По днях", week: "По тижнях", month: "По місяцях" };
 const SERIES = [
   ["sent", "Надіслано", "var(--blue)"],
   ["firsts", "Перші листи", "var(--violet)"],
-  ["followups", "Фолоуапи", "var(--teal)"],
+  ["followups", "Фолоуапи", "var(--accent)"],
   ["replies", "Відповіді", "var(--green)"],
-  ["positive", "Позитивні", "#d7f065"],
+  ["positive", "Позитивні", "var(--accent-ink)"],
   ["unsubscribes", "Відписки", "var(--amber)"],
   ["autoreplies", "Автовідповіді", "var(--muted)"],
   ["bounces", "Bounce", "var(--red)"]
@@ -69,7 +70,7 @@ function ring(parts, icon) {
   let offset = 0;
   const arcs = total ? parts.map((part) => {
     const size = (part.value / total) * length;
-    const arc = `<circle cx="44" cy="44" r="${radius}" fill="none" stroke="${part.color}" stroke-width="12" stroke-dasharray="${size} ${length - size}" stroke-dashoffset="${-offset}" />`;
+    const arc = `<circle cx="44" cy="44" r="${radius}" fill="none" style="stroke:${part.color}" stroke-width="12" stroke-dasharray="${size} ${length - size}" stroke-dashoffset="${-offset}" />`;
     offset += size;
     return arc;
   }).join("") : `<circle cx="44" cy="44" r="${radius}" fill="none" stroke="var(--line)" stroke-width="12" />`;
@@ -99,8 +100,8 @@ function cardsHtml(data) {
     <div class="reports-cards">
       <div class="reports-stack">
         <article class="reports-card">
-          <div class="reports-card-head">${ring([{ value: totals.firsts, color: "var(--violet)" }, { value: totals.followups, color: "var(--teal)" }], "mail")}<div><span>Надіслано листів</span><strong>${number(totals.sent)}</strong></div></div>
-          <div class="reports-legend"><span><i style="background:var(--violet)"></i>Перші: <b>${pct(totals.firstsRate)}</b> (${number(totals.firsts)})</span><span><i style="background:var(--teal)"></i>Фолоуапи: <b>${pct(totals.followupsRate)}</b> (${number(totals.followups)})</span></div>
+          <div class="reports-card-head">${ring([{ value: totals.firsts, color: "var(--violet)" }, { value: totals.followups, color: "var(--accent)" }], "mail")}<div><span>Надіслано листів</span><strong>${number(totals.sent)}</strong></div></div>
+          <div class="reports-legend"><span><i style="background:var(--violet)"></i>Перші: <b>${pct(totals.firstsRate)}</b> (${number(totals.firsts)})</span><span><i style="background:var(--accent)"></i>Фолоуапи: <b>${pct(totals.followupsRate)}</b> (${number(totals.followups)})</span></div>
         </article>
         <article class="reports-card">
           <div class="reports-card-head">${ring([{ value: totals.delivered, color: "var(--violet)" }, { value: totals.bounced, color: "var(--red)" }], "circle-check")}<div><span>Доставлено</span><strong>${pct(totals.deliveredRate)}</strong></div></div>
@@ -166,7 +167,7 @@ function chartHtml(data) {
   return `
     <section class="reports-chart-card">
       <div class="reports-chart-head">
-        <div class="reports-tabs" role="tablist">${Object.entries(BUCKETS).map(([key, text]) => `<button type="button" role="tab" aria-selected="${reportsState.filters.bucket === key}" data-reports-bucket="${key}">${text}</button>`).join("")}</div>
+        ${segmentedHtml(Object.entries(BUCKETS), reportsState.filters.bucket, "data-reports-bucket", { tabs: true })}
       </div>
       ${series.some((row) => shown.some(([key]) => row[key])) ? "" : '<p class="reports-empty">За цей період таких подій не було.</p>'}
       <svg class="reports-chart" viewBox="0 0 ${width} ${height}" role="img" aria-label="Графік листів за періодами">${grid}${areas}${dots}${ticks}</svg>

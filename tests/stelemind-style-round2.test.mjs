@@ -29,7 +29,8 @@ test("затемнення під шухлядою не кнопка (не за�
   assert.match(triage, /<div class="tri-veil"/);
   assert.doesNotMatch(triage, /<button type="button" class="tri-veil"/);
   assert.match(triage, /drawer\.scrollTop = drawerScroll/);
-  assert.match(css, /\.tri-drawer \.triage-switch input\[type="checkbox"\] \{/);
+  // Перемикачі шухляди — спільний switchHtml (app/controls.js), окремого вигляду в шухляді немає.
+  assert.match(read("app/screens/triage-frames.js"), /switchHtml\(\{ on: on\(row\.id\)/);
 });
 
 test("дзвоник сповіщень у сайдбарі, панель поза склом сайдбару", () => {

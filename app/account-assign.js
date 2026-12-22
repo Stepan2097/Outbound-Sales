@@ -5,6 +5,7 @@
 //   закріплені за ним акаунти (заголовок x-accounts-scope у кожному запиті, app/core.js). Лідген бачить лише свої завжди.
 
 import { api, escapeAttr, escapeHtml } from "./core.js";
+import { segmentedHtml } from "./controls.js";
 
 export const ACCOUNTS_SCOPE_KEY = "outbound.accounts.scope";
 
@@ -19,8 +20,10 @@ export function renderAccountsScope(user) {
   node.hidden = user?.role !== "admin";
   if (node.hidden) return;
   const on = accountsScope();
-  node.innerHTML = `<span class="accounts-scope-label">Акаунти</span><span class="segmented">${[["mine", "Мої"], ["all", "Усі"]]
-    .map(([value, label]) => `<button type="button" class="${value === on ? "is-on" : ""}" data-accounts-scope="${value}" title="${value === "mine" ? "Лише акаунти LinkedIn, закріплені за тобою" : "Усі акаунти LinkedIn команди"}">${label}</button>`).join("")}</span>`;
+  node.innerHTML = `<span class="accounts-scope-label">Акаунти</span>${segmentedHtml([
+    { value: "mine", label: "Мої", title: "Лише акаунти LinkedIn, закріплені за тобою" },
+    { value: "all", label: "Усі", title: "Усі акаунти LinkedIn команди" }
+  ], on, "data-accounts-scope", { label: "Чиї акаунти" })}`;
 }
 
 document.addEventListener("click", (event) => {

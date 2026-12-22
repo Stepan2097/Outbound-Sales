@@ -125,8 +125,8 @@
 }
 
 .mail-side button.is-active {
-  background: var(--teal-weak);
-  color: var(--teal);
+  background: var(--accent-weak);
+  color: var(--accent);
   font-weight: 600;
 }
 
@@ -188,7 +188,7 @@
   margin: 0;
   padding: 0;
   flex: 0 0 auto;
-  accent-color: var(--teal);
+  accent-color: var(--accent);
   cursor: pointer;
 }
 

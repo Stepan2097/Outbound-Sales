@@ -21,7 +21,7 @@ import vm from "node:vm";
  */
 
 const APP = new URL("../app/", import.meta.url);
-const MODULES = ["core.js", ...readdirSync(new URL("screens/", APP)).filter((name) => name.endsWith(".js")).sort().map((name) => `screens/${name}`)];
+const MODULES = ["core.js", "controls.js", ...readdirSync(new URL("screens/", APP)).filter((name) => name.endsWith(".js")).sort().map((name) => `screens/${name}`)];
 
 export function mainSource() {
   return MODULES.map((file) => readFileSync(new URL(file, APP), "utf8"))

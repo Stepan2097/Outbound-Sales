@@ -112,7 +112,7 @@
 .reports-funnel {
   display: grid;
   grid-template-rows: auto auto 1fr;
-  background: linear-gradient(135deg, color-mix(in srgb, var(--teal) 10%, var(--surface)), color-mix(in srgb, var(--green) 12%, var(--surface)));
+  background: linear-gradient(135deg, color-mix(in srgb, var(--accent) 10%, var(--surface)), color-mix(in srgb, var(--green) 12%, var(--surface)));
 }
 
 .reports-funnel h2 {
@@ -173,7 +173,7 @@
   padding: 3px 10px;
   border-radius: 999px;
   background: var(--surface);
-  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.18);
+  box-shadow: 0 1px 4px color-mix(in srgb, var(--shade) 18%, transparent);
   color: var(--ink);
   font-size: 12px;
   font-style: normal;
@@ -228,32 +228,9 @@
   margin-bottom: 8px;
 }
 
-.reports-tabs {
-  display: inline-flex;
-  border: 1px solid var(--line);
-  border-radius: 8px;
-  overflow: hidden;
-}
 
-.reports-tabs button {
-  padding: 7px 14px;
-  border: 0;
-  background: transparent;
-  color: var(--muted);
-  font: inherit;
-  font-size: 13px;
-  cursor: pointer;
-}
 
-.reports-tabs button + button {
-  border-left: 1px solid var(--line);
-}
 
-.reports-tabs button[aria-selected="true"] {
-  background: var(--teal-weak);
-  color: var(--teal);
-  font-weight: 600;
-}
 
 .reports-chart {
   display: block;

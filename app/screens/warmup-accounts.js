@@ -9,6 +9,7 @@ import {
   api, escapeAttr, escapeHtml, onScreen, refreshIcons, uaPlural
 } from "../core.js";
 import { onCacheReset, recallScreen, rememberScreen } from "../cache.js";
+import { switchHtml } from "../controls.js";
 import { accountLeadgenSlot, fillAccountLeadgen } from "../account-leadgen.js";
 import {
   loadWarmupInbox, setWarmupUnread, showWarmupInboxAccount, showWarmupInboxThread, warmupAccountRepliesHtml, warmupInboxUnreadFor
@@ -191,11 +192,6 @@ function warmupNextSessionCell(profile) {
   return `<span title="Сесія прогріву: стрічка, перегляди, запити в друзі. Розмови читаються окремо, протягом дня.">прогрів ${next.today ? "о" : "завтра о"} ${time}</span>`;
 }
 
-/** Перемикач у таблиці акаунтів — один вигляд для режиму й для запитів у друзі. */
-function warmupToggleHtml({ on, label = "", data, title, aria }) {
-  return `<button type="button" class="warmup-toggle ${on ? "is-on" : "is-off"}" role="switch" aria-checked="${on}" ${data} title="${escapeAttr(title)}" aria-label="${escapeAttr(aria)}"><span class="warmup-toggle-track" aria-hidden="true"><span class="warmup-toggle-thumb"></span></span>${label ? `<span class="warmup-toggle-label">${escapeHtml(label)}</span>` : ""}</button>`;
-}
-
 /**
  * Синхронізація повідомлень акаунта (власник 25.11: «це просто чи синхронізуються повідомлення»).
  * Увімкнено — агент сам читає нові повідомлення й надсилає відповіді з платформи. Вимкнено — людина
@@ -219,9 +215,9 @@ function warmupSyncSwitchHtml(profile) {
   const since = !on && profile.agentOff.since
     ? new Date(profile.agentOff.since).toLocaleString("uk-UA", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" })
     : "";
-  return warmupToggleHtml({
+  return switchHtml({
     on,
-    data: `data-warmup-agent="${escapeAttr(account.id)}" data-warmup-agent-on="${on ? "0" : "1"}"`,
+    attrs: `data-warmup-agent="${escapeAttr(account.id)}"`,
     title: on
       ? "Повідомлення синхронізуються: з 08:00 до 20:00 агент заходить у розмови приблизно кожні 15-30 хвилин, забирає нові й надсилає схвалені відповіді. Це окремо від сесії прогріву. Вимкніть, коли пишете з акаунта самі."
       : `Синхронізацію вимкнено${since ? ` з ${since}` : ""}: агент повідомлень не читає й не надсилає, відповіді з платформи чекають. Прогрів іде як ішов.`,
@@ -305,9 +301,9 @@ function warmupInvitesSwitchHtml(profile) {
   const account = profile.account;
   if (!account) return "";
   const off = Boolean(profile.connections?.off);
-  return warmupToggleHtml({
+  return switchHtml({
     on: !off,
-    data: `data-warmup-invites="${escapeAttr(account.id)}" data-warmup-invites-on="${off ? "1" : "0"}"`,
+    attrs: `data-warmup-invites="${escapeAttr(account.id)}"`,
     title: off
       ? "Запити в друзі з цього акаунта вимкнено. Натисніть, щоб увімкнути."
       : "Акаунт надсилає запити в друзі. Натисніть, щоб вимкнути — решта роботи акаунта триває.",
@@ -1235,6 +1231,10 @@ document.getElementById("warmupRefreshBtn")?.addEventListener("click", () => loa
 document.getElementById("warmupProfileTableBody")?.addEventListener("change", (event) => {
   // The account's card sits inside the table now; its own listeners answer for it.
   if (event.target.closest("#warmupDetailPanel")) return;
+  const agent = event.target.closest("[data-warmup-agent]");
+  if (agent) return void setWarmupAgent(agent.dataset.warmupAgent, agent.checked);
+  const invites = event.target.closest("[data-warmup-invites]");
+  if (invites) return void setWarmupInvites(invites.dataset.warmupInvites, invites.checked);
   const tick = event.target.closest("[data-warmup-account-tick]");
   if (!tick) return;
   toggleWarmupAccount(tick.dataset.warmupAccountTick, tick.checked);
@@ -1271,16 +1271,9 @@ document.getElementById("warmupProfileTableBody")?.addEventListener("click", (ev
     if (input) { input.value = typed; input.focus(); }
     return;
   }
-  const agent = event.target.closest("[data-warmup-agent]");
-  if (agent) {
+  // Перемикач сам відповідає подією change (нижче); клік по ньому не відкриває рядок акаунта.
+  if (event.target.closest(".switch")) {
     event.stopPropagation();
-    void setWarmupAgent(agent.dataset.warmupAgent, agent.dataset.warmupAgentOn === "1");
-    return;
-  }
-  const invites = event.target.closest("[data-warmup-invites]");
-  if (invites) {
-    event.stopPropagation();
-    void setWarmupInvites(invites.dataset.warmupInvites, invites.dataset.warmupInvitesOn === "1");
     return;
   }
   const jump = event.target.closest("[data-warmup-inbox-jump]");

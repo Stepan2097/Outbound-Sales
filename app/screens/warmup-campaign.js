@@ -12,6 +12,7 @@ import {
 import {
   escapeAttr, escapeHtml, refreshIcons, uaPlural
 } from "../core.js";
+import { switchHtml } from "../controls.js";
 import {
   WARMUP_CAMPAIGN_STATE_LABEL, WARMUP_CAMPAIGN_TONE, WARMUP_DEFAULT_FROM_DAY, WARMUP_EDITABLE_KINDS, WARMUP_EMPTY_FILTERS, WARMUP_KIND_LABEL, refreshWarmupAccountQueue, renderWarmupProfiles, warmupApi, warmupCount, warmupDuration, warmupState, warmupStatusPill
 } from "./warmup-accounts.js";
@@ -998,14 +999,14 @@ function warmupStrategyRowHtml(day, previous) {
     </th>
     ${WARMUP_EDITABLE_KINDS.map((kind) => warmupQuotaCell(day, kind)).join("")}
     <td class="warmup-day-note">
-      <label title="${escapeAttr(allowsConnect
-        ? "Чи можна цього дня додавати коротку нотатку до запиту"
-        : "Цього дня запитів немає, тож нотатці нема на чому їхати")}">
-        <input type="checkbox" ${note ? "checked" : ""} ${warmupState.strategyBusy || !allowsConnect ? "disabled" : ""}
-          data-warmup-day="${day.day}" data-warmup-note="1"
-          aria-label="${escapeAttr(`Нотатка до запиту, день ${day.day}`)}" />
-        <span>${note ? `до ${Number(day.connectionNote.maxWords) || 3} слів` : "без нотатки"}</span>
-      </label>
+      ${switchHtml({
+        on: Boolean(note),
+        attrs: `data-warmup-day="${day.day}" data-warmup-note="1"`,
+        label: note ? `до ${Number(day.connectionNote.maxWords) || 3} слів` : "без нотатки",
+        title: allowsConnect ? "Чи можна цього дня додавати коротку нотатку до запиту" : "Цього дня запитів немає, тож нотатці нема на чому їхати",
+        aria: `Нотатка до запиту, день ${day.day}`,
+        disabled: warmupState.strategyBusy || !allowsConnect
+      })}
     </td>
   </tr>`;
 }

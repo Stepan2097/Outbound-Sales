@@ -1,0 +1,95 @@
+/*
+ * Усі кольори платформи — лише тут (Павло 22.12: «зробити їх всі константами»).
+ *
+ * Палітра — Stelemind Base із зеленим акцентом (таск e7e9da44). Решта файлів у app/styles і
+ * розмітка в app/*.js беруть колір тільки через var(--…) або color-mix(… var(--…) …);
+ * tests/design-tokens.test.mjs не пропускає жодного #hex, rgb(), hsl() чи white/black поза цим файлом.
+ * Зміна дизайну = зміна значень нижче, і вона доходить до кожного екрана.
+ *
+ * Два шари: сирі значення --sm-* (як на stelemind.com/base) і смислові імена, якими пишуть екрани.
+ */
+
+:root {
+  color-scheme: dark;
+
+  /* ── Сирі значення Stelemind Base ─────────────────────────────────────── */
+  --sm-ground: #0e0e0d;
+  --sm-paper: #151514;
+  --sm-paper2: #1b1b1a;
+  --sm-sheet: #1d1d1b;
+  --sm-card: #222220;
+  --sm-raise: #282826;
+  --sm-ink: #e9e6df;
+  --sm-ink2: #a9acaf;
+  --sm-ink3: #7e8389;
+  --sm-accent: #2fbf8a;
+  --sm-accent-ink: #6fe0b4;
+  --sm-on-accent: #06130e;
+  --sm-amber: #d59b2e;
+  --sm-amber-ink: #e2bc6e;
+  --sm-on-amber: #1b1405;
+  --sm-red: #e5583f;
+  --sm-red-ink: #f08a76;
+  --sm-blue: #6aa5ff;
+  --sm-violet: #a996f0;
+  --sm-pink: #e879b0;
+  --sm-shade: #000000;
+  --sm-white: #ffffff;
+
+  --sm-hair: color-mix(in srgb, var(--sm-ink) 16%, transparent);
+  --sm-hair2: color-mix(in srgb, var(--sm-ink) 9%, transparent);
+  --sm-hair3: color-mix(in srgb, var(--sm-ink) 5%, transparent);
+  --sm-glass: color-mix(in srgb, var(--sm-ground) 50%, transparent);
+  --sm-glass-edge:
+    inset 0 1px 0 color-mix(in srgb, var(--sm-ink) 11%, transparent),
+    inset 0 0 0 1px color-mix(in srgb, var(--sm-ink) 8%, transparent);
+  --sm-sans: "Archivo", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+  --sm-mono: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, monospace;
+  --sm-ease: cubic-bezier(0.2, 0.8, 0.2, 1);
+
+  /* ── Смислові імена: ними пишуть усі екрани ───────────────────────────── */
+  --bg: var(--sm-ground);
+  --surface: var(--sm-sheet);
+  --surface-strong: var(--sm-raise);
+  --surface-sunk: var(--sm-paper);
+  --ink: var(--sm-ink);
+  --muted: var(--sm-ink2);
+  --faint: var(--sm-ink3);
+  --line: var(--sm-hair2);
+  --line-strong: var(--sm-hair);
+
+  --accent: var(--sm-accent);
+  --accent-ink: var(--sm-accent-ink);
+  --accent-weak: color-mix(in srgb, var(--sm-accent) 13%, transparent);
+  --on-accent: var(--sm-on-accent);
+
+  --green: var(--sm-accent);
+  --amber: var(--sm-amber);
+  --amber-ink: var(--sm-amber-ink);
+  --on-amber: var(--sm-on-amber);
+  --red: var(--sm-red);
+  --red-ink: var(--sm-red-ink);
+  --blue: var(--sm-blue);
+  --violet: var(--sm-violet);
+  --pink: var(--sm-pink);
+
+  /* Тіні й затемнення під вікнами. */
+  --shade: var(--sm-shade);
+  --scrim: color-mix(in srgb, var(--sm-ground) 66%, transparent);
+  --shadow: 0 18px 44px color-mix(in srgb, var(--sm-shade) 44%, transparent);
+  --shadow-pop: 0 12px 32px color-mix(in srgb, var(--sm-shade) 45%, transparent);
+
+  /* Перемикач (app/controls.js): доріжка й кружок. */
+  --switch-track: var(--sm-hair);
+  --switch-track-on: var(--sm-accent);
+  --switch-thumb: var(--sm-ink);
+  --switch-thumb-on: var(--sm-white);
+
+  /* Кнопка «Увійти через Google» — кольори Google за їхніми правилами бренду, не наші. */
+  --google-surface: #ffffff;
+  --google-surface-hover: #f6f8fb;
+  --google-line: #dadce0;
+  --google-line-hover: #c4c7cc;
+  --google-ink: #1f1f1f;
+  --google-shadow: rgba(60, 64, 67, 0.25);
+}

@@ -14,6 +14,7 @@ import { getCacheScope } from "../cache.js";
 import { loadPitchProducts, pitchProducts } from "../pitch-products.js";
 import { pitchProductChoices } from "../pitch-options.js";
 import { dropdownHtml } from "../dropdown.js";
+import { segmentedHtml, switchHtml } from "../controls.js";
 // Stelemind (таск 95ef8e5d): фрейми, «Ця компанія», налаштування збагачення, облік фреймів.
 import { companyBlockHtml, enrichPanelHtml, framePickerHtml, framedProductId, framesTableHtml } from "./triage-frames.js";
 
@@ -489,7 +490,7 @@ function foldersHtml() {
       ${dropdownHtml({ id: "triage-language", field: "language", value: triage.language, options: LANGUAGES.map(([code, label]) => ({ value: code, label })) })}
     </div>
   </div>
-  ${triage.folderId && triage.folderId !== "all" ? `<label class="triage-switch tri-warmup-folder"><input type="checkbox" data-triage-warmup-folder ${isWarmupFolder() ? "checked" : ""} /> <span>Папка лише для прогріву: її люди не з'являються в «Нових» і не збагачуються</span></label>` : ""}
+  ${triage.folderId && triage.folderId !== "all" ? switchHtml({ on: isWarmupFolder(), attrs: "data-triage-warmup-folder", label: "Папка лише для прогріву: її люди не з'являються в «Нових» і не збагачуються" }) : ""}
   ${triage.foldersError ? `<p class="esp-notice is-bad">${escapeHtml(triage.foldersError)}</p>` : ""}`;
 }
 
@@ -973,13 +974,12 @@ function messageHtml(item) {
   const list = addresses();
   if (!triage.channel) triage.channel = !item.contact.linkedin && list.length ? "email" : "linkedin";
   const { friends = [] } = item.linkedin || {};
-  const tab = (id, label, hint) => `<button type="button" role="tab" class="tri-tab ${triage.channel === id ? "is-on" : ""}" data-triage="channel" data-channel="${id}" aria-selected="${triage.channel === id}">${label}<small>${hint}</small></button>`;
   return `<section class="tri-zone tri-message">
     <div class="tri-zone-label"><i>2</i>Повідомлення</div>
-    <div class="tri-tabs" role="tablist">
-      ${tab("linkedin", "LinkedIn", friends.length ? "у друзях" : "запит у друзі")}
-      ${tab("email", "Пошта", list.length ? `${list.length} ${list.length === 1 ? "адреса" : "адреси"}` : "адреси немає")}
-    </div>
+    ${segmentedHtml([
+      ["linkedin", "LinkedIn", friends.length ? "у друзях" : "запит у друзі"],
+      ["email", "Пошта", list.length ? `${list.length} ${list.length === 1 ? "адреса" : "адреси"}` : "адреси немає"]
+    ], triage.channel, 'data-triage="channel" data-channel', { tabs: true, className: "tri-tabs" })}
     ${linkedinHtml(item)}
     ${emailHtml(item)}
     <div class="tri-actions">

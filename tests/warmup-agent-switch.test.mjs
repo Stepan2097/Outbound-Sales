@@ -56,7 +56,8 @@ test("у списку акаунтів — перемикач «Синхроні
   for (const head of ["Акаунт", "Теги", "Синхронізація повідомлень", "Стан", "День", "Запити в друзі", "Кампанія"]) assert.match(html, new RegExp(`>${head}</th>`));
   assert.doesNotMatch(html, /Заходить|warmup-agent-help|>Режим<|>LinkedIn<\/th>/);
   assert.match(ui, /function warmupSyncSwitchHtml\(profile\)/);
-  assert.match(ui, /data: `data-warmup-agent="/);
+  assert.match(ui, /return switchHtml\(\{\n    on,\n    attrs: `data-warmup-agent="/);
+  assert.match(ui, /if \(agent\) return void setWarmupAgent\(agent\.dataset\.warmupAgent, agent\.checked\);/);
   assert.match(ui, /"\/accounts\/agent"/);
   assert.match(inbox, /if \(reply\?\.agentOff\) return "коли для акаунта ввімкнуть синхронізацію повідомлень/);
 });

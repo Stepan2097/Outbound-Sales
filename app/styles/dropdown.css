@@ -24,12 +24,12 @@
 
 .dd-button:hover,
 .dd.is-open .dd-button {
-  border-color: var(--teal);
+  border-color: var(--accent);
   background: var(--surface-sunk);
 }
 
 .dd-button:focus-visible {
-  outline: 2px solid var(--teal);
+  outline: 2px solid var(--accent);
   outline-offset: 1px;
 }
 
@@ -75,7 +75,7 @@
   border: 1px solid var(--line);
   border-radius: 10px;
   background: var(--surface-strong);
-  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
+  box-shadow: 0 12px 32px color-mix(in srgb, var(--shade) 45%, transparent);
   display: none;
 }
 
@@ -126,7 +126,7 @@
 
 .dd-option:hover:not(:disabled),
 .dd-option:focus-visible {
-  background: var(--teal-weak);
+  background: var(--accent-weak);
   outline: none;
 }
 
@@ -138,7 +138,7 @@
   flex: none;
   width: 15px;
   height: 15px;
-  color: var(--teal);
+  color: var(--accent);
 }
 
 .dd-option:disabled {

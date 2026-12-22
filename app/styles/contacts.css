@@ -44,8 +44,8 @@
 }
 
 .contact-row.active {
-  border-color: var(--teal);
-  background: var(--teal-weak);
+  border-color: var(--accent);
+  background: var(--accent-weak);
 }
 
 /* Папка — один випадаючий список над пошуком, а не окрема панель зі списком:
@@ -89,7 +89,7 @@
 
 .folder-picker-button:hover:not(:disabled),
 .folder-picker-button[aria-expanded="true"] {
-  border-color: var(--teal);
+  border-color: var(--accent);
 }
 
 .folder-picker-button:disabled {
@@ -225,11 +225,11 @@
 }
 
 .folder-picker-option.is-chosen {
-  background: var(--teal-weak);
+  background: var(--accent-weak);
 }
 
 .folder-picker-option.is-chosen .folder-picker-option-name {
-  color: var(--teal);
+  color: var(--accent);
   font-weight: 600;
 }
 
@@ -380,7 +380,7 @@
 }
 
 .history-entry.is-in {
-  border-left: 2px solid var(--teal);
+  border-left: 2px solid var(--accent);
 }
 
 .history-entry.is-invite {

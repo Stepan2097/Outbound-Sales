@@ -92,8 +92,8 @@
   width: 26px;
   height: 26px;
   border-radius: 6px;
-  background: var(--teal-weak);
-  color: var(--teal);
+  background: var(--accent-weak);
+  color: var(--accent);
 }
 
 .unibox-icon.is-bounced {
@@ -182,7 +182,7 @@
 }
 
 .unibox-message.is-in {
-  border-left: 3px solid var(--teal);
+  border-left: 3px solid var(--accent);
 }
 
 .unibox-message.is-out {

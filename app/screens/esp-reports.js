@@ -6,6 +6,7 @@
 // посилань (ESP 2), тож будь-яке таке число було б вигадане.
 
 import { api, escapeHtml, onScreen, refreshIcons } from "../core.js";
+import { segmentedHtml } from "../controls.js";
 
 onScreen("reports", { open: () => void loadEspReports() });
 
@@ -109,8 +110,8 @@ export function renderEspReports() {
   root.innerHTML = `
     ${state.notice ? `<p class="esp-notice ${state.error ? "is-bad" : ""}">${escapeHtml(state.notice)}</p>` : ""}
     <div class="esp-report-bar-row">
-      <div class="esp-report-tabs" role="tablist">${Object.entries(VIEWS).map(([key, label]) => `<button type="button" role="tab" aria-selected="${state.view === key}" data-esp-report-view="${key}">${label}</button>`).join("")}</div>
-      ${state.view === "campaigns" ? "" : `<div class="esp-report-tabs">${Object.entries(PERIODS).map(([days, label]) => `<button type="button" aria-pressed="${state.days === Number(days)}" data-esp-report-days="${days}">${label}</button>`).join("")}</div>`}
+      ${segmentedHtml(Object.entries(VIEWS), state.view, "data-esp-report-view", { tabs: true })}
+      ${state.view === "campaigns" ? "" : segmentedHtml(Object.entries(PERIODS), state.days, "data-esp-report-days", { label: "Період" })}
       <a class="text-button esp-report-csv" href="${csv}" download><i data-lucide="download"></i><span>CSV</span></a>
     </div>
     ${state.view === "campaigns" ? campaignsHtml(state.campaigns || []) : dailyTable(state.daily[state.view] || [], state.view)}

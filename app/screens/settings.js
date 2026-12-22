@@ -20,6 +20,7 @@ import {
   api, authState, escapeAttr, escapeHtml, onScreen, refreshIcons, relativeTime, render, renderTopbar, setAuthState, setHtml, setText, setUiNotice, uaPlural
 } from "../core.js";
 import { recallScreen, rememberScreen } from "../cache.js";
+import { segmentedHtml } from "../controls.js";
 
 onScreen("account", { open: () => void loadSettingsScreen(), render: () => renderAccount() });
 
@@ -76,12 +77,6 @@ export function renderAccount() {
   setText("profileInitials", initials);
   document.getElementById("teamPanel").hidden = user.role !== "admin";
   void import("../account-assign.js").then(({ renderAccountAssignments }) => renderAccountAssignments(user)).catch(() => {});
-}
-
-/** Двоє-троє варіантів кнопками в рядок — замість випадного списку (власник 30.11). */
-function segmentedHtml(options, current, data, { disabled = false } = {}) {
-  return `<span class="segmented"${disabled ? ' aria-disabled="true"' : ""}>${options.map(([value, label]) =>
-    `<button type="button" class="${value === current ? "is-on" : ""}" ${data}="${escapeAttr(value)}"${disabled ? " disabled" : ""}>${escapeHtml(label)}</button>`).join("")}</span>`;
 }
 
 function teamRowHtml(person, selfEmail) {

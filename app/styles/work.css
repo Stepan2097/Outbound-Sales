@@ -27,8 +27,8 @@
 
 .work-dates button.is-on,
 .work-filters button.is-on {
-  border-color: var(--teal);
-  background: var(--teal-weak);
+  border-color: var(--accent);
+  background: var(--accent-weak);
   color: var(--ink);
 }
 
@@ -79,8 +79,8 @@
 }
 
 .work-day.is-on {
-  border-color: var(--teal);
-  background: var(--teal-weak);
+  border-color: var(--accent);
+  background: var(--accent-weak);
   color: var(--ink);
 }
 
@@ -96,7 +96,7 @@
 
 .work-day-bar span {
   width: 100%;
-  background: var(--teal);
+  background: var(--accent);
 }
 
 .work-day b {
@@ -256,17 +256,17 @@
 
 .work-row:hover,
 .work-row.is-open {
-  border-color: var(--teal);
+  border-color: var(--accent);
   background: var(--surface);
 }
 
 .work-row.is-fresh:hover {
-  background: rgba(224, 178, 94, 0.12);
+  background: color-mix(in srgb, var(--amber) 12%, transparent);
 }
 
 .work-row.is-fresh {
   border-color: var(--amber);
-  background: rgba(224, 178, 94, 0.12);
+  background: color-mix(in srgb, var(--amber) 12%, transparent);
   box-shadow: inset 4px 0 0 var(--amber);
 }
 
@@ -361,17 +361,17 @@
 }
 
 .work-status.is-answered {
-  background: rgba(94, 201, 138, 0.18);
+  background: color-mix(in srgb, var(--green) 18%, transparent);
   color: var(--green);
 }
 
 .work-status.is-fresh {
   background: var(--amber);
-  color: #1c1405;
+  color: var(--on-amber);
 }
 
 .work-status.is-bad {
-  background: rgba(224, 94, 94, 0.16);
+  background: color-mix(in srgb, var(--red) 16%, transparent);
   color: var(--red);
 }
 
@@ -452,7 +452,7 @@
 
 .work-thread li.is-out {
   justify-self: end;
-  background: var(--teal-weak);
+  background: var(--accent-weak);
 }
 
 .work-thread li.is-system {
@@ -544,7 +544,7 @@
 
 .work-plan h3 b {
   margin-left: 4px;
-  color: var(--teal);
+  color: var(--accent);
 }
 
 .work-plan header p {
@@ -659,8 +659,8 @@
 }
 
 .work-path-track li.is-now {
-  border-color: var(--teal);
-  background: var(--teal-weak);
+  border-color: var(--accent);
+  background: var(--accent-weak);
 }
 
 .work-path-track li.is-next {
@@ -679,8 +679,8 @@
 }
 
 .work-periods button.is-on {
-  border-color: var(--teal);
-  background: var(--teal-weak);
+  border-color: var(--accent);
+  background: var(--accent-weak);
   color: var(--ink);
 }
 
@@ -690,7 +690,7 @@
 }
 
 .work-stat em.work-delta.is-good {
-  color: var(--teal);
+  color: var(--accent);
 }
 
 .work-stat em.work-delta.is-bad {

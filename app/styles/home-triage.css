@@ -118,7 +118,7 @@
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  color: var(--teal);
+  color: var(--accent);
 }
 
 .triage-links svg {
@@ -198,7 +198,7 @@
 }
 
 .triage-channel header svg {
-  color: var(--teal);
+  color: var(--accent);
 }
 
 .triage-status {
@@ -287,7 +287,7 @@
 .triage-empty > svg {
   width: 30px;
   height: 30px;
-  color: var(--teal);
+  color: var(--accent);
 }
 
 .triage-empty p {
@@ -341,7 +341,7 @@
   height: 16px;
   min-height: 0;
   margin: 0;
-  accent-color: var(--teal);
+  accent-color: var(--accent);
 }
 
 .triage-addresses li.is-off .triage-address {
@@ -351,7 +351,7 @@
 .triage-addresses li.is-off b {
   color: var(--muted);
   text-decoration: line-through;
-  text-decoration-color: rgba(239, 124, 114, 0.6);
+  text-decoration-color: color-mix(in srgb, var(--red) 60%, transparent);
 }
 
 .triage-check {
@@ -365,12 +365,12 @@
 }
 
 .triage-check.is-ok {
-  background: rgba(94, 201, 138, 0.18);
+  background: color-mix(in srgb, var(--green) 18%, transparent);
   color: var(--green);
 }
 
 .triage-check.is-bad {
-  background: rgba(224, 178, 94, 0.2);
+  background: color-mix(in srgb, var(--amber) 20%, transparent);
   color: var(--amber);
 }
 
@@ -395,7 +395,7 @@
 .triage-stored {
   padding: 1px 8px;
   border-radius: 999px;
-  background: rgba(94, 201, 138, 0.18);
+  background: color-mix(in srgb, var(--green) 18%, transparent);
   color: var(--green);
   font-size: 12px;
   font-weight: 600;
@@ -430,7 +430,7 @@
 .triage-company h3 svg {
   width: 16px;
   height: 16px;
-  color: var(--teal);
+  color: var(--accent);
 }
 
 .triage-company p {
@@ -530,7 +530,7 @@
 
 .triage-picker-button:hover,
 .triage-picker.is-open .triage-picker-button {
-  border-color: var(--teal);
+  border-color: var(--accent);
   background: var(--surface-sunk);
 }
 
@@ -551,8 +551,8 @@
   width: 32px;
   height: 32px;
   border-radius: 999px;
-  background: var(--teal-weak);
-  color: var(--teal);
+  background: var(--accent-weak);
+  color: var(--accent);
   font-weight: 700;
 }
 
@@ -584,7 +584,7 @@
   border: 1px solid var(--line);
   border-radius: 12px;
   background: var(--surface);
-  box-shadow: 0 18px 40px rgba(0, 0, 0, 0.35);
+  box-shadow: 0 18px 40px color-mix(in srgb, var(--shade) 35%, transparent);
 }
 
 .triage-picker-group + .triage-picker-group {
@@ -622,7 +622,7 @@
 }
 
 .triage-picker-option.is-chosen {
-  background: var(--teal-weak);
+  background: var(--accent-weak);
 }
 
 .triage-picker-option:disabled {
@@ -637,7 +637,7 @@
 .triage-picker-option svg {
   width: 16px;
   height: 16px;
-  color: var(--teal);
+  color: var(--accent);
 }
 
 .triage-picker-room {
@@ -711,7 +711,7 @@
 }
 
 .triage-prep li.is-running .triage-prep-mark {
-  color: var(--teal);
+  color: var(--accent);
   animation: triage-prep-pulse 1.2s ease-in-out infinite;
 }
 
@@ -778,7 +778,7 @@
 }
 
 .triage-recent h3 b {
-  color: var(--teal);
+  color: var(--accent);
 }
 
 .triage-recent ul {
@@ -888,7 +888,7 @@
 }
 
 .triage-pair:focus-within {
-  border-color: var(--teal);
+  border-color: var(--accent);
 }
 
 .triage-pair textarea {
@@ -918,7 +918,7 @@
 }
 
 .triage-pair-note.is-bad {
-  color: var(--red, #c24135);
+  color: var(--red);
 }
 
 /* Facebook людини, знайдений за LinkedIn (01.12). */
@@ -940,7 +940,7 @@
 }
 
 .triage-facebook.is-found {
-  border-color: var(--teal);
+  border-color: var(--accent);
 }
 
 .triage-facebook p {
@@ -987,8 +987,6 @@
 .triage-spend-table .num { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
 .triage-spend-table td small { display: block; margin-top: 2px; }
 .triage-spend-table tfoot th { font-weight: 600; }
-.triage-switch { display: flex; align-items: center; gap: 8px; font-weight: 600; }
-.triage-switch input[type="checkbox"] { flex: none; width: 16px; height: 16px; min-width: 0; margin: 0; padding: 0; }
 .triage-spend-forecast, .triage-spend-limits { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 8px 16px; }
 .triage-spend-forecast p, .triage-spend-limits p { margin: 0; flex: 1 1 260px; min-width: 0; }
 .triage-spend-forecast input, .triage-spend-limits input { width: 110px; }
@@ -998,7 +996,7 @@
 .triage-company-block h3 { display: flex; align-items: center; gap: 8px; margin: 0 0 8px; font-size: 15px; }
 .triage-company-block h3 svg { width: 16px; height: 16px; }
 .triage-company-totals { display: flex; flex-wrap: wrap; gap: 6px 16px; margin: 0 0 8px; color: var(--muted); font-size: 13px; }
-.triage-company-totals b { color: var(--ink, inherit); font-variant-numeric: tabular-nums; }
+.triage-company-totals b { color: var(--ink); font-variant-numeric: tabular-nums; }
 .triage-company-people { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
 .triage-company-people li { display: grid; gap: 2px; min-width: 0; }
 .triage-company-people small { overflow-wrap: anywhere; }

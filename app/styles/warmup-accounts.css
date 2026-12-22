@@ -3,8 +3,8 @@
   margin: 0 0 14px;
   padding: 12px 14px;
   border-radius: 12px;
-  border: 1px solid rgba(183, 121, 31, 0.32);
-  background: rgba(183, 121, 31, 0.08);
+  border: 1px solid color-mix(in srgb, var(--amber) 32%, transparent);
+  background: color-mix(in srgb, var(--amber) 8%, transparent);
   color: var(--amber);
   font-size: 13px;
   font-weight: 600;
@@ -19,7 +19,7 @@
   cursor: pointer;
 }
 .warmup-list-panel tbody tr.is-selected {
-  background: var(--teal-weak);
+  background: var(--accent-weak);
 }
 /* The one cell that has to be read across the room: today's work is still
    outstanding and its planned time has gone. */
@@ -27,7 +27,7 @@
   color: var(--amber);
   font-weight: 800;
 }
-.pill.tone-done { background: rgba(37, 99, 235, 0.12); color: var(--blue); }
+.pill.tone-done { background: color-mix(in srgb, var(--blue) 12%, transparent); color: var(--blue); }
 .warmup-detail-controls {
   display: flex;
   flex-wrap: wrap;
@@ -126,10 +126,10 @@
   margin-right: 6px;
 }
 .warmup-events li.level-warn {
-  background: rgba(183, 121, 31, 0.1);
+  background: color-mix(in srgb, var(--amber) 10%, transparent);
 }
 .warmup-events li.level-error {
-  background: rgba(194, 65, 53, 0.1);
+  background: color-mix(in srgb, var(--red) 10%, transparent);
 }
 /* ── The tick column and the identity line ─────────────────────────────────*/
 .warmup-tick-head,
@@ -151,7 +151,7 @@
   padding: 0;
   border: 0;
   background: none;
-  accent-color: var(--teal);
+  accent-color: var(--accent);
   cursor: pointer;
 }
 .warmup-tick input[type="checkbox"]:disabled {
@@ -201,7 +201,7 @@
 /* The app styles its links per context, and an unstyled one lands on the
    browser's default blue — unreadable on either of these palettes. */
 .warmup-leads a {
-  color: var(--teal);
+  color: var(--accent);
   font-weight: 700;
   text-decoration: none;
   white-space: nowrap;
@@ -252,7 +252,7 @@
 /* Permanent, against a real person, once. It should not look like the button
    next to it. */
 .warmup-queue-list a {
-  color: var(--teal);
+  color: var(--accent);
   font-weight: 700;
   text-decoration: none;
   white-space: nowrap;
@@ -288,7 +288,7 @@
   cursor: pointer;
 }
 .warmup-account-unread:hover {
-  background: color-mix(in srgb, var(--teal) 24%, transparent);
+  background: color-mix(in srgb, var(--accent) 24%, transparent);
 }
 .warmup-account-unread svg {
   width: 12px;
@@ -427,7 +427,7 @@
 .wa-bar {
   height: 5px;
   border-radius: 999px;
-  background: var(--surface-sunk, var(--bg));
+  background: var(--surface-sunk);
   overflow: hidden;
 }
 
@@ -435,11 +435,11 @@
   display: block;
   height: 100%;
   border-radius: inherit;
-  background: var(--teal);
+  background: var(--accent);
 }
 
 .wa-tile.is-done .wa-tile-value {
-  color: var(--teal);
+  color: var(--accent);
 }
 
 .wa-tile.is-off {
@@ -479,7 +479,7 @@
   min-height: 0;
   margin: 0;
   padding: 0;
-  accent-color: var(--teal);
+  accent-color: var(--accent);
 }
 
 .warmup-card-campaign span {
@@ -569,8 +569,8 @@
 }
 
 .wa-people-filters button.is-active {
-  background: var(--teal-weak);
-  color: var(--teal);
+  background: var(--accent-weak);
+  color: var(--accent);
 }
 
 .wa-people-search {
@@ -581,7 +581,7 @@
   padding: 0 10px;
   border: 1px solid var(--line);
   border-radius: 8px;
-  background: var(--surface-sunk, var(--bg));
+  background: var(--surface-sunk);
 }
 
 .wa-people-search svg {
@@ -615,7 +615,7 @@
   padding: 0;
   border: 0;
   background: transparent;
-  color: var(--teal);
+  color: var(--accent);
   font-weight: 600;
   white-space: normal;
   text-align: left;
@@ -652,58 +652,6 @@
 }
 .warmup-profile-cell strong {
   display: block;
-}
-/* Перемикач: доріжка з кружком і підпис поруч — без рамки навколо. */
-.warmup-toggle {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  min-height: 0;
-  padding: 2px 0;
-  border: 0;
-  background: none;
-  color: var(--muted);
-  font-size: 13px;
-  font-weight: 600;
-  line-height: 1;
-  cursor: pointer;
-}
-.warmup-toggle:hover,
-.warmup-toggle:focus-visible {
-  background: none;
-}
-.warmup-toggle-track {
-  position: relative;
-  flex: none;
-  width: 32px;
-  height: 18px;
-  border-radius: 999px;
-  background: var(--line-strong, var(--line));
-  transition: background 0.15s ease;
-}
-.warmup-toggle-thumb {
-  position: absolute;
-  top: 2px;
-  left: 2px;
-  width: 14px;
-  height: 14px;
-  border-radius: 50%;
-  background: #fff;
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.25);
-  transition: transform 0.15s ease;
-}
-.warmup-toggle.is-on .warmup-toggle-track {
-  background: var(--teal);
-}
-.warmup-toggle.is-on .warmup-toggle-thumb {
-  transform: translateX(14px);
-}
-.warmup-toggle.is-on .warmup-toggle-label {
-  color: var(--ink);
-}
-.warmup-toggle-label {
-  min-width: 46px;
-  text-align: left;
 }
 .warmup-state-cell .pill {
   white-space: nowrap;
@@ -755,7 +703,7 @@
 .warmup-invites-bar span {
   display: block;
   height: 100%;
-  background: var(--teal);
+  background: var(--accent);
 }
 @media (max-width: 720px) {
   .warmup-list-panel table {

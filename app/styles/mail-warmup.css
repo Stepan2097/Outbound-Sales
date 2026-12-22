@@ -57,8 +57,8 @@
   width: 40px;
   height: 40px;
   border-radius: 10px;
-  background: var(--teal-weak);
-  color: var(--teal);
+  background: var(--accent-weak);
+  color: var(--accent);
 }
 
 .warmup-mail-table {
@@ -123,7 +123,7 @@
 .warmup-mail-progress span {
   display: block;
   height: 100%;
-  background: var(--teal);
+  background: var(--accent);
 }
 
 .warmup-mail-action {
@@ -238,8 +238,8 @@
 
 .warmup-mail-role-select.is-cold,
 .warmup-mail-role.is-cold {
-  border-color: var(--teal);
-  color: var(--teal);
+  border-color: var(--accent);
+  color: var(--accent);
 }
 
 .warmup-mail-role-select.is-warmup,
@@ -427,7 +427,7 @@
 }
 
 .warmup-mail-action .acc-icon.is-signin {
-  color: var(--teal);
+  color: var(--accent);
 }
 
 .warmup-mail-action .acc-icon.is-danger:hover {
@@ -471,7 +471,7 @@
 .warmup-mail-email.is-open {
   border: 0;
   background: none;
-  color: var(--teal);
+  color: var(--accent);
 }
 
 .warmup-mail-email svg {
@@ -527,7 +527,7 @@
 
 .warmup-mail-history tr.is-total td {
   font-weight: 600;
-  background: var(--teal-weak);
+  background: var(--accent-weak);
 }
 
 .warmup-mail-history th:not(:first-child) {
@@ -566,7 +566,7 @@
 
 .warmup-mail-table .warmup-mail-cold-limit:hover,
 .warmup-mail-table .warmup-mail-cold-limit:focus {
-  border-bottom-color: var(--teal);
+  border-bottom-color: var(--accent);
   outline: none;
 }
 

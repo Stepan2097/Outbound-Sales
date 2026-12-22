@@ -38,7 +38,7 @@
 
 /* ── типи блоків ──────────────────────────────────────────────────────── */
 
-.panel.blk-queue { border-top: 3px solid var(--teal); }
+.panel.blk-queue { border-top: 3px solid var(--accent); }
 
 .panel.blk-settings { background: var(--surface); }
 .panel.blk-settings > .panel-heading h2::before,
@@ -150,7 +150,7 @@
 
 /* Робоча черга: тонка смуга дії згори. */
 .work-plan,
-.triage-card { border-top: 3px solid var(--teal) !important; }
+.triage-card { border-top: 3px solid var(--accent) !important; }
 .work-plan::before { content: "Робоча черга"; margin-bottom: var(--sp-1); }
 .triage-card::before { content: "Робоча черга · нові контакти"; margin-bottom: var(--sp-2); }
 
@@ -185,9 +185,9 @@
   font-weight: 600;
 }
 .view-tabs button:hover { color: var(--ink); }
-.view-tabs button.is-active { color: var(--ink); border-bottom-color: var(--teal); }
+.view-tabs button.is-active { color: var(--ink); border-bottom-color: var(--accent); }
 .view-tabs button b { font-variant-numeric: tabular-nums; color: var(--muted); font-weight: 600; }
-.view-tabs button.is-active b { color: var(--teal); }
+.view-tabs button.is-active b { color: var(--accent); }
 
 /* ── Назва сторінки (Марко 19.10: «на кожній сторінці зверху дублюється назва вкладки…
    назву сторінки зверху можна забрати, це звільнить місце»). Де ти — видно з меню й

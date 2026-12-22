@@ -73,7 +73,7 @@ test("loadWarmup читає розклад, а на сервері без про
 
 const NAMES = [
   "uaPlural", "escapeHtml", "escapeAttr", "WARMUP_EDITABLE_KINDS", "WARMUP_KIND_LABEL",
-  "warmupStrategyDays", "warmupStrategyDirty", "warmupQuotaCell", "warmupStrategyRowHtml",
+  "warmupStrategyDays", "warmupStrategyDirty", "warmupQuotaCell", "warmupStrategyRowHtml", "escapeControl", "switchHtml",
   "renderWarmupStrategy", "editWarmupStrategyDay", "loadWarmupStrategy", "saveWarmupStrategy",
   "renderWarmupPanelSave"
 ];
@@ -150,7 +150,7 @@ test("нотатку до запиту не можна ввімкнути в д�
   render();
   const html = els.warmupStrategyBody.innerHTML;
   // Дні 1–2 без запитів: чекбокс заблокований. День 3 з запитами — ні.
-  const checkbox = (day) => new RegExp(`<input type="checkbox"[^>]*data-warmup-day="${day}" data-warmup-note="1"`).exec(html)[0];
+  const checkbox = (day) => new RegExp(`<input type="checkbox"[^>]*data-warmup-day="${day}" data-warmup-note="1"[^>]*>`).exec(html)[0];
   assert.match(checkbox(1), /disabled/);
   assert.doesNotMatch(checkbox(3), /disabled/);
   assert.match(checkbox(3), /checked/);

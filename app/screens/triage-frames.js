@@ -5,6 +5,7 @@
 
 import { escapeAttr, escapeHtml } from "../core.js";
 import { dropdownHtml } from "../dropdown.js";
+import { switchHtml } from "../controls.js";
 import { pitchProducts } from "../pitch-products.js";
 
 // Фрейми з ноди stelemind-linkedin-dialog-framework-2026-12, у порядку сили сигналу.
@@ -98,7 +99,7 @@ export function enrichPanelHtml(panel, { productId = "", productName = "" } = {}
   const scope = productId ? `для «${escapeHtml(productName || productId)}»` : "для всіх продуктів";
   const rows = view.steps.map((row) => `<tr>
       <td>${row.switchable
-        ? `<label class="triage-switch"><input type="checkbox" data-enrich-step="${escapeAttr(row.id)}" ${on(row.id) ? "checked" : ""} ${canEdit ? "" : "disabled"} /> <span>${escapeHtml(row.label)}</span></label><small class="triage-muted">${escapeHtml(steps.find((step) => step.id === row.id)?.hint || "")}</small>`
+        ? `${switchHtml({ on: on(row.id), attrs: `data-enrich-step="${escapeAttr(row.id)}"`, label: row.label, disabled: !canEdit })}<small class="triage-muted">${escapeHtml(steps.find((step) => step.id === row.id)?.hint || "")}</small>`
         : `<span>${escapeHtml(row.label)}</span> <small class="triage-muted">завжди</small>`}</td>
       <td class="num">${money(row.ai)}</td><td class="num">${money(row.apify)}</td><td class="num">${row.perLead == null ? "немає даних" : money(row.perLead)}</td>
     </tr>`).join("");

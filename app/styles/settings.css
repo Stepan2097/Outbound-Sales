@@ -51,8 +51,8 @@
   width: 44px;
   height: 44px;
   border-radius: 50%;
-  background: var(--teal-weak);
-  color: var(--teal);
+  background: var(--accent-weak);
+  color: var(--accent);
   font-weight: 800;
   font-size: 15px;
 }
@@ -175,7 +175,7 @@
 }
 
 .team-remove .icon-button:hover {
-  color: var(--red, #c24135);
+  color: var(--red);
 }
 
 .team-add {
@@ -184,67 +184,14 @@
 }
 
 /* Варіанти кнопками в рядок. */
-.segmented {
-  display: inline-flex;
-  padding: 2px;
-  border: 1px solid var(--line);
-  border-radius: 999px;
-  background: var(--surface-strong);
-}
 
-.segmented button {
-  min-height: 26px;
-  padding: 2px 10px;
-  border: 0;
-  border-radius: 999px;
-  background: none;
-  color: var(--muted);
-  font-size: 12.5px;
-  font-weight: 600;
-  cursor: pointer;
-}
 
-.segmented button.is-on {
-  background: var(--teal-weak);
-  color: var(--ink);
-}
 
-.segmented button:disabled {
-  cursor: default;
-}
 
 /* Увімкнено / вимкнено — той самий перемикач, що й у таблиці акаунтів прогріву. */
-.settings-toggle {
-  position: relative;
-  width: 34px;
-  height: 20px;
-  min-height: 0;
-  padding: 0;
-  border: 0;
-  border-radius: 999px;
-  background: var(--line);
-  cursor: pointer;
-}
 
-.settings-toggle span {
-  position: absolute;
-  top: 3px;
-  left: 3px;
-  width: 14px;
-  height: 14px;
-  border-radius: 50%;
-  background: #fff;
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.25);
-  transition: transform 0.15s ease;
-}
 
-.settings-toggle.is-on {
-  background: var(--teal);
-}
 
-.settings-toggle.is-on span {
-  transform: translateX(14px);
-}
 
 /* ── ChatGPT ─────────────────────────────────────────────────────────────── */
 
@@ -293,7 +240,7 @@
 
 .chatgpt-error {
   margin: 0;
-  color: var(--red, #c24135);
+  color: var(--red);
   font-size: 13px;
 }
 
@@ -443,7 +390,7 @@
   overflow-wrap: anywhere;
 }
 .mcp-log-row.is-bad .mcp-log-what {
-  color: var(--red, #c24135);
+  color: var(--red);
 }
 @media (max-width: 720px) {
   .mcp-log-row {

@@ -118,8 +118,8 @@
   width: 36px;
   height: 36px;
   border-radius: 999px;
-  background: var(--teal-weak);
-  color: var(--teal);
+  background: var(--accent-weak);
+  color: var(--accent);
   font-weight: 700;
 }
 
@@ -168,17 +168,17 @@
 }
 
 .acc-state.is-ok {
-  background: rgba(94, 201, 138, 0.18);
+  background: color-mix(in srgb, var(--green) 18%, transparent);
   color: var(--green);
 }
 
 .acc-state.is-warn {
-  background: rgba(224, 178, 94, 0.2);
+  background: color-mix(in srgb, var(--amber) 20%, transparent);
   color: var(--amber);
 }
 
 .acc-state.is-bad {
-  background: rgba(224, 94, 94, 0.16);
+  background: color-mix(in srgb, var(--red) 16%, transparent);
   color: var(--red);
 }
 
@@ -218,7 +218,7 @@
 .acc-empty > svg {
   width: 32px;
   height: 32px;
-  color: var(--teal);
+  color: var(--accent);
 }
 
 .acc-empty h3 {
@@ -281,7 +281,7 @@
 }
 
 .acc-provider.is-main:hover {
-  border-color: var(--teal);
+  border-color: var(--accent);
   background: var(--surface-sunk);
 }
 
@@ -325,7 +325,7 @@
 }
 
 .acc-provider-logo.is-google {
-  background: #fff;
+  background: var(--google-surface);
 }
 
 .acc-provider-chevron {
@@ -349,7 +349,7 @@
 }
 
 .acc-provider-wrap.is-open {
-  border: 1px solid var(--teal);
+  border: 1px solid var(--accent);
   background: var(--surface-sunk);
 }
 
@@ -382,18 +382,18 @@
   gap: 12px;
   width: 100%;
   min-height: 46px;
-  border: 1px solid #dadce0;
+  border: 1px solid var(--google-line);
   border-radius: 999px;
-  background: #fff;
-  color: #1f1f1f;
+  background: var(--google-surface);
+  color: var(--google-ink);
   font-size: 15px;
   font-weight: 600;
 }
 
 .acc-google-signin:hover {
-  border-color: #c4c7cc;
-  background: #f6f8fb;
-  box-shadow: 0 1px 3px rgba(60, 64, 67, 0.25);
+  border-color: var(--google-line-hover);
+  background: var(--google-surface-hover);
+  box-shadow: 0 1px 3px var(--google-shadow);
 }
 
 .acc-google-signin:disabled {
@@ -427,7 +427,7 @@
   flex: none;
   width: 15px;
   height: 15px;
-  color: var(--teal);
+  color: var(--accent);
 }
 
 .acc-setup {
@@ -543,7 +543,7 @@
   min-height: 0;
   margin: 0;
   padding: 0;
-  accent-color: var(--teal);
+  accent-color: var(--accent);
 }
 
 .acc-tag-form input[name="custom"] {

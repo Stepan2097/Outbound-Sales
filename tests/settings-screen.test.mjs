@@ -20,7 +20,7 @@ const NAMES = [
   "ROLE_LABEL", "personDisplayName", "renderAccount", "teamRowHtml", "renderTeamDirectory", "loadTeamDirectory",
   "loadSettingsScreen", "removeTeamUser",
   // «Нові, коли є розмови» (19.10): налаштування лідгена в рядку команди.
-  "POLICY_LABEL", "contactPolicies", "segmentedHtml", "savePolicy",
+  "POLICY_LABEL", "contactPolicies", "escapeControl", "segmentedHtml", "savePolicy",
   // «Пінгів на день» (таск cdfe0440): денна ємність лідгена в тому самому рядку.
   "pingCapacity", "saveCapacity", "saveReplyHold",
   // ChatGPT (27.11) вантажиться разом з екраном (30.11).
@@ -137,7 +137,7 @@ test("рядок команди: своєї ролі й свого акаунт�
   const self = html(PEOPLE[0]);
   assert.match(self, /· ви/);
   // Роль — кнопками (власник 30.11: «дропдауни там непотрібні»); свою не змінити.
-  assert.match(self, /<button type="button" class="[^"]*" data-role="admin" disabled>/);
+  assert.match(self, /<button type="button" class="[^"]*" data-role="admin" aria-pressed="(true|false)" disabled>/);
   assert.doesNotMatch(self, /<select/);
   assert.doesNotMatch(self, /data-remove-user/, "себе прибрати не можна");
 

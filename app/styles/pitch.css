@@ -98,8 +98,8 @@
 .pitch-list-item:hover { background: var(--surface-strong); border-color: var(--line); }
 
 .pitch-list-item.active {
-  background: var(--teal-weak);
-  border-color: rgba(52, 214, 189, 0.34);
+  background: var(--accent-weak);
+  border-color: color-mix(in srgb, var(--accent) 34%, transparent);
 }
 
 .pitch-list-name {
@@ -133,7 +133,7 @@
   white-space: nowrap;
 }
 
-.pitch-badge.tone-priority { background: var(--teal-weak); border-color: transparent; color: var(--teal); }
+.pitch-badge.tone-priority { background: var(--accent-weak); border-color: transparent; color: var(--accent); }
 .pitch-badge.tone-exception { border-color: var(--red); color: var(--red); }
 .pitch-badge.tone-low { border-color: var(--line); color: var(--muted); }
 
@@ -197,12 +197,12 @@
   margin: 12px 20px 0;
   padding: 8px 12px;
   border-radius: 8px;
-  background: var(--teal-weak);
+  background: var(--accent-weak);
   color: var(--ink);
   font-size: 13px;
 }
 
-.pitch-notice.is-error { background: rgba(239, 124, 114, 0.12); color: var(--red); }
+.pitch-notice.is-error { background: color-mix(in srgb, var(--red) 12%, transparent); color: var(--red); }
 
 .pitch-rows {
   display: grid;
@@ -227,7 +227,7 @@
   text-transform: uppercase;
 }
 
-.pitch-row-send .pitch-key { color: var(--teal); }
+.pitch-row-send .pitch-key { color: var(--accent); }
 
 .pitch-val {
   display: grid;
@@ -293,7 +293,7 @@
 }
 
 .pitch-copy svg { width: 14px; height: 14px; }
-.pitch-copy.is-copied { border-color: var(--teal); color: var(--teal); }
+.pitch-copy.is-copied { border-color: var(--accent); color: var(--accent); }
 .pitch-copy.is-failed { border-color: var(--red); color: var(--red); }
 
 .pitch-oneliner {
@@ -302,7 +302,7 @@
   align-items: start;
   gap: 12px;
   padding: 10px 12px;
-  border-left: 3px solid var(--teal);
+  border-left: 3px solid var(--accent);
   border-radius: 8px;
   background: var(--surface-sunk);
 }
@@ -331,7 +331,7 @@
   background: var(--surface-strong);
 }
 
-.pitch-upload:hover .pitch-upload-btn { border-color: rgba(52, 214, 189, 0.55); }
+.pitch-upload:hover .pitch-upload-btn { border-color: color-mix(in srgb, var(--accent) 55%, transparent); }
 .pitch-upload-btn svg { width: 15px; height: 15px; }
 
 /* апдейти */
@@ -453,5 +453,5 @@
 
 /* Розвантаження (аудит 16.10, D9): «+ Посилання / + Файл / + Апдейт» замість відкритих форм. */
 .pitch-reveal { display: inline-flex; align-items: center; gap: 4px; padding: 2px 8px; min-height: 26px; border: 1px dashed var(--line); border-radius: 6px; background: transparent; color: var(--muted); font-size: 12px; cursor: pointer; }
-.pitch-reveal:hover { color: var(--ink); border-color: var(--teal); }
+.pitch-reveal:hover { color: var(--ink); border-color: var(--accent); }
 .pitch-reveal svg { width: 14px; height: 14px; }

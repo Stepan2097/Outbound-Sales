@@ -43,7 +43,7 @@
   margin: 10px 0 0;
 }
 
-.esp-check.is-ok { color: var(--teal); }
+.esp-check.is-ok { color: var(--accent); }
 .esp-check.is-bad,
 .esp-key-error { color: var(--red); }
 .esp-check.is-busy { color: var(--muted); }
@@ -109,7 +109,7 @@
 }
 
 .esp-template-row span { color: var(--muted); font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.esp-template-row.is-open { border-color: var(--teal); background: var(--teal-weak); }
+.esp-template-row.is-open { border-color: var(--accent); background: var(--accent-weak); }
 
 .esp-editor,
 .esp-preview-form {
@@ -155,7 +155,7 @@
 }
 
 .esp-notice { margin: 0; }
-.esp-notice.is-ok { color: var(--teal); }
+.esp-notice.is-ok { color: var(--accent); }
 .esp-notice.is-bad { color: var(--red); }
 
 .esp-preview-title {
@@ -405,33 +405,9 @@ details.esp-row > summary {
   font-size: 12px;
 }
 
-.esp-report-tabs {
-  display: inline-flex;
-  border: 1px solid var(--line);
-  border-radius: 8px;
-  overflow: hidden;
-}
 
-.esp-report-tabs button {
-  border: 0;
-  background: transparent;
-  padding: 6px 12px;
-  font: inherit;
-  font-size: 13px;
-  color: var(--muted);
-  cursor: pointer;
-}
 
-.esp-report-tabs button + button {
-  border-left: 1px solid var(--line);
-}
 
-.esp-report-tabs button[aria-selected="true"],
-.esp-report-tabs button[aria-pressed="true"] {
-  background: var(--teal-weak);
-  color: var(--teal);
-  font-weight: 600;
-}
 
 .esp-report-table {
   width: 100%;
@@ -506,7 +482,7 @@ details.esp-row > summary {
 .esp-report-bar span {
   display: block;
   height: 100%;
-  background: var(--teal);
+  background: var(--accent);
 }
 
 .esp-report-splits {

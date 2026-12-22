@@ -23,7 +23,7 @@ const SYNC_STALE_HOURS = 36;
 const OLD_PING_WORKING_DAYS = 2;
 // Порядок — порядок роботи.
 const PLAN = [
-  ["replies", "відповісти", "var(--teal)"],
+  ["replies", "відповісти", "var(--accent)"],
   ["overdue", "прострочені", "var(--state-warn)"],
   ["today", "нагадати", "var(--state-run)"],
   ["first", "перші повідомлення", "var(--muted)"]

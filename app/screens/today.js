@@ -16,6 +16,7 @@
 
 import { api, escapeAttr, escapeHtml, keepScroll, onScreen, refreshIcons, uaPlural } from "../core.js";
 import { getCacheScope, onCacheReset, recallScreen, rememberScreen } from "../cache.js";
+import { segmentedHtml } from "../controls.js";
 import { connectInboxWork, renderWarmupInbox, warmupAccountsNeedingPerson, warmupThreadAiLabel, warmupThreadTotal, showWarmupInboxThread, warmupGoesOutText, warmupMessageHtml, warmupProfileUrl } from "./inbox.js";
 import { showContactCard } from "./contacts.js";
 import { warmupState } from "./warmup-accounts.js";
@@ -1378,10 +1379,7 @@ function render() {
           ${threads ? "" : loadHtml()}
         </div>
         <div class="today-head-actions">
-          ${data.canSeeAll && !threads ? `<div class="today-scope" role="group" aria-label="Чиї пінги">
-            <button type="button" data-today="scope" data-scope="mine" class="${today.scope === "mine" ? "active" : ""}">Мої</button>
-            <button type="button" data-today="scope" data-scope="all" class="${today.scope === "all" ? "active" : ""}">Усі</button>
-          </div>` : ""}
+          ${data.canSeeAll && !threads ? segmentedHtml([["mine", "Мої"], ["all", "Усі"]], today.scope, 'data-today="scope" data-scope', { label: "Чиї пінги" }) : ""}
           ${data.canSeeAll ? `<button type="button" class="icon-button ${today.stepsOpen ? "active" : ""}" data-today="steps-toggle" title="Коли нагадувати тим, хто мовчить" aria-label="Коли нагадувати тим, хто мовчить" aria-expanded="${today.stepsOpen}"><i data-lucide="alarm-clock"></i></button>` : ""}
           ${data.canSeeAll ? (today.importOpen
             ? `<button type="button" data-today="import-toggle">До пінгів</button>`

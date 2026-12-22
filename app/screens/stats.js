@@ -4,9 +4,10 @@
 // збігаються з CRM.
 
 import { api, authState, escapeAttr, escapeHtml, onScreen, refreshIcons, uaPlural } from "../core.js";
+import { segmentedHtml } from "../controls.js";
 
 const PERIODS = [["this_week", "Цей тиждень"], ["prev_week", "Минулий тиждень"], ["this_month", "Цей місяць"], ["prev_month", "Минулий місяць"]];
-const STEP_COLOR = { written: "#0a66c2", wrote_first: "#0a66c2", wrote_again: "#8b5cf6", replied: "#10b981", booked_call: "#f59e0b", deal: "#ec4899" };
+const STEP_COLOR = { written: "var(--blue)", wrote_first: "var(--blue)", wrote_again: "var(--violet)", replied: "var(--green)", booked_call: "var(--amber)", deal: "var(--pink)" };
 const CHANNELS = [["email", "Email", "emails_count", "emails_replied"], ["linkedin", "LinkedIn", "linkedin_count", "linkedin_replied"], ["whatsapp", "WhatsApp", "whatsapp_count", "whatsapp_replied"]];
 
 const stats = { preset: "this_week", from: "", to: "", user: "all", data: null, error: "", loading: false, open: null };
@@ -46,7 +47,7 @@ function headHtml() {
         <input type="date" name="to" value="${escapeAttr(stats.to || range?.to || "")}" aria-label="До" />
         <button type="submit" class="text-button">Показати</button>
       </form>
-      <div class="view-tabs stats-periods" role="tablist">${PERIODS.map(([key, word]) => `<button type="button" role="tab" class="${!stats.from && stats.preset === key ? "is-active" : ""}" data-stats-preset="${key}">${word}</button>`).join("")}</div>
+      ${segmentedHtml(PERIODS, stats.from ? "" : stats.preset, "data-stats-preset", { label: "Період", className: "stats-periods" })}
     </div>
   </div>`;
 }

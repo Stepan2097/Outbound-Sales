@@ -1,50 +1,22 @@
 /*
  * Стиль Stelemind Base із зеленим акцентом (таск e7e9da44, Марко 16.12).
  *
- * Один файл на всю платформу: токени (--sm-*), оболонка, сайдбар і «Нові ліди». Решта екранів
- * переходить на ці токени пізніше, окремими тасками, тому тут нічого не міняє їхні власні класи.
- * Значення взято з stelemind.com/base (тема dark): скло, відступи, радіуси, шрифти Archivo
+ * Оболонка, сайдбар і «Нові ліди». Кольори й шрифти (--sm-* і смислові імена) — в app/styles/tokens.css,
+ * тож решта екранів іде за тим самим дизайном. Значення взято з stelemind.com/base (тема dark): скло, відступи, радіуси, шрифти Archivo
  * і JetBrains Mono; помаранчевий --signal Base замінено зеленим --sm-accent.
  * Підключається останнім в app/index.html, тож перекриває старе без !important.
  */
 
-:root {
-  --sm-ground: #0e0e0d;
-  --sm-paper: #151514;
-  --sm-paper2: #1b1b1a;
-  --sm-sheet: #1d1d1b;
-  --sm-card: #222220;
-  --sm-raise: #282826;
-  --sm-ink: #e9e6df;
-  --sm-ink2: #a9acaf;
-  --sm-ink3: #7e8389;
-  --sm-hair: rgba(233, 230, 223, 0.16);
-  --sm-hair2: rgba(233, 230, 223, 0.09);
-  --sm-hair3: rgba(233, 230, 223, 0.05);
-  --sm-accent: #2fbf8a;
-  --sm-accent-ink: #6fe0b4;
-  --sm-accent-rgb: 47 191 138;
-  --sm-on-accent: #06130e;
-  --sm-amber: #d59b2e;
-  --sm-amber-ink: #e2bc6e;
-  --sm-red: #e5583f;
-  --sm-glass: rgba(14, 14, 13, 0.5);
-  --sm-glass-edge: inset 0 1px 0 rgba(233, 230, 223, 0.11), inset 0 0 0 1px rgba(233, 230, 223, 0.08);
-  --sm-sans: "Archivo", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
-  --sm-mono: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, monospace;
-  --sm-ease: cubic-bezier(0.2, 0.8, 0.2, 1);
-}
-
 /* ── Оболонка: точкова сітка Base і м'яке зелене світло зверху ─────────────── */
 
 html {
-  background: var(--sm-ground) radial-gradient(circle, rgba(233, 230, 223, 0.07) 1px, transparent 1.4px) 0 0 / 22px 22px;
+  background: var(--sm-ground) radial-gradient(circle, color-mix(in srgb, var(--ink) 7%, transparent) 1px, transparent 1.4px) 0 0 / 22px 22px;
 }
 
 body {
   background:
-    radial-gradient(900px 520px at 6% -12%, rgba(var(--sm-accent-rgb) / 0.13), transparent 60%),
-    radial-gradient(700px 460px at 100% -6%, rgba(var(--sm-accent-rgb) / 0.05), transparent 60%);
+    radial-gradient(900px 520px at 6% -12%, color-mix(in srgb, var(--accent) 13%, transparent), transparent 60%),
+    radial-gradient(700px 460px at 100% -6%, color-mix(in srgb, var(--accent) 5%, transparent), transparent 60%);
   background-attachment: fixed;
 }
 
@@ -161,7 +133,7 @@ body {
 .sidebar .nav-item.active {
   background: var(--sm-raise);
   color: var(--sm-ink);
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.25), inset 0 0 0 1px var(--sm-hair2);
+  box-shadow: 0 1px 2px color-mix(in srgb, var(--shade) 25%, transparent), inset 0 0 0 1px var(--sm-hair2);
 }
 
 .sidebar .nav-item.active svg {
@@ -177,7 +149,7 @@ body {
   display: inline-grid;
   place-items: center;
   font: 600 11px/1 var(--sm-mono);
-  background: rgba(var(--sm-accent-rgb) / 0.16);
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
   color: var(--sm-accent-ink);
 }
 
@@ -214,6 +186,20 @@ body {
     display: none;
   }
 
+  /* «Мої / Усі» у вузькому сайдбарі — стовпчиком, без підпису, щоб не обрізалось. */
+  .accounts-scope {
+    justify-content: center;
+    padding: 6px 0 0;
+  }
+
+  .accounts-scope-label {
+    display: none;
+  }
+
+  .accounts-scope .segmented {
+    flex-direction: column;
+  }
+
   .brand-logo {
     max-width: 52px;
     object-fit: cover;
@@ -239,7 +225,7 @@ body {
     padding: 6px 6px max(6px, env(safe-area-inset-bottom));
     display: flex;
     align-items: stretch;
-    background: rgba(14, 14, 13, 0.88);
+    background: color-mix(in srgb, var(--bg) 88%, transparent);
     box-shadow: inset 0 1px 0 var(--sm-hair2);
   }
 
@@ -312,8 +298,8 @@ body {
     overflow-y: auto;
     -webkit-backdrop-filter: blur(22px) saturate(1.7);
     backdrop-filter: blur(22px) saturate(1.7);
-    background: rgba(22, 22, 21, 0.96);
-    box-shadow: 0 -20px 60px rgba(0, 0, 0, 0.6), inset 0 1px 0 var(--sm-hair2);
+    background: color-mix(in srgb, var(--surface-sunk) 96%, transparent);
+    box-shadow: 0 -20px 60px color-mix(in srgb, var(--shade) 60%, transparent), inset 0 1px 0 var(--sm-hair2);
   }
 
   .sidebar.is-more-open .nav-list {
@@ -402,7 +388,7 @@ body {
 .triage-page .primary-button {
   background: var(--sm-accent);
   color: var(--sm-on-accent);
-  box-shadow: 0 6px 18px -8px rgba(var(--sm-accent-rgb) / 0.8);
+  box-shadow: 0 6px 18px -8px color-mix(in srgb, var(--accent) 80%, transparent);
 }
 
 .triage-page .primary-button:hover:not(:disabled) {
@@ -437,7 +423,7 @@ body {
 .triage-page textarea:focus,
 .triage-page input:focus {
   outline: none;
-  box-shadow: inset 0 0 0 1px rgba(var(--sm-accent-rgb) / 0.7), 0 0 0 3px rgba(var(--sm-accent-rgb) / 0.15);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 70%, transparent), 0 0 0 3px color-mix(in srgb, var(--accent) 15%, transparent);
 }
 
 .triage-page a {
@@ -501,7 +487,7 @@ body {
   position: fixed;
   inset: 0;
   z-index: 70;
-  background: rgba(8, 8, 7, 0.5);
+  background: color-mix(in srgb, var(--bg) 50%, transparent);
   -webkit-backdrop-filter: blur(2px);
   backdrop-filter: blur(2px);
   cursor: pointer;
@@ -518,10 +504,10 @@ body {
   overflow-y: auto;
   padding: 18px;
   border-radius: 16px;
-  background: rgba(22, 22, 21, 0.94);
+  background: color-mix(in srgb, var(--surface-sunk) 94%, transparent);
   -webkit-backdrop-filter: blur(22px) saturate(1.7);
   backdrop-filter: blur(22px) saturate(1.7);
-  box-shadow: var(--sm-glass-edge), 0 30px 80px rgba(0, 0, 0, 0.55);
+  box-shadow: var(--sm-glass-edge), 0 30px 80px color-mix(in srgb, var(--shade) 55%, transparent);
   display: flex;
   flex-direction: column;
   gap: 12px;
@@ -635,7 +621,7 @@ body {
   display: grid;
   place-items: center;
   font: 650 17px var(--sm-sans);
-  background: linear-gradient(135deg, #34463e, #262a27);
+  background: linear-gradient(135deg, color-mix(in srgb, var(--accent) 22%, var(--surface-strong)), var(--surface-strong));
   color: var(--sm-ink);
 }
 
@@ -681,8 +667,8 @@ body {
 }
 
 .tri-tag.is-ok {
-  background: rgba(var(--sm-accent-rgb) / 0.12);
-  box-shadow: inset 0 0 0 1px rgba(var(--sm-accent-rgb) / 0.3);
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 30%, transparent);
   color: var(--sm-accent-ink);
 }
 
@@ -731,8 +717,8 @@ body {
   margin: 12px 0 0;
   padding: 10px 14px;
   border-radius: 10px;
-  background: rgba(213, 155, 46, 0.1);
-  box-shadow: inset 0 0 0 1px rgba(213, 155, 46, 0.3);
+  background: color-mix(in srgb, var(--amber) 10%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--amber) 30%, transparent);
   color: var(--sm-amber-ink);
   font-size: 13px;
 }
@@ -746,33 +732,7 @@ body {
 
 /* Зона 2 */
 .tri-tabs {
-  display: inline-flex;
-  gap: 2px;
-  padding: 3px;
   margin-bottom: 14px;
-  border-radius: 11px;
-  background: var(--sm-hair2);
-}
-
-.triage-page .tri-tab {
-  min-height: 30px;
-  padding: 0 12px;
-  border-radius: 8px;
-  background: none;
-  box-shadow: none;
-  color: var(--sm-ink2);
-  font-size: 13px;
-}
-
-.triage-page .tri-tab.is-on {
-  background: var(--sm-raise);
-  color: var(--sm-ink);
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.25);
-}
-
-.tri-tab small {
-  color: var(--sm-ink3);
-  font-weight: 500;
 }
 
 .tri-message .triage-channel {
@@ -871,7 +831,7 @@ body {
 }
 
 .triage-page .tri-ghost.is-danger {
-  color: #f08a76;
+  color: var(--red-ink);
 }
 
 /* Зона 3: розділи згорнуті, заголовок розділу — у summary, тож свій h3 усередині зайвий. */
@@ -1188,60 +1148,6 @@ body {
   line-height: 1.4;
 }
 
-.tri-drawer .triage-switch {
-  display: flex;
-  align-items: center;
-  gap: 9px;
-  font-weight: 600;
-  color: var(--sm-ink);
-  cursor: pointer;
-}
-
-/* Перемикач Base: пігулка із зеленим, коли крок увімкнено. */
-.tri-drawer .triage-switch input[type="checkbox"] {
-  appearance: none;
-  -webkit-appearance: none;
-  flex: none;
-  width: 30px;
-  min-width: 30px;
-  height: 18px;
-  min-height: 0;
-  padding: 0;
-  border: 0;
-  box-shadow: none;
-  margin: 0;
-  border-radius: 999px;
-  background: var(--sm-hair);
-  position: relative;
-  cursor: pointer;
-  transition: background 0.18s var(--sm-ease);
-}
-
-.tri-drawer .triage-switch input[type="checkbox"]::after {
-  content: "";
-  position: absolute;
-  top: 2px;
-  left: 2px;
-  width: 14px;
-  height: 14px;
-  border-radius: 50%;
-  background: var(--sm-ink);
-  transition: transform 0.18s var(--sm-ease);
-}
-
-.tri-drawer .triage-switch input[type="checkbox"]:checked {
-  background: var(--sm-accent);
-}
-
-.tri-drawer .triage-switch input[type="checkbox"]:checked::after {
-  transform: translateX(12px);
-  background: #fff;
-}
-
-.tri-drawer .triage-switch input[type="checkbox"]:disabled {
-  opacity: 0.5;
-  cursor: default;
-}
 
 .tri-drawer .triage-spend-forecast,
 .tri-drawer .triage-spend-limits {
@@ -1358,7 +1264,7 @@ body {
   place-items: center;
   font: 700 10.5px/1 var(--sm-mono);
   background: var(--sm-amber);
-  color: #1b1405;
+  color: var(--on-amber);
   box-shadow: 0 0 0 2px var(--sm-paper);
 }
 
@@ -1383,10 +1289,10 @@ body {
   padding: 16px;
   border: 0;
   border-radius: 16px;
-  background: rgba(22, 22, 21, 0.96);
+  background: color-mix(in srgb, var(--surface-sunk) 96%, transparent);
   -webkit-backdrop-filter: blur(22px) saturate(1.7);
   backdrop-filter: blur(22px) saturate(1.7);
-  box-shadow: var(--sm-glass-edge), 0 30px 80px rgba(0, 0, 0, 0.55);
+  box-shadow: var(--sm-glass-edge), 0 30px 80px color-mix(in srgb, var(--shade) 55%, transparent);
   font-family: var(--sm-sans);
   color: var(--sm-ink);
 }
@@ -1414,16 +1320,16 @@ body {
 .account-alerts-layer .account-alert {
   padding: 12px 14px;
   border-radius: 12px;
-  background: rgba(213, 155, 46, 0.08);
-  box-shadow: inset 0 0 0 1px rgba(213, 155, 46, 0.25);
+  background: color-mix(in srgb, var(--amber) 8%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--amber) 25%, transparent);
   font-size: 13px;
   line-height: 1.5;
   color: var(--sm-ink2);
 }
 
 .account-alerts-layer .account-alert.is-recovered {
-  background: rgba(var(--sm-accent-rgb) / 0.08);
-  box-shadow: inset 0 0 0 1px rgba(var(--sm-accent-rgb) / 0.25);
+  background: color-mix(in srgb, var(--accent) 8%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 25%, transparent);
 }
 
 .account-alerts-layer .account-alert b {
@@ -1522,7 +1428,7 @@ body {
   gap: 4px 12px;
   margin-top: 12px;
   padding: 10px 14px;
-  border: 1px solid var(--sm-line, rgba(255,255,255,.08));
+  border: 1px solid var(--sm-hair2);
   border-radius: 12px;
   font-size: 13px;
   line-height: 1.45;
@@ -1539,11 +1445,11 @@ body {
 .tri-profile-about summary {
   cursor: pointer;
   list-style: none;
-  color: var(--sm-muted, #a7a59c);
+  color: var(--sm-ink2);
 }
 
 .tri-profile-about summary span {
-  color: var(--sm-accent-ink, #6fe0b4);
+  color: var(--sm-accent-ink);
 }
 
 .tri-profile-about[open] summary {
@@ -1559,7 +1465,7 @@ body {
   margin: 4px 0 0;
   padding-left: 16px;
   font-size: 12.5px;
-  color: var(--sm-muted, #a7a59c);
+  color: var(--sm-ink2);
 }
 
 .triage-company-self {
@@ -1569,8 +1475,8 @@ body {
 
 /* Акаунти LinkedIn за лідгенами (таск 6f6b200a). */
 .account-assign-list { display: grid; gap: 6px; }
-.account-assign-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(180px, 280px); gap: 12px; align-items: center; padding: 8px 10px; border-radius: 10px; background: rgba(255,255,255,0.03); }
-.account-assign-row.is-free { outline: 1px dashed rgba(255, 196, 0, 0.35); }
+.account-assign-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(180px, 280px); gap: 12px; align-items: center; padding: 8px 10px; border-radius: 10px; background: color-mix(in srgb, var(--ink) 3%, transparent); }
+.account-assign-row.is-free { outline: 1px dashed color-mix(in srgb, var(--amber) 35%, transparent); }
 .account-assign-name { display: grid; gap: 2px; min-width: 0; }
 .account-assign-name strong { overflow-wrap: anywhere; }
 .account-assign-name small { opacity: 0.6; overflow-wrap: anywhere; }

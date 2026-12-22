@@ -18,9 +18,6 @@
 .today-head p { margin: 2px 0 0; color: var(--muted); font-size: 13px; }
 .today-head-actions { display: flex; align-items: center; gap: 8px; }
 
-.today-scope { display: inline-flex; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
-.today-scope button { border: 0; border-radius: 0; background: transparent; min-height: 30px; }
-.today-scope button.active { background: var(--teal-weak); color: var(--ink); }
 
 .today-layout {
   display: grid;
@@ -52,7 +49,7 @@
   color: var(--muted);
 }
 
-.today-block-replies h3 { color: var(--teal); }
+.today-block-replies h3 { color: var(--accent); }
 .today-block-overdue h3 { color: var(--amber); }
 
 .today-count {
@@ -129,7 +126,7 @@
 
 /* Шапка — .warmup-thread-head, як в «Усіх розмовах» (19.10, В1). */
 .today-reason { white-space: nowrap; }
-.today-reason-overdue { background: rgba(224, 178, 94, 0.16); color: var(--amber); }
+.today-reason-overdue { background: color-mix(in srgb, var(--amber) 16%, transparent); color: var(--amber); }
 
 .today-work-meta { margin: 0; color: var(--muted); font-size: 12.5px; }
 .today-work-meta b { color: var(--ink); font-weight: 600; }
@@ -154,16 +151,16 @@
   background: var(--surface-strong);
 }
 
-.today-msg.is-us { justify-self: end; background: var(--teal-weak); }
+.today-msg.is-us { justify-self: end; background: var(--accent-weak); }
 .today-msg-body { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.45; }
 .today-msg-at { color: var(--muted); font-size: 11px; }
 
 .today-note { margin: 0; color: var(--muted); font-size: 12.5px; }
 .today-note-moved { color: var(--amber); }
 
-.today-notice { margin: 0; padding: 8px 10px; border-radius: 8px; background: var(--teal-weak); font-size: 13px; }
-.today-notice.is-error { background: rgba(239, 124, 114, 0.12); color: var(--red); }
-.today-notice.is-warn { background: rgba(224, 178, 94, 0.14); color: var(--amber); }
+.today-notice { margin: 0; padding: 8px 10px; border-radius: 8px; background: var(--accent-weak); font-size: 13px; }
+.today-notice.is-error { background: color-mix(in srgb, var(--red) 12%, transparent); color: var(--red); }
+.today-notice.is-warn { background: color-mix(in srgb, var(--amber) 14%, transparent); color: var(--amber); }
 
 .today-draft { display: grid; gap: 6px; }
 .today-draft-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-weight: 600; }
@@ -225,9 +222,9 @@
 /* Чіпи блоків у шапці «Сьогодні» — лічильники, що фільтрують чергу (аудит 16.10). */
 .today-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
 .today-chips button { min-height: 28px; padding: 2px 10px; border: 1px solid var(--line); border-radius: 999px; background: transparent; font-size: 12px; }
-.today-chips button.active { background: var(--teal-weak); border-color: var(--teal); color: var(--ink); }
+.today-chips button.active { background: var(--accent-weak); border-color: var(--accent); color: var(--ink); }
 .today-empty button { margin-left: 8px; }
-.today-move button.active { background: var(--teal-weak); border-color: var(--teal); color: var(--ink); }
+.today-move button.active { background: var(--accent-weak); border-color: var(--accent); color: var(--ink); }
 
 /* Граматика (таск 9180724e): робоче місце — три зони з однаковими відступами:
    розмова → відповідь → дії з лідом (статус і перенесення — одним рядком унизу). */
@@ -289,7 +286,7 @@
 .today-side input[type="date"],
 .today-side select { width: 100%; min-height: 32px; }
 .today-side-wide { width: 100%; justify-content: center; }
-.today-side-wide.active { background: var(--teal-weak); border-color: var(--teal); color: var(--ink); }
+.today-side-wide.active { background: var(--accent-weak); border-color: var(--accent); color: var(--ink); }
 .today-later-button { border-color: var(--amber); color: var(--amber); }
 .today-side .today-status { display: grid; gap: var(--sp-2); padding: 0; border: 0; }
 .today-side .today-status label { display: grid; gap: var(--sp-1); }
@@ -297,9 +294,9 @@
 .today-side-text { margin: 0; font-size: 13px; overflow-wrap: anywhere; }
 .today-side-text.is-muted { color: var(--muted); }
 .today-side-links { display: grid; gap: var(--sp-1); justify-items: start; }
-.today-side-links a { display: inline-flex; align-items: center; gap: 4px; color: var(--teal); }
+.today-side-links a { display: inline-flex; align-items: center; gap: 4px; color: var(--accent); }
 .today-side-links a svg { width: 14px; height: 14px; }
-.today-side-links .text-button { min-height: 0; padding: 0; color: var(--teal); }
+.today-side-links .text-button { min-height: 0; padding: 0; color: var(--accent); }
 @media (min-width: 1360px) { .today-work { grid-template-columns: minmax(0, 1fr) 230px; } }
 @media (max-width: 900px) {
   .today-work { grid-template-columns: minmax(0, 1fr); }
@@ -308,12 +305,12 @@
 
 /* ── Фільтри одним списком (варіант A) і «?» ── */
 .today-filter { position: relative; display: inline-flex; align-items: center; gap: var(--sp-2); }
-.today-filter-button { display: inline-flex; align-items: center; gap: var(--sp-2); min-height: 38px; padding: 0 var(--sp-3); border: 1px solid var(--teal); border-radius: 10px; background: var(--teal-weak); color: var(--ink); font-size: 16px; font-weight: 700; }
+.today-filter-button { display: inline-flex; align-items: center; gap: var(--sp-2); min-height: 38px; padding: 0 var(--sp-3); border: 1px solid var(--accent); border-radius: 10px; background: var(--accent-weak); color: var(--ink); font-size: 16px; font-weight: 700; }
 .today-filter-button b { font-variant-numeric: tabular-nums; }
-.today-filter-button svg { width: 16px; height: 16px; color: var(--teal); }
+.today-filter-button svg { width: 16px; height: 16px; color: var(--accent); }
 .today-help-button { width: 30px; min-height: 30px; padding: 0; border-radius: 999px; color: var(--muted); font-weight: 700; }
-.today-help-button.active { border-color: var(--teal); color: var(--ink); }
-.today-filter-menu { position: absolute; top: calc(100% + 6px); left: 0; z-index: 20; display: grid; gap: 2px; width: min(380px, calc(100vw - 32px)); padding: var(--sp-2); border: 1px solid var(--line); border-radius: 12px; background: var(--surface-strong); box-shadow: 0 12px 30px rgba(0, 0, 0, 0.45); }
+.today-help-button.active { border-color: var(--accent); color: var(--ink); }
+.today-filter-menu { position: absolute; top: calc(100% + 6px); left: 0; z-index: 20; display: grid; gap: 2px; width: min(380px, calc(100vw - 32px)); padding: var(--sp-2); border: 1px solid var(--line); border-radius: 12px; background: var(--surface-strong); box-shadow: 0 12px 30px color-mix(in srgb, var(--shade) 45%, transparent); }
 .today-filter-group { margin: var(--sp-2) var(--sp-2) 0; font-size: 10.5px; font-weight: 600; letter-spacing: 0.08em; text-transform: uppercase; color: var(--muted); }
 .today-filter-group:first-child { margin-top: 0; }
 .today-filter-item { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2px var(--sp-3); justify-items: start; width: 100%; min-height: 0; padding: var(--sp-2); border: 0; border-radius: 8px; background: transparent; text-align: left; white-space: normal; }
@@ -321,7 +318,7 @@
 .today-filter-item b { color: var(--muted); font-variant-numeric: tabular-nums; justify-self: end; }
 .today-filter-item.is-hot b { color: var(--amber); }
 .today-filter-item small { grid-column: 1 / -1; color: var(--muted); font-size: 12px; }
-.today-filter-item.is-on { background: var(--teal-weak); }
+.today-filter-item.is-on { background: var(--accent-weak); }
 .today-filter-item:hover { background: var(--surface); }
 .today-filter-foot { margin: var(--sp-1) var(--sp-2) 0; color: var(--muted); font-size: 12px; }
 .today-help { display: grid; gap: var(--sp-2); padding: var(--sp-3) var(--sp-4); border: 1px solid var(--line); border-radius: 10px; background: var(--surface-sunk); font-size: 13px; }
@@ -337,10 +334,10 @@
 .today-side-remind { color: var(--amber); }
 
 /* Переклад чернетки українською (таск 532076ec): до трьох рядків, своя прокрутка, розмову не зменшує. */
-.today-draft-tools button.active { background: var(--teal-weak); border-color: var(--teal); color: var(--ink); }
-.today-translation { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: start; gap: var(--sp-2); padding: var(--sp-2) var(--sp-3); border-left: 3px solid var(--teal); border-radius: 0 8px 8px 0; background: var(--surface-strong); font-size: 12.5px; }
+.today-draft-tools button.active { background: var(--accent-weak); border-color: var(--accent); color: var(--ink); }
+.today-translation { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: start; gap: var(--sp-2); padding: var(--sp-2) var(--sp-3); border-left: 3px solid var(--accent); border-radius: 0 8px 8px 0; background: var(--surface-strong); font-size: 12.5px; }
 .today-translation p { margin: 0; max-height: calc(1.45em * 2); overflow-y: auto; line-height: 1.45; color: var(--muted); white-space: pre-wrap; overflow-wrap: anywhere; }
-.today-translation-tag { padding: 0 6px; border-radius: 6px; background: var(--teal-weak); color: var(--teal); font-size: 10.5px; font-weight: 700; letter-spacing: 0.05em; line-height: 1.6; }
+.today-translation-tag { padding: 0 6px; border-radius: 6px; background: var(--accent-weak); color: var(--accent); font-size: 10.5px; font-weight: 700; letter-spacing: 0.05em; line-height: 1.6; }
 .today-translation .text-button { min-height: 0; padding: 0; font-size: 12px; }
 .today-translation.is-error p { color: var(--amber); }
 /* Відкритий переклад не зменшує розмову (Марко: «не повинно перекривати вікно чату»): поле відповіді
@@ -349,11 +346,11 @@
 
 /* Акаунт не читається (таск b0eb7c3a): помітно, але одним рядком на акаунт. */
 .today-account-alerts { display: grid; gap: var(--sp-1); }
-.today-account-alerts p { display: flex; align-items: flex-start; gap: var(--sp-2); margin: 0; padding: var(--sp-2) var(--sp-3); border: 1px solid var(--amber); border-radius: 8px; background: rgba(224, 178, 94, 0.1); color: var(--ink); font-size: 13px; }
+.today-account-alerts p { display: flex; align-items: flex-start; gap: var(--sp-2); margin: 0; padding: var(--sp-2) var(--sp-3); border: 1px solid var(--amber); border-radius: 8px; background: color-mix(in srgb, var(--amber) 10%, transparent); color: var(--ink); font-size: 13px; }
 .today-account-alerts svg { flex: none; width: 16px; height: 16px; margin-top: 2px; color: var(--amber); }
 
 /* AI лише пропонує «Кваліфікований» (таск e06c67c1). */
-.today-side-suggest { display: flex; align-items: flex-start; gap: var(--sp-1); margin: 0; color: var(--teal); font-size: 12px; }
+.today-side-suggest { display: flex; align-items: flex-start; gap: var(--sp-1); margin: 0; color: var(--accent); font-size: 12px; }
 .today-side-suggest svg { flex: none; width: 14px; height: 14px; margin-top: 1px; }
 
 /* ── денна ємність, «Не лід ▾», бекліг (таск cdfe0440) ── */
@@ -366,14 +363,14 @@
 .today-load-day { display: grid; justify-items: center; gap: 2px; }
 .today-load-day small { font-size: 10px; line-height: 1; }
 .today-load-bar { display: flex; align-items: flex-end; width: 12px; height: 22px; border-radius: 3px; background: var(--line); overflow: hidden; }
-.today-load-bar > span { display: block; width: 100%; background: var(--teal); }
+.today-load-bar > span { display: block; width: 100%; background: var(--accent); }
 .today-load-day.is-over .today-load-bar > span { background: var(--state-warn); }
 
 .today-notlead { position: relative; }
 .today-notlead > summary { display: inline-flex; align-items: center; gap: 4px; min-height: 32px; padding: 0 10px; border: 1px solid var(--line); border-radius: 8px; cursor: pointer; list-style: none; font-size: 13px; }
 .today-notlead > summary::-webkit-details-marker { display: none; }
 .today-notlead > summary svg { width: 14px; height: 14px; }
-.today-notlead-menu { position: absolute; bottom: calc(100% + 6px); left: 0; z-index: 20; display: grid; gap: 2px; min-width: 190px; padding: 6px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface-strong); box-shadow: 0 12px 30px rgba(0, 0, 0, 0.45); }
+.today-notlead-menu { position: absolute; bottom: calc(100% + 6px); left: 0; z-index: 20; display: grid; gap: 2px; min-width: 190px; padding: 6px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface-strong); box-shadow: 0 12px 30px color-mix(in srgb, var(--shade) 45%, transparent); }
 .today-notlead-menu button { justify-content: flex-start; border: 0; background: transparent; text-align: left; }
 .today-backlog-bar .today-notlead-menu { top: calc(100% + 6px); bottom: auto; }
 
@@ -381,7 +378,7 @@
 .today-backlog-picked { color: var(--muted); font-size: 12.5px; }
 .today-backlog-all { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; }
 .today-backlog-row { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 10px; align-items: start; padding: 8px 6px; border-radius: 8px; cursor: pointer; }
-.today-backlog-row:hover { background: var(--teal-weak); }
+.today-backlog-row:hover { background: var(--accent-weak); }
 .today-backlog-row input { margin-top: 3px; }
 
 /* Архів пінгів (таск 225e173b): що проситься в архів, перенос у два кроки, повернення. */
@@ -413,7 +410,7 @@
 .today-usage { color: var(--muted); font-size: 12px; white-space: nowrap; font-variant-numeric: tabular-nums; }
 
 /* «Оновити розмови зараз» (таск 0559f441). */
-.today-ask { display: flex; flex-direction: column; gap: 8px; padding: 10px 12px; margin: 0 0 10px; border: 1px solid var(--line, rgba(127,127,127,0.25)); border-radius: 10px; }
+.today-ask { display: flex; flex-direction: column; gap: 8px; padding: 10px 12px; margin: 0 0 10px; border: 1px solid var(--line); border-radius: 10px; }
 .today-ask-lead { margin: 0; font-size: 13px; }
 .today-ask-empty { font-size: 13px; opacity: 0.8; }
 .today-notice.is-ok { color: inherit; }

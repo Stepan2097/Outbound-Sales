@@ -197,7 +197,7 @@
   padding: 0;
   border: 0;
   background: none;
-  color: var(--teal);
+  color: var(--accent);
   font: inherit;
   font-weight: 600;
   text-align: left;
@@ -338,7 +338,7 @@
 }
 
 .leads-tabs button[aria-selected="true"] {
-  border-bottom-color: var(--teal);
+  border-bottom-color: var(--accent);
   color: var(--ink);
 }
 
@@ -397,7 +397,7 @@
 }
 
 .leads-event-card.is-in {
-  border-left: 3px solid var(--teal);
+  border-left: 3px solid var(--accent);
 }
 
 .leads-event-card.is-linkedin,
@@ -509,7 +509,7 @@
 }
 
 .leads-check-line small.is-bad {
-  color: var(--danger, #b42318);
+  color: var(--red);
 }
 
 /* У рядку пошуку, між ним і сторінками (02.11). */
@@ -561,8 +561,8 @@
 }
 
 .leads-provider-chip.is-on {
-  border-color: var(--teal);
-  color: var(--teal);
+  border-color: var(--accent);
+  color: var(--accent);
 }
 
 #leadsProvider {
