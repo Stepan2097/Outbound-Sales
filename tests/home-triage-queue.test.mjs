@@ -20,6 +20,8 @@ const hits = {};
 const peak = {};
 const flying = {};
 const slow = {};
+// Запити, що несуть одну з цих людей: читання, яке минулий тест лишив за спиною, сюди не рахується.
+let watched = null;
 let stub;
 let previous;
 
@@ -55,6 +57,12 @@ test.before(async () => {
     const params = new URLSearchParams(query || "");
     hits[table] = (hits[table] || 0) + 1;
     // Читання розмов скриньки: самі повідомлення й позначки до них.
+    const watch = watched?.people.some((person) => (query || "").includes(person)) ? watched : null;
+    if (watch) {
+      watch.hits += 1;
+      watch.flying += 1;
+      watch.peak = Math.max(watch.peak, watch.flying);
+    }
     const inbox = table === "wl_events" && /message\.in|eq\.inbox\./.test(decodeURIComponent(query || ""));
     if (inbox) hits.inbox = (hits.inbox || 0) + 1;
     flying[table] = (flying[table] || 0) + 1;
@@ -70,6 +78,7 @@ test.before(async () => {
     const page = found.slice(offset, offset + limit);
     const answer = () => {
       flying[table] -= 1;
+      if (watch) watch.flying -= 1;
       response.writeHead(200, { "Content-Type": "application/json", "Content-Range": `0-${Math.max(0, page.length - 1)}/${found.length}` });
       response.end(JSON.stringify(request.headers.prefer?.includes("count=exact") ? [] : page));
     };
@@ -304,9 +313,11 @@ test("історію CRM про 130 прийнятих питаємо трьом
   ];
   slow.activities = 30;
   const answered = new Set();
+  const asked = watched = { people: contacts, hits: 0, flying: 0, peak: 0 };
   const sides = await crmSides(contacts, { answered });
-  assert.equal(hits.activities, 3);
-  assert.equal(peak.activities, 3, "усі три запити були в дорозі одночасно");
+  watched = null;
+  assert.equal(asked.hits, 3);
+  assert.equal(asked.peak, 3, "усі три запити були в дорозі одночасно");
   assert.equal(answered.size, 130);
   assert.deepEqual(sides.get(contacts[0]), { ours: false, theirs: false }, "рядок запиту на контакт повідомленням не є");
   assert.deepEqual(sides.get(contacts[60]), { ours: true, theirs: false });
