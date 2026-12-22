@@ -144,3 +144,70 @@
   font-weight: 600;
 }
 .campaign-report-quiet { color: var(--muted); font-size: 12.5px; }
+
+.campaign-report-table b { font-weight: inherit; }
+.campaign-report-wait td { color: var(--muted); }
+
+.campaign-report-problem {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin: 8px 0 0;
+  color: var(--red);
+  font-size: 13px;
+}
+
+.campaign-report-problem span { display: inline; margin: 0; color: inherit; font-size: inherit; }
+
+/* Телефон: рядок порівняння — картка з назвою, головним числом і рештою підписами (таск 8aa7ef3a). */
+@media (max-width: 720px) {
+  .campaign-report-table { min-width: 0; }
+  .campaign-report-table,
+  .campaign-report-table tbody,
+  .campaign-report-replies,
+  .campaign-report-replies td { display: block; }
+
+  .campaign-report-table thead { display: none; }
+
+  .campaign-report-row,
+  .campaign-report-wait {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 10px;
+    padding: 12px 0;
+    border-bottom: 1px solid var(--line);
+  }
+
+  .campaign-report-row > td,
+  .campaign-report-wait > td {
+    display: block;
+    min-width: 0;
+    padding: 0;
+    border: 0;
+    text-align: left;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+
+  .campaign-report-row > td:first-child,
+  .campaign-report-wait > td:first-child { grid-column: 1 / -1; order: -2; }
+
+  .campaign-report-row > td:first-child .text-button { max-width: 100%; height: auto; text-align: left; white-space: normal; }
+
+  .campaign-report-row > .campaign-report-key,
+  .campaign-report-wait > .campaign-report-key { grid-column: 1 / -1; order: -1; }
+
+  .campaign-report-key b { font-size: 20px; }
+
+  .campaign-report-table td[data-label]::before {
+    content: attr(data-label);
+    display: block;
+    color: var(--muted);
+    font-size: 12px;
+    font-weight: 400;
+  }
+
+  .campaign-report-replies td { padding: 0 0 12px; }
+  .campaign-report-list p { overflow-wrap: anywhere; }
+}

@@ -27,3 +27,9 @@
 /* Форма, відкрита з картки ліда (таск a0c0820f): куди повернемось після збереження. */
 .lead-return { display: flex; align-items: flex-start; gap: var(--sp-2); margin: 0 0 var(--sp-3); padding: var(--sp-2) var(--sp-3); border: 1px solid var(--accent); border-radius: 10px; background: var(--accent-weak); font-size: 13px; }
 .lead-return svg { flex: none; width: 16px; height: 16px; margin-top: 2px; color: var(--accent); }
+
+/* Що не вдалось — у рядку своєї кампанії або над списком, поруч «Повторити» (таск 8aa7ef3a). */
+.lead-campaign-failed { margin: 0; font-size: 13px; overflow-wrap: anywhere; }
+.lead-again { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2); margin: 0; color: var(--red); font-size: 13px; }
+.lead-again + .lead-campaign-list, .lead-again + .empty-state { margin-top: var(--sp-3); }
+.lead-campaign-form .warmup-campaign-problem { font-size: 13px; }

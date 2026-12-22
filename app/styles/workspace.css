@@ -150,3 +150,14 @@
   font: inherit;
   min-height: 64px;
 }
+
+.workspace-again {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.workspace-again .workspace-muted {
+  margin: 0;
+}

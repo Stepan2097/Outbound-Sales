@@ -51,7 +51,7 @@ test("Марко 22.10 (таск a0c0820f): «Пропустити» на 3 дн
   assert.match(today, /act\("campaign-skip"\)/);
   const form = readFileSync(new URL("../app/screens/lead-campaigns.js", import.meta.url), "utf8");
   assert.match(form, /export function createCampaignFor\(\{ name, contactId, back \}\)/);
-  assert.match(form, /api\("\/api\/lead-campaigns\/assign", \{ method: "POST", body: JSON\.stringify\(\{ contactId: returnTo\.contactId, campaignId: saved\.campaign\.id \}\) \}\)/);
+  assert.match(form, /api\("\/api\/lead-campaigns\/assign", \{ method: "POST", body: JSON\.stringify\(\{ contactId: target\.contactId, campaignId: saved\.campaign\.id \}\) \}\)/);
   assert.match(form, /if \(returnTo\) goBack\(null\);\n    renderLeadCampaigns\(\);/, "«Скасувати» теж повертає — раніше, ніж перемальовується список");
 });
 
