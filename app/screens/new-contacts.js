@@ -6,7 +6,7 @@
 // (Налаштування → Команда). Раніше цей блок жив у WorkSpace і на Головній.
 
 import { recallScreen, rememberScreen } from "../cache.js";
-import { api, escapeHtml, refreshIcons } from "../core.js";
+import { api, escapeHtml, patchHtml, refreshIcons } from "../core.js";
 import { openTriage } from "./home-triage.js";
 import { openInvitesStep } from "./invites-step.js";
 
@@ -46,7 +46,7 @@ function drawGate() {
   const allowed = !gate || gate.allowed !== false;
   if (conveyor) conveyor.hidden = !allowed;
   if (slot) {
-    slot.innerHTML = allowed ? (gate?.busy ? allowanceHtml(gate) : "") : gateHtml(gate);
+    patchHtml(slot, allowed ? (gate?.busy ? allowanceHtml(gate) : "") : gateHtml(gate));
     refreshIcons(slot);
   }
   return allowed;

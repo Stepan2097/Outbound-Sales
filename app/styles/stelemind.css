@@ -373,6 +373,11 @@ body {
   display: contents;
 }
 
+/* Сталий слот для рядків, що з'являються й зникають: сусіднє поле не рухається у DOM і не губить курсор (таск 8aa7ef3a). */
+.tri-part {
+  display: contents;
+}
+
 .triage-page button {
   min-height: 34px;
   padding: 0 13px;
@@ -699,6 +704,9 @@ body {
   display: grid;
   grid-template-columns: auto minmax(0, 1fr);
   gap: 5px 14px;
+  align-content: start;
+  /* Два рядки сигналу і рядок джерела: поки сигнал шукається, місце вже є. */
+  min-height: 94px;
   font-size: 14px;
   overflow-wrap: anywhere;
 }
@@ -1439,15 +1447,48 @@ body {
   line-height: 1.45;
 }
 
+/* Профіль приходить пізніше за картку: місце під два рядки заголовка, посаду й два рядки «про себе» стоїть одразу. */
+.tri-profile {
+  min-height: 128px;
+  align-content: start;
+}
+
 .tri-profile p {
   margin: 0 0 4px;
+}
+
+.tri-profile-headline,
+.tri-profile-job,
+.tri-profile-about summary b {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+
+.tri-profile-job {
+  -webkit-line-clamp: 1;
+}
+
+/* «ще» розгортає і скорочені заголовок та посаду. */
+.tri-profile:has(.tri-profile-about[open]) :is(.tri-profile-headline, .tri-profile-job) {
+  -webkit-line-clamp: none;
 }
 
 .tri-profile-headline {
   font-weight: 600;
 }
 
+.tri-profile-about summary b {
+  font-weight: inherit;
+}
+
 .tri-profile-about summary {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: end;
+  gap: 6px;
   cursor: pointer;
   list-style: none;
   color: var(--sm-ink2);

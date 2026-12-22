@@ -4,7 +4,7 @@
 // відхилено, протерміновано. Агент надсилає запити у вікні сесій у межах квоти прогріву;
 // прийняті з'являються в «Нових» серед друзів акаунта. Тут нічого не збагачується.
 
-import { api, escapeAttr, escapeHtml, refreshIcons } from "../core.js";
+import { answerTurn, api, escapeAttr, escapeHtml, patchHtml, refreshIcons } from "../core.js";
 import { dropdownHtml } from "../dropdown.js";
 
 const STORE_KEY = "outbound.invites.step";
@@ -20,7 +20,9 @@ const STATES = {
 
 const step = {
   open: false, folders: [], accounts: [], folderId: "", accountId: "", offset: 0,
-  page: null, picked: new Set(), busy: false, notice: "", tone: ""
+  page: null, picked: new Set(), busy: false, notice: "", tone: "",
+  // Папки й акаунти: "" — ще читаємо, "ok" — є, "failed" — не прочитались (таск 8aa7ef3a).
+  folderRead: "", accountRead: ""
 };
 
 function remembered() {
@@ -40,25 +42,39 @@ export async function openInvitesStep() {
   if (step.open) await loadAll();
 }
 
+const invitesTurn = answerTurn();
+
 async function loadAll() {
+  if (step.folderRead === "failed") step.folderRead = "";
+  if (step.accountRead === "failed") step.accountRead = "";
+  render();
   const [folders, accounts] = await Promise.all([
-    step.folders.length ? Promise.resolve({ folders: step.folders }) : api("/api/contacts/folders").catch(() => ({ folders: [] })),
-    api("/api/warmup/invites/accounts").catch(() => ({ accounts: [] }))
+    step.folders.length ? Promise.resolve({ folders: step.folders }) : api("/api/contacts/folders").catch(() => null),
+    api("/api/warmup/invites/accounts").catch(() => null)
   ]);
-  step.folders = (folders.folders || []).filter((folder) => !folder.isArchived);
-  step.accounts = (accounts.accounts || []).filter((account) => account.status !== "excluded");
-  if (!step.accounts.some((account) => account.id === step.accountId)) step.accountId = step.accounts[0]?.id || "";
-  if (!step.folders.some((folder) => folder.id === step.folderId)) step.folderId = "";
-  await loadPage();
+  // Не прочиталось — показане раніше й вибране лишаються.
+  if (folders) step.folders = (folders.folders || []).filter((folder) => !folder.isArchived);
+  if (accounts) step.accounts = (accounts.accounts || []).filter((account) => account.status !== "excluded");
+  step.folderRead = folders ? "ok" : "failed";
+  step.accountRead = accounts || step.accounts.length ? "ok" : "failed";
+  if (accounts && !step.accounts.some((account) => account.id === step.accountId)) step.accountId = step.accounts[0]?.id || "";
+  if (folders && !step.folders.some((folder) => folder.id === step.folderId)) step.folderId = "";
+  await loadPage({ keep: true });
 }
 
-async function loadPage() {
-  step.page = null;
+/** `keep` — та сама сторінка тієї самої папки: список стоїть, доки не прийде свіжий. */
+async function loadPage({ keep = false } = {}) {
+  const mine = invitesTurn.next();
+  if (!keep || !step.folderId || step.page?.error) step.page = null;
   render();
   if (!step.folderId) return;
   try {
-    step.page = await api(`/api/contacts/invite-step?folderId=${encodeURIComponent(step.folderId)}&offset=${step.offset}&limit=${PAGE}`);
+    const page = await api(`/api/contacts/invite-step?folderId=${encodeURIComponent(step.folderId)}&offset=${step.offset}&limit=${PAGE}`);
+    // Папку чи сторінку вже змінили: відповідь на попередній вибір не стає під новий.
+    if (!invitesTurn.is(mine)) return;
+    step.page = page;
   } catch (error) {
+    if (!invitesTurn.is(mine)) return;
     step.page = { contacts: [], error: error?.message || "Не вдалося прочитати папку." };
   }
   render();
@@ -82,7 +98,7 @@ function rowHtml(contact) {
   const badge = state
     ? `<span class="inv-state is-${escapeAttr(contact.invite.state)}">${state[0]}${contact.invite.mine === false ? " · інший акаунт" : ""}</span>`
     : contact.linkedin ? "" : `<span class="inv-state is-none">без LinkedIn</span>`;
-  return `<li class="inv-row${step.picked.has(contact.id) ? " is-picked" : ""}">${box}<span class="inv-person"><b>${escapeHtml(contact.name || "Без імені")}</b><small>${escapeHtml([contact.position, contact.company].filter(Boolean).join(" · "))}</small></span>${badge}</li>`;
+  return `<li data-key="invite-${escapeAttr(contact.id)}" class="inv-row${step.picked.has(contact.id) ? " is-picked" : ""}">${box}<span class="inv-person"><b>${escapeHtml(contact.name || "Без імені")}</b><small>${escapeHtml([contact.position, contact.company].filter(Boolean).join(" · "))}</small></span>${badge}</li>`;
 }
 
 function render() {
@@ -99,35 +115,39 @@ function render() {
       <button type="button" class="tri-ghost" data-invites="toggle" aria-label="${step.open ? "Згорнути" : "Розгорнути"}"><i data-lucide="${step.open ? "chevron-up" : "chevron-down"}"></i></button>
     </div>`;
   if (!step.open) {
-    root.innerHTML = `<div class="triage-page inv">${top}</div>`;
+    patchHtml(root, `<div class="triage-page inv">${top}</div>`);
     refreshIcons(root);
     return;
   }
   const contacts = step.page?.contacts || [];
   const pickable = contacts.filter(canPick);
   const total = Number(step.page?.total) || 0;
+  const again = ' <button type="button" class="text-button" data-invites="reload">Спробувати ще раз</button>';
+  const failed = [step.folderRead === "failed" ? "папки" : "", step.accountRead === "failed" ? "акаунти" : ""].filter(Boolean).join(" й ");
+  const empty = (read, none) => (read === "ok" ? none : read === "failed" ? "Не прочитали" : "Читаємо…");
   const list = !step.folderId ? `<p class="triage-muted">Обери папку, з якої ставити людей у запити.</p>`
     : !step.page ? `<p class="triage-muted">Читаю папку…</p>`
-    : step.page.error ? `<p class="esp-notice is-bad">${escapeHtml(step.page.error)}</p>`
+    : step.page.error ? `<p class="esp-notice is-bad">${escapeHtml(step.page.error)}${again}</p>`
     : contacts.length ? `<ul class="inv-list">${contacts.map(rowHtml).join("")}</ul>` : `<p class="triage-muted">У папці нікого.</p>`;
   // Розгорнутий блок: один суцільний (Марко 21.12), заголовок і вміст в одній рамці.
-  root.innerHTML = `<div class="triage-page inv is-open"><section class="tri-zone inv-shell" aria-label="Запити в друзі">${top}
+  patchHtml(root, `<div class="triage-page inv is-open"><section class="tri-zone inv-shell" aria-label="Запити в друзі">${top}
     <div class="inv-zone">
       <p class="triage-muted inv-lead">Перший крок до збагачення: агент надсилає запити в сесіях з 08:00 до 20:00 у межах денної квоти акаунта. Хто прийняв, з'являється нижче, у «Нових».</p>
       <div class="inv-controls">
-        <div class="triage-field"><span>Папка</span>${dropdownHtml({ id: "invites-folder", field: "folder", dataAttr: "data-invites", value: step.folderId, placeholder: "Обери папку…", options: step.folders.map((row) => ({ value: row.id, label: row.name, hint: row.contactCount != null ? String(row.contactCount) : "" })) })}</div>
-        <div class="triage-field"><span>Акаунт</span>${dropdownHtml({ id: "invites-account", field: "account", dataAttr: "data-invites", value: step.accountId, placeholder: "Немає акаунта", options: step.accounts.map((row) => ({ value: row.id, label: row.label || row.antyLabel || "акаунт", hint: `ще ${row.connectsLeft} з ${row.connectQuota}` })) })}</div>
+        <div class="triage-field"><span>Папка</span>${dropdownHtml({ id: "invites-folder", field: "folder", dataAttr: "data-invites", value: step.folderId, placeholder: empty(step.folderRead, "Обери папку…"), options: step.folders.map((row) => ({ value: row.id, label: row.name, hint: row.contactCount != null ? String(row.contactCount) : "" })) })}</div>
+        <div class="triage-field"><span>Акаунт</span>${dropdownHtml({ id: "invites-account", field: "account", dataAttr: "data-invites", value: step.accountId, placeholder: empty(step.accountRead, "Немає акаунта"), options: step.accounts.map((row) => ({ value: row.id, label: row.label || row.antyLabel || "акаунт", hint: `ще ${row.connectsLeft} з ${row.connectQuota}` })) })}</div>
       </div>
-      ${list}
+      ${failed ? `<p class="triage-muted">Не прочитали ${failed}.${again}</p>` : ""}
+      <div class="inv-body${step.folderId ? " is-list" : ""}">${list}</div>
       <footer class="inv-foot">
-        ${pickable.length ? `<button type="button" class="text-button" data-invites="all">${pickable.every((contact) => step.picked.has(contact.id)) ? "Зняти всіх" : `Вибрати всіх на сторінці (${pickable.length})`}</button>` : ""}
-        ${total > PAGE ? `<span class="inv-pages"><button type="button" class="tri-ghost" data-invites="prev" ${step.offset ? "" : "disabled"} aria-label="Назад"><i data-lucide="chevron-left"></i></button><span class="tri-count">${step.offset + 1}-${Math.min(step.offset + PAGE, total)} з ${total}</span><button type="button" class="tri-ghost" data-invites="next" ${step.offset + PAGE < total ? "" : "disabled"} aria-label="Далі"><i data-lucide="chevron-right"></i></button></span>` : ""}
+        ${step.folderId ? `<button type="button" class="text-button" data-invites="all" ${pickable.length ? "" : "disabled"}>${pickable.length && pickable.every((contact) => step.picked.has(contact.id)) ? "Зняти всіх" : `Вибрати всіх на сторінці (${step.page && !step.page.error ? pickable.length : "—"})`}</button>` : ""}
+        ${step.folderId ? `<span class="inv-pages"><button type="button" class="tri-ghost" data-invites="prev" ${step.offset ? "" : "disabled"} aria-label="Назад"><i data-lucide="chevron-left"></i></button><span class="tri-count">${total ? `${step.offset + 1}-${Math.min(step.offset + PAGE, total)} з ${total}` : "—"}</span><button type="button" class="tri-ghost" data-invites="next" ${step.offset + PAGE < total ? "" : "disabled"} aria-label="Далі"><i data-lucide="chevron-right"></i></button></span>` : ""}
         <span class="tri-spacer"></span>
         <button type="button" class="primary-button" data-invites="queue" ${step.picked.size && row && !step.busy ? "" : "disabled"}><i data-lucide="send"></i><span>${step.busy ? "Ставлю…" : `Поставити в запити${step.picked.size ? ` (${step.picked.size})` : ""}`}</span></button>
       </footer>
       ${step.notice ? `<p class="esp-notice ${step.tone === "is-error" ? "is-bad" : step.tone === "is-warn" ? "is-warn" : "is-ok"}" role="status">${escapeHtml(step.notice)}</p>` : ""}
     </div>
-  </section></div>`;
+  </section></div>`);
   refreshIcons(root);
 }
 
@@ -153,8 +173,10 @@ async function queuePicked() {
     step.notice = error?.message || "Не вдалося поставити в запити.";
     step.tone = "is-error";
   }
+  // Список лишається на місці, а кнопка — зайнятою, доки не прийдуть нові стани людей.
+  await loadPage({ keep: true });
   step.busy = false;
-  await loadPage();
+  render();
 }
 
 document.addEventListener("click", (event) => {
@@ -173,6 +195,7 @@ document.addEventListener("click", (event) => {
     for (const contact of pickable) allOn ? step.picked.delete(contact.id) : step.picked.add(contact.id);
     return render();
   }
+  if (act === "reload") return void loadAll();
   if (act === "queue") return void queuePicked();
   if (act === "prev" || act === "next") {
     step.offset = Math.max(0, step.offset + (act === "next" ? PAGE : -PAGE));

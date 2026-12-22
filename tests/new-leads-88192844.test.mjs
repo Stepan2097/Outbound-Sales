@@ -11,7 +11,7 @@ test("профіль LinkedIn (заголовок, посада зі стаже�
   assert.match(server, /profile: answer\.contact \? contactProfile\(answer\.contact\.id\) : null,/);
   assert.match(server, /return \{ headline: profile\.headline \|\| "", about: profile\.about \|\| "", current: profile\.current \|\| null/);
   assert.match(card, /\$\{profileHtml\(item\.profile \|\| triage\.prep\?\.profile\)\}/);
-  assert.match(card, /about\.length > 180\s*\? `<details class="tri-profile-about">/);
+  assert.match(card, /about\.length > 90\s*\? `<details class="tri-profile-about" \$\{moreAttrs\("about"\)\}>/);
 });
 
 test("людина чи папка «лише для прогріву» не йде в «Нові» і не отримує платних кроків", () => {
