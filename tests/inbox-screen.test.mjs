@@ -29,7 +29,7 @@ const NAMES = [
   "warmupInboxUnreadFor", "warmupInboxFilterHtml", "warmupInboxAccountOptions", "warmupInboxAccountId",
   "openWarmupInboxAccount", "warmupInboxChipsHtml",
   "warmupThreadPlaceholderHtml", "warmupNextUnread", "warmupMessageHtml", "clockOf", "warmupGoesOutText", "WARMUP_REPLY_STATE",
-  "warmupOutboxHtml", "warmupThreadViewHtml", "inboxDrafts", "inboxReplyKey", "inboxReplyBusy", "inboxReplyError",
+  "warmupOutboxHtml", "warmupThreadViewHtml", "inboxDrafts", "inboxReplyKey", "inboxReplyBusy", "inboxReplyError", "inboxReplyFailed", "openThreadRow", "showLastWarmupMessage",
   // Збереження в браузері (11.12): тут сховища немає — inboxSaved порожній, persistInbox мовчки нічого не пише.
   "INBOX_KEY", "INBOX_DRAFT_KEEP_MS", "inboxSaved", "inboxApplied", "inboxDraftsAt", "applySavedInbox", "persistInbox",
   "renderWarmupReply", "submitWarmupReply", "removeWarmupReply",
@@ -140,6 +140,8 @@ function screen({ threads = threeThreads(), accounts = [], sync = null, api, ext
     },
     clearInterval: () => {},
     refreshIcons: () => {},
+    // Сам patchHtml перевіряє patch-html.test.mjs.
+    patchHtml: (target, html) => { target.innerHTML = html; },
     rememberWarmupInbox: () => {},
     ...extra
   };
@@ -524,7 +526,7 @@ test("відкриття непрочитаної розмови познача�
   assert.equal(calls.filter((call) => call.path === "/inbox/read").length, 1);
 });
 
-test("розмова перемальовується, лише коли вона змінилась, і з того ж місця, а інша розмова — зверху", () => {
+test("розмова перемальовується, лише коли вона змінилась, і з того ж місця, а інша розмова — з останнього повідомлення", () => {
   const { els, warmupState, get } = screen();
   warmupState.inbox.openAccountId = "acc-a";
   warmupState.inbox.openThreadKey = "t-read";
@@ -548,12 +550,13 @@ test("розмова перемальовується, лише коли вон�
   assert.equal(writes, 2);
   assert.equal(els.warmupInboxThread.scrollTop, 120, "читача кинуло нагору, хоч розмова та сама");
 
-  // Інша розмова — з початку.
+  // Інша розмова — з останнього повідомлення (таск 8aa7ef3a).
+  els.warmupInboxThread.scrollHeight = 900;
   warmupState.inbox.openThreadKey = "t-new-unread";
   warmupState.inbox.open = { thread: thread({ threadKey: "t-new-unread" }), messages: [{ direction: "in", body: "Інше", sentAt: minutesAgo(1) }] };
   get("renderWarmupInbox")();
   assert.equal(writes, 3);
-  assert.equal(els.warmupInboxThread.scrollTop, 0);
+  assert.equal(els.warmupInboxThread.scrollTop, 900);
 });
 
 // ── Коли оновлювались листи цього акаунта ─────────────────────────────────

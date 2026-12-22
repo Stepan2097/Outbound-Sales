@@ -67,7 +67,8 @@ test("лічильник, «Спершу розмови» й конвеєр — 
 
 test("перехід між лідами зберігає ненадісланий текст мовчки, без вікна з питанням", () => {
   assert.doesNotMatch(TODAY_JS, /window\.confirm/, "у «Вхідних» немає вікна «Текст ще не надіслано»");
-  assert.match(TODAY_JS, /if \(act === "select"\) \{\n    keepDraft\(\);/);
+  assert.match(TODAY_JS, /function switchTo\(pingId\) \{\n  keepDraft\(\);/);
+  assert.match(TODAY_JS, /if \(!ready\) switchTo\(pingId\);/);
   assert.match(TODAY_JS, /today\.text = today\.drafts\.get\(pingId\) \|\| detail\.draft\?\.text \|\| "";/, "повернення до ліда — збережений текст");
-  assert.match(TODAY_JS, /today\.drafts\.delete\(item\.pingId\);\n    today\.text = "";\n    today\.textFor = "";\n    today\.draftNote = "";\n    await openToday\(\);/, "надіслане з пам'яті прибирається");
+  assert.match(TODAY_JS, /today\.sending = "";\n  forgetText\(pingId\);/, "надіслане з пам'яті прибирається");
 });

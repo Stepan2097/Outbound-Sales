@@ -14,7 +14,7 @@
 // тими самими маршрутами, що й «Усі розмови», а сервер звіряє пінги —
 // закриває цей і ставить наступний (через 3 робочі дні).
 
-import { api, escapeAttr, escapeHtml, keepScroll, onScreen, refreshIcons, uaPlural } from "../core.js";
+import { api, escapeAttr, escapeHtml, onScreen, patchHtml, refreshIcons, uaPlural } from "../core.js";
 import { getCacheScope, onCacheReset, recallScreen, rememberScreen } from "../cache.js";
 import { segmentedHtml } from "../controls.js";
 import { connectInboxWork, renderWarmupInbox, warmupAccountsNeedingPerson, warmupThreadAiLabel, warmupThreadTotal, showWarmupInboxThread, warmupGoesOutText, warmupMessageHtml, warmupProfileUrl } from "./inbox.js";
@@ -130,17 +130,13 @@ function pingFor(accountId, threadKey) {
 export function openPing(pingId) {
   if (!pingId) return;
   today.blockFilter = "";
+  today.cardOpen = true;
   // Той самий лід, що вже відкритий, — картка лишається як є: без «Оберіть пінг» і «Відкриваю…».
-  if (today.detail?.item?.pingId !== pingId) {
-    keepDraft();
-    today.translation = { open: false, for: "", text: "", loading: false, error: "" };
-    today.detail = null;
-    today.detailLoading = true;
-    today.text = "";
-    today.textFor = "";
-    today.draftNote = "";
+  if (today.detail?.item?.pingId !== pingId) switchTo(pingId);
+  else {
+    today.selected = pingId;
+    markReplyRead(today.detail);
   }
-  today.selected = pingId;
   switchInboxMode("work");
 }
 
@@ -161,6 +157,7 @@ export function openTodayBlock(block = "", { scope = "" } = {}) {
   setInboxMode("work");
   today.blockFilter = BLOCKS.some(([key]) => key === block) ? block : "";
   today.selected = "";
+  today.cardOpen = false;
   if (scope === "all" || scope === "mine") today.scope = scope;
   document.querySelector('.nav-item[data-view="inbox"]')?.click();
 }
@@ -204,7 +201,7 @@ function backlogItems() {
 function notLeadMenuHtml(act) {
   const bases = today.data?.notLeadBases || [];
   if (!bases.length) return "";
-  return `<details class="today-notlead">
+  return `<details class="today-notlead"${openMark(`${act}:${act === "not-lead-basis" ? today.selected : ""}`)}>
     <summary title="Не наш лід: статус «Не ICP», підстава — в історії CRM, пінги закриються"><span>Не лід</span><i data-lucide="chevron-down"></i></summary>
     <div class="today-notlead-menu" role="menu">${bases.map(([key, label]) => `<button type="button" role="menuitem" data-today="${act}" data-basis="${escapeAttr(key)}">${escapeHtml(label)}</button>`).join("")}</div>
   </details>`;
@@ -238,7 +235,7 @@ function backlogHtml() {
         <button type="button" data-today="backlog-postpone" data-when="+3" title="Перенести вибрані на +3 дні">+3 дні</button>
         <button type="button" data-today="backlog-postpone" data-when="+7" title="Перенести вибрані на тиждень">+7</button>` : today.backlogBusy ? "<span>Розбираю…</span>" : ""}
     </div>
-    ${items.map((item) => `<label class="today-backlog-row">
+    ${items.map((item) => `<label class="today-backlog-row" data-key="backlog:${escapeAttr(item.pingId)}">
       <input type="checkbox" data-today-backlog="${escapeAttr(item.pingId)}" ${today.backlogPick.has(item.pingId) ? "checked" : ""}>
       <span class="warmup-thread-main">
         <span class="warmup-thread-top"><strong>${escapeHtml(item.name)}</strong><span class="today-due">${escapeHtml(dayLabel(item.dueDay, today.data.today))}</span></span>
@@ -251,18 +248,19 @@ function backlogHtml() {
 
 /** «Не лід» з картки відповіді: підстава → «Не ICP» у CRM, пінги закриті, лід зникає з «Відповідей». */
 async function markNotLead(basis) {
-  const item = today.detail?.item;
+  const item = openItem();
   if (!item?.contactId || today.statusSaving) return;
   today.statusSaving = true;
   render();
   try {
     await api("/api/today/not-lead", { method: "POST", body: JSON.stringify({ contactId: item.contactId, basis }) });
-    today.drafts.delete(item.pingId);
+    forgetText(item.pingId);
     const label = (today.data?.notLeadBases || []).find(([key]) => key === basis)?.[1] || "";
-    await openToday();
+    // Поки зберігалось, людина могла відкрити іншу картку — вона лишається.
+    await openToday({ keepSelection: today.selected !== item.pingId });
     say(`${item.name}: не лід (${label.toLowerCase()}) — «Не ICP» у CRM, пінги закрито.`);
   } catch (error) {
-    if (error?.name !== "AbortError") say(error.message || "Не вдалося позначити «Не лід».", "is-error");
+    if (error?.name !== "AbortError") say(`${item.name}: ${error.message || "не вдалося позначити «Не лід»."}`, "is-error");
   } finally {
     today.statusSaving = false;
   }
@@ -316,13 +314,15 @@ function archivePicked() {
 
 /** Лічильники черги після зміни в архіві; картку ліда не відкриваємо (відкриття позначає відповідь прочитаною). */
 async function refreshQueueCounts() {
-  try { today.data = await api(`/api/today?scope=${today.scope}`); } catch {}
+  const scope = today.scope;
+  const ask = today.listAsk = (today.listAsk || 0) + 1;
+  try { showQueue(await api(`/api/today?scope=${scope}`), { ask, scope }); } catch {}
 }
 
 function archiveRowHtml(item, { restore = false } = {}) {
   const who = [item.position, item.company].filter(Boolean).join(" · ");
   const since = restore ? (item.archivedDay ? `в архіві з ${dmy(item.archivedDay)}` : "") : item.firstDay ? `чекає з ${dmy(item.firstDay)}` : "";
-  return `<div class="today-archive-row">
+  return `<div class="today-archive-row" data-key="archive:${escapeAttr(item.pingId)}">
     <span class="today-archive-who"><strong>${escapeHtml(item.name)}</strong>${who ? `<small>${escapeHtml(who)}</small>` : ""}</span>
     <span class="today-archive-what">${escapeHtml(item.reasonTitle)}<small>${escapeHtml([item.causeText, since].filter(Boolean).join(" · "))}</small></span>
     <span class="today-archive-owner">${escapeHtml(item.assignee ? item.assignee.split("@")[0] : "")}</span>
@@ -437,9 +437,14 @@ const today = {
   // Акаунт і пошук — так само, як в «Усіх розмовах» (19.10, В1). Порожньо — усі акаунти.
   account: "", search: "",
   selected: "", restoreSelected: "", detail: null, detailError: "", detailLoading: false,
-  draftLoading: false, draftNote: "", sending: false, notice: "", tone: "", text: "", textFor: "",
+  // Чия чернетка пишеться і чиє повідомлення стає в чергу: id пінга, порожньо — нічиї.
+  draftLoading: "", draftNote: "", sending: "", notice: "", tone: "", text: "", textFor: "",
   // Ненадіслані тексти по пінгах: перехід до іншого ліда зберігає мовчки, без питання (таск 85ea1e97).
   drafts: new Map(),
+  // Кому щойно надіслали: доки сервер не звірив пінги, старий пінг у черзі не з'являється.
+  sent: new Map(),
+  // Телефон: видно або список, або картку. Кампанія, вибрана й ще не збережена; відкриті «Не лід» і «Далі за планом».
+  cardOpen: false, queuePlace: null, campaignPick: { pingId: "", id: "" }, openKeys: new Set(), scrolledFor: "",
   // Бекліг старих відповідей (таск cdfe0440): вибрані пінги й чи йде дія пачкою.
   backlogPick: new Set(), backlogBusy: false,
   // Розмови без контакту CRM (таск bed7dfa3): чи розгорнуто блок і старіші, і яку розмову прив'язуємо.
@@ -543,7 +548,7 @@ function readWorkspace() {
     const fresh = Object.entries(saved.drafts || {}).filter(([, row]) => row && typeof row.text === "string" && row.text.trim() && Date.now() - Number(row.at || 0) < DRAFT_KEEP_MS);
     return {
       scope: String(saved.scope || ""),
-      selected: String(saved.selected || ""), account: String(saved.account || ""), search: String(saved.search || ""),
+      card: Boolean(saved.card), selected: String(saved.selected || ""), account: String(saved.account || ""), search: String(saved.search || ""),
       blockFilter: String(saved.blockFilter || ""), drafts: new Map(fresh.map(([pingId, row]) => [pingId, row.text])),
       draftsAt: new Map(fresh.map(([pingId, row]) => [pingId, Number(row.at)]))
     };
@@ -559,16 +564,24 @@ let workspaceApplied = false;
 
 /** Збережене з минулого разу — лише тій самій людині, і лише раз, при першому відкритті екрана. */
 function applySavedWorkspace() {
+  // Той самий вхід після виходу: тексти, що лежали в цій вкладці, повертаються.
+  if (today.keptDrafts?.scope && today.keptDrafts.scope === getCacheScope()) {
+    for (const [pingId, text] of today.keptDrafts.drafts) if (!today.drafts.has(pingId)) today.drafts.set(pingId, text);
+    today.keptDrafts = null;
+  }
   if (workspaceApplied) return;
   workspaceApplied = true;
   if (!savedWorkspace || (savedWorkspace.scope && savedWorkspace.scope !== getCacheScope())) return;
   Object.assign(today, { account: savedWorkspace.account, search: savedWorkspace.search, blockFilter: savedWorkspace.blockFilter, restoreSelected: savedWorkspace.selected });
+  today.cardOpen = savedWorkspace.card;
   for (const [pingId, text] of savedWorkspace.drafts) if (!today.drafts.has(pingId)) today.drafts.set(pingId, text);
 }
 
 function persistWorkspace() {
   // Доки збережене не застосовано (до першого відкриття екрана), не переписуємо його порожнім.
   if (savedWorkspace && !workspaceApplied) return;
+  // Вихід: збережене цією людиною лишається їй, порожнім його не переписуємо.
+  if (!getCacheScope()) return;
   try {
     const drafts = new Map(today.drafts);
     if (today.textFor) {
@@ -583,7 +596,7 @@ function persistWorkspace() {
     window.localStorage.setItem(WORKSPACE_KEY, JSON.stringify({
       // Чия це робота: інший вхід у тому ж браузері чужих текстів і розмови не отримує.
       scope: getCacheScope(),
-      selected: today.selected || today.restoreSelected, account: today.account, search: today.search, blockFilter: today.blockFilter, drafts: rows
+      card: today.cardOpen, selected: today.selected || today.restoreSelected, account: today.account, search: today.search, blockFilter: today.blockFilter, drafts: rows
     }));
   } catch { /* повне сховище чи приватний режим — працюємо без збереження */ }
 }
@@ -608,7 +621,100 @@ function allItems() {
 
 // Черга з'являється одразу з останнього знімка цієї вкладки, свіжа — за мить (власник 17.11:
 // «весь інтерфейс має літати»). Знімок — лише для показу; дії йдуть уже по свіжих даних.
-onCacheReset(() => { today.data = null; today.selected = ""; });
+onCacheReset(() => {
+  // Інший вхід: ні розмови, ні текстів попередньої людини тут не лишається.
+  if (workspaceApplied) {
+    keepDraft();
+    if (getCacheScope()) today.keptDrafts = { scope: getCacheScope(), drafts: new Map(today.drafts) };
+    today.drafts.clear();
+  }
+  Object.assign(today, { data: null, selected: "", detail: null, detailFor: "", text: "", textFor: "", modelDraft: null, sending: "", draftLoading: "", cardOpen: false });
+  today.sent.clear();
+  say("");
+});
+
+/* ── хто на екрані (таск 8aa7ef3a) ────────────────────────────────────────
+   Відповідь іде справжнім людям, тож картка, текст і дії завжди про вибрану людину (`today.selected`).
+   Усе, що приходить із сервера пізніше, спершу звіряється, чи та людина ще відкрита. */
+
+/** Розмова вибраної людини; поки її не прочитано — null, хай яка була на екрані до неї. */
+const openDetail = () => (today.selected && today.detail?.item?.pingId === today.selected ? today.detail : null);
+const openItem = () => openDetail()?.item || null;
+/** Рядок черги про цю людину — з нього каркас картки. */
+const knownItem = (pingId) => [...allItems(), ...(today.data?.later || [])].find((item) => item.pingId === pingId) || null;
+
+/** Вибрати людину: текст попередньої — у пам'ять, її переклад, примітки й режим дзвінка не переходять. */
+function switchTo(pingId) {
+  keepDraft();
+  Object.assign(today, {
+    selected: pingId, detail: today.detail?.item?.pingId === pingId ? today.detail : null, detailError: "", detailLoading: Boolean(pingId),
+    text: "", textFor: "", draftNote: "", callMode: false,
+    translation: { open: false, for: "", text: "", loading: false, error: "" }
+  });
+}
+
+/** Текст цієї людини більше не потрібен (надіслано, «Не лід», нова кампанія); чужий не чіпаємо. */
+function forgetText(pingId) {
+  today.drafts.delete(pingId);
+  if (today.textFor === pingId) Object.assign(today, { text: "", textFor: "", draftNote: "" });
+}
+
+const onPhone = () => Boolean(globalThis.matchMedia?.("(max-width: 900px)")?.matches);
+
+function openFromList(pingId) {
+  const queue = document.querySelector("#todayRoot .today-queue");
+  today.queuePlace = { list: queue?.scrollTop || 0, page: window.scrollY || 0 };
+  today.cardOpen = true;
+  const ready = today.selected === pingId && openDetail();
+  if (!ready) switchTo(pingId);
+  say("");
+  render();
+  // На телефоні картка стає на місце списку — показуємо її початок.
+  if (onPhone()) document.querySelector("#todayRoot .today-work")?.scrollIntoView({ block: "start" });
+  if (ready) markReplyRead(today.detail);
+  else void loadDetail(pingId);
+}
+
+function backToList() {
+  today.cardOpen = false;
+  render();
+  const queue = document.querySelector("#todayRoot .today-queue");
+  if (queue && today.queuePlace) queue.scrollTop = today.queuePlace.list;
+  if (today.queuePlace) window.scrollTo?.(0, today.queuePlace.page);
+}
+
+/** Відповідь, яку відкрили тут, прочитана — як у «Вхідних». На телефоні — лише коли картку справді видно. */
+function markReplyRead(detail) {
+  const item = detail.item;
+  if (item.channel !== "thread" || item.block !== "replies" || detail.readSent || (onPhone() && !today.cardOpen)) return;
+  detail.readSent = true;
+  void api("/api/warmup/inbox/read", { method: "POST", body: JSON.stringify({ accountId: item.accountId, threadKey: item.threadKey }) }).catch(() => {});
+}
+
+/* Сервер закриває пінг під час звірки, а вона тепер іде у фоні. До неї черга ще може повернути старий
+   пінг людини, якій щойно написали: такий рядок (той самий день і та сама остання репліка) не показуємо. */
+const SENT_HIDE_MS = 10 * 60_000;
+const pingMark = (item) => JSON.stringify([item.block, item.dueDay, item.preview?.direction, item.preview?.body]);
+
+function withoutSent(data) {
+  for (const [pingId, row] of [...(today.sent || [])]) if (Date.now() - row.at > SENT_HIDE_MS) today.sent.delete(pingId);
+  if (!data?.blocks || !today.sent?.size) return data;
+  const keep = (items) => (items || []).filter((item) => today.sent.get(item.pingId)?.mark !== pingMark(item));
+  return { ...data, blocks: Object.fromEntries(Object.entries(data.blocks).map(([key, items]) => [key, keep(items)])), later: keep(data.later) };
+}
+
+/** Показати чергу, якщо вона новіша за показану і про ті самі «Мої / Усі». */
+function showQueue(data, { ask, scope }) {
+  if (scope !== today.scope || ask < (today.listShown || 0)) return false;
+  today.listShown = ask;
+  today.data = withoutSent(data);
+  return true;
+}
+
+/** Перша в черзі з урахуванням вибраного блоку. */
+function firstInQueue() {
+  return (today.blockFilter === "silent" ? silentItems()[0] : today.blockFilter && today.data?.blocks?.[today.blockFilter]?.[0]) || allItems()[0] || null;
+}
 
 async function openToday({ keepSelection = false } = {}) {
   applySavedWorkspace();
@@ -632,38 +738,53 @@ async function openToday({ keepSelection = false } = {}) {
     today.restoreFallback = allItems()[0]?.pingId || "";
     void loadDetail(today.selected);
   }
+  const was = today.selected;
+  let scope = today.scope;
+  const ask = today.listAsk = (today.listAsk || 0) + 1;
   render();
   try {
-    today.data = await api(`/api/today?scope=${today.scope}`);
+    let data = await api(`/api/today?scope=${scope}`);
     // Частка чернеток без правок за 30 днів (таск dae44e78): лідгену своя, адміну команди.
     void api("/api/drafts/usage?days=30").then((payload) => { today.draftUsage = payload.usage || null; render(); }).catch(() => {});
+    // Поки читалось, перемкнули «Мої / Усі»: ту чергу вже читає інший виклик.
+    if (scope !== today.scope) return;
+    showQueue(data, { ask, scope });
     // Адмін без власних пінгів (власник 03.11: «тут чомусь по нулях» — усі пінги в лідгенів): одразу
     // пінги команди, доки сам не вибрав «Мої» на цьому екрані.
     if (today.data?.canSeeAll && today.scope === "mine" && !today.scopeChosen && !allItems().length && !(today.data.later || []).length) {
-      today.scope = "all";
-      today.data = await api(`/api/today?scope=all`);
+      today.scope = scope = "all";
+      data = await api(`/api/today?scope=all`);
+      if (scope !== today.scope) return;
+      showQueue(data, { ask, scope });
     }
     today.loadedAt = Date.now();
     today.error = "";
-    rememberScreen(`today:${asked}`, today.data);
+    today.snapshotKey = `today:${asked}`;
+    rememberScreen(today.snapshotKey, today.data);
   } catch (error) {
-    if (error?.name === "AbortError") return;
+    if (error?.name === "AbortError" || scope !== today.scope) return;
     today.error = error.message || "Не вдалося завантажити пінги.";
   } finally {
-    today.loading = false;
+    if (scope === today.scope) today.loading = false;
   }
   const items = allItems();
   // Вибраним лишається пінг, відкритий з розмови чи з Головної, — навіть «далі за планом».
   const known = [...items, ...(today.data?.later || [])];
-  const first = (today.blockFilter === "silent" ? silentItems()[0] : today.blockFilter && today.data?.blocks?.[today.blockFilter]?.[0]) || items[0];
+  const first = firstInQueue();
   // Після перезавантаження — та сама людина, з якою працювали (Павло 11.12: «після перезавантаження зникає
   // людина з якою я взаємодіяв»): навіть коли після дії вона вже вийшла з черги — пінг читається за id,
   // а в списку вона стоїть угорі «Відкрита зараз». Не відкрилась (пінг видалено, чужий) — перша в черзі.
   const restoring = today.restoreSelected;
   today.restoreSelected = "";
-  if (early && today.selected) { /* Уже відкрито — чи людина тим часом вибрала іншу. */ }
-  else if (restoring) today.selected = restoring;
-  else if (!keepSelection || !known.some((item) => item.pingId === today.selected)) today.selected = first?.pingId || "";
+  // Поки черга читалась, людина сама відкрила когось — лишається її вибір.
+  const chosen = Boolean(today.selected) && today.selected !== was;
+  if ((early && today.selected) || chosen) { /* Уже відкрито — чи людина тим часом вибрала іншу. */ }
+  else {
+    let next = today.selected;
+    if (restoring) next = restoring;
+    else if (!keepSelection || !known.some((item) => item.pingId === next)) next = first?.pingId || "";
+    if (next !== today.selected) switchTo(next);
+  }
   if (!early) today.restoreFallback = restoring ? first?.pingId || "" : "";
   render();
   // «Усі розмови» читають пінги лише заради кнопки «До роботи»: картку не відкриваємо —
@@ -672,7 +793,7 @@ async function openToday({ keepSelection = false } = {}) {
   if (inboxMode === "work" && today.blockFilter === "archive") return void loadArchive();
   if (early && today.selected && (today.detailLoading || today.detail?.item?.pingId === today.selected)) return;
   if (inboxMode !== "work") return void renderWarmupInbox();
-  if (today.selected) void loadDetail(today.selected);
+  if (today.selected) void loadDetail(today.selected, { again: false });
   else today.detail = null;
 }
 
@@ -683,33 +804,38 @@ function keepDraft() {
   else today.drafts.delete(today.textFor);
 }
 
-async function loadDetail(pingId) {
+/** Прочитати розмову вибраної людини. `again: false` — не вдруге, якщо саме її вже читаємо. */
+async function loadDetail(pingId, { again = true } = {}) {
+  if (!pingId || today.selected !== pingId || (!again && today.detailFor === pingId)) return;
+  const ask = today.detailAsk = (today.detailAsk || 0) + 1;
+  const latest = () => ask === today.detailAsk;
+  today.detailFor = pingId;
   today.detailLoading = true;
   today.detailError = "";
   render();
   try {
     const detail = await api(`/api/today/item?pingId=${encodeURIComponent(pingId)}`);
-    if (today.selected !== pingId) return;
+    // Пізня відповідь про попередню людину — не для тієї, що на екрані.
+    if (!latest() || today.selected !== pingId) return;
     today.detail = detail;
     if (detail.draft?.text) today.modelDraft = { pingId, text: detail.draft.text, model: detail.draft.model || detail.draft.kind || null };
     if (today.textFor !== pingId) {
+      keepDraft();
       today.text = today.drafts.get(pingId) || detail.draft?.text || "";
       today.textFor = pingId;
+      today.draftNote = "";
       // Чернетка з ChatGPT чи Claude (02.12): видно, звідки текст і що його ще не надіслано.
       if (detail.draft?.kind === "mcp" && today.text === detail.draft.text) {
         today.draftNote = `Чернетка з ChatGPT чи Claude${detail.draft.by ? ` (${detail.draft.by})` : ""}, ще не надіслана: перевірте й надішліть.`;
       }
     }
-    // Відповідь, яку відкрили тут, прочитана — як у «Вхідних».
     const item = detail.item;
-    if (item.channel === "thread" && item.block === "replies") {
-      void api("/api/warmup/inbox/read", { method: "POST", body: JSON.stringify({ accountId: item.accountId, threadKey: item.threadKey }) }).catch(() => {});
-    }
+    markReplyRead(detail);
     if (!today.text && (item.channel === "thread" || item.channel === "first")) void writeDraft(false);
   } catch (error) {
-    if (error?.name === "AbortError") return;
+    if (error?.name === "AbortError" || !latest() || today.selected !== pingId) return;
     // Збережена з минулого разу людина вже не відкривається — перша в черзі, без помилки.
-    if (today.restoreFallback && today.selected === pingId && today.restoreFallback !== pingId) {
+    if (today.restoreFallback && today.restoreFallback !== pingId) {
       const next = today.restoreFallback;
       today.restoreFallback = "";
       today.selected = next;
@@ -718,41 +844,43 @@ async function loadDetail(pingId) {
     }
     today.detailError = error.message || "Не вдалося відкрити пінг.";
   } finally {
-    today.restoreFallback = "";
-    today.detailLoading = false;
-    render();
-    // Гортається лише розмова, поле відповіді й кнопки стоять унизу (Марко 20.10): одразу —
-    // до останнього повідомлення.
-    const thread = document.querySelector("#todayRoot .today-thread");
-    if (thread) thread.scrollTop = thread.scrollHeight;
+    if (latest()) {
+      today.restoreFallback = "";
+      today.detailLoading = false;
+      today.detailFor = "";
+      render();
+    }
   }
 }
 
-async function writeDraft(force) {
-  const item = today.detail?.item;
-  if (!item) return;
-  today.draftLoading = true;
+/** Чернетка моделі для людини на екрані; `only` — лише якщо це досі вона. */
+async function writeDraft(force, only = "") {
+  const item = openItem();
+  if (!item || (only && item.pingId !== only)) return;
+  const pingId = item.pingId;
+  const ask = today.draftAsk = (today.draftAsk || 0) + 1;
+  const typed = today.typed || 0;
+  // Чернетка лягає лише в поле тієї самої людини і не під час надсилання її тексту.
+  const here = () => today.selected === pingId && today.textFor === pingId && today.sending !== pingId;
+  today.draftLoading = pingId;
   render();
   try {
-    let text = "";
-    if (item.channel === "first") {
-      const payload = await api("/api/warmup/first-messages/draft", { method: "POST", body: JSON.stringify({ outreachId: item.outreachId, force }) });
-      text = payload.draft?.text || "";
-      if (text) today.modelDraft = { pingId: item.pingId, text, model: payload.draft?.model || null };
-    } else {
-      const payload = await api("/api/today/draft", { method: "POST", body: JSON.stringify({ pingId: item.pingId, force }) });
-      text = payload.draft?.text || "";
-      if (text) today.modelDraft = { pingId: item.pingId, text, model: payload.draft?.model || null };
-    }
-    if (today.selected === item.pingId && (force || !today.text)) {
-      today.text = text;
+    const payload = item.channel === "first"
+      ? await api("/api/warmup/first-messages/draft", { method: "POST", body: JSON.stringify({ outreachId: item.outreachId, force }) })
+      : await api("/api/today/draft", { method: "POST", body: JSON.stringify({ pingId, force }) });
+    const text = payload.draft?.text || "";
+    if (here()) {
+      if (text) today.modelDraft = { pingId, text, model: payload.draft?.model || null };
+      // Поки модель писала, людина почала свій текст — він головніший.
+      if (today.text && (!force || typed !== (today.typed || 0))) { if (force) today.draftNote = "Ваш текст лишився. Щоб узяти варіант AI, натисніть «Переписати AI» ще раз."; }
       // Біля поля, а не в загальному рядку: там може стояти «погоджено, піде…» про попереднього ліда.
-      today.draftNote = text ? "" : "Модель зараз не написала чернетку — напишіть самі.";
+      else if (text) Object.assign(today, { text, draftNote: "" });
+      else today.draftNote = "Модель зараз не написала чернетку — напишіть самі.";
     }
   } catch (error) {
-    if (error?.name !== "AbortError") today.draftNote = error.message || "Чернетка не вийшла — напишіть самі.";
+    if (error?.name !== "AbortError" && here()) today.draftNote = error.message || "Чернетка не вийшла — напишіть самі.";
   } finally {
-    today.draftLoading = false;
+    if (ask === today.draftAsk) today.draftLoading = "";
     render();
   }
 }
@@ -762,62 +890,95 @@ function say(text, tone = "is-ok") {
   today.tone = tone;
 }
 
-async function send() {
-  const item = today.detail?.item;
+/** Надіслати текст із картки `pingId` — і лише якщо саме ця картка й цей текст зараз на екрані. */
+async function send(pingId) {
+  const detail = openDetail();
+  const item = detail?.item;
   const text = today.text.trim();
-  if (!item || !text || today.sending) return;
-  today.sending = true;
+  if (!item || !text || today.sending || item.pingId !== pingId || today.textFor !== pingId) return;
+  today.sending = pingId;
   say("");
   render();
+  const followUp = detail.messages.at(-1)?.direction !== "in";
+  const kind = item.channel === "first" ? "first" : followUp ? "follow-up" : "reply";
+  const shown = today.modelDraft?.pingId === pingId ? today.modelDraft : null;
+  let reply;
   try {
-    let reply;
-    const kind = item.channel === "first" ? "first" : (today.detail.messages.at(-1)?.direction !== "in" ? "follow-up" : "reply");
-    const shown = today.modelDraft?.pingId === item.pingId ? today.modelDraft : null;
-    if (item.channel === "first") {
-      reply = await api("/api/warmup/first-messages/send", { method: "POST", body: JSON.stringify({ outreachId: item.outreachId, text }) });
-    } else {
-      const followUp = today.detail.messages.at(-1)?.direction !== "in";
-      reply = await api("/api/warmup/inbox/reply", { method: "POST", body: JSON.stringify({ accountId: item.accountId, threadKey: item.threadKey, text, followUp }) });
-    }
-    // Що лідген зробив з чернеткою: надіслав як є, підправив чи написав сам (таск dae44e78).
-    void api("/api/drafts/sent", { method: "POST", body: JSON.stringify({ pingId: item.pingId, kind, accountId: item.accountId || null, model: shown?.model || null, draftText: shown?.text || "", sentText: text }) }).catch(() => {});
-    today.modelDraft = null;
-    // Пінг закривається, наступний ставиться — звірка на сервері.
-    await api("/api/today/refresh", { method: "POST", body: "{}" }).catch(() => {});
-    const goes = warmupGoesOutText(reply);
-    const name = item.name;
-    today.drafts.delete(item.pingId);
-    today.text = "";
-    today.textFor = "";
-    today.draftNote = "";
-    await openToday();
-    say(`${name}: погоджено, піде ${goes}. Наступний пінг — через 3 робочі дні.`);
-    render();
+    reply = item.channel === "first"
+      ? await api("/api/warmup/first-messages/send", { method: "POST", body: JSON.stringify({ outreachId: item.outreachId, text }) })
+      : await api("/api/warmup/inbox/reply", { method: "POST", body: JSON.stringify({ accountId: item.accountId, threadKey: item.threadKey, text, followUp }) });
   } catch (error) {
-    if (error?.name !== "AbortError") say(error.message || "Не вдалося поставити в чергу.", "is-error");
-    render();
-  } finally {
-    today.sending = false;
-    render();
+    if (today.sending === pingId) today.sending = "";
+    // Інший вхід: ні тексту, ні помилки попередньої людини тут бути не може.
+    if (error?.name === "AbortError") return render();
+    // Текст лишається в цієї людини, а помилка каже, чия вона: на екрані вже може бути інша.
+    if (today.textFor !== pingId && !today.drafts.has(pingId)) today.drafts.set(pingId, text);
+    const why = error.message || "Не вдалося поставити в чергу.";
+    say(today.selected === pingId ? `${item.name}: ${why}` : `${item.name}: повідомлення не надіслано. ${why} Текст збережено в цій розмові.`, "is-error");
+    return render();
   }
+  // Що лідген зробив з чернеткою: надіслав як є, підправив чи написав сам (таск dae44e78).
+  void api("/api/drafts/sent", { method: "POST", body: JSON.stringify({ pingId, kind, accountId: item.accountId || null, model: shown?.model || null, draftText: shown?.text || "", sentText: text }) }).catch(() => {});
+  if (today.modelDraft?.pingId === pingId) today.modelDraft = null;
+  today.sending = "";
+  forgetText(pingId);
+  const row = knownItem(pingId) || item;
+  today.sent.set(pingId, { at: Date.now(), mark: pingMark(row) });
+  today.data = withoutSent(today.data);
+  if (today.snapshotKey) rememberScreen(today.snapshotKey, today.data);
+  say(`${item.name}: погоджено, піде ${warmupGoesOutText(reply)}. Наступний пінг — через 3 робочі дні.`);
+  // Одразу наступна людина; якщо тим часом відкрили іншу — вона лишається.
+  if (today.selected === pingId) openNext();
+  else render();
+  void settleSent();
+}
+
+/** Відкрити першу в черзі; у «Усіх розмовах» і в архіві — лише вибрати, картку відкриє повернення. */
+function openNext() {
+  const next = firstInQueue()?.pingId || "";
+  switchTo(next);
+  render();
+  if (next && today.cardOpen && onPhone()) document.querySelector("#todayRoot .today-work")?.scrollIntoView({ block: "start" });
+  if (next && inboxMode === "work" && today.blockFilter !== "archive") void loadDetail(next);
+}
+
+/** Пінг закривається, наступний ставиться — звірка на сервері; черга оновлюється, картка не чіпається. */
+async function settleSent() {
+  await api("/api/today/refresh", { method: "POST", body: "{}" }).catch(() => {});
+  const scope = today.scope;
+  const ask = today.listAsk = (today.listAsk || 0) + 1;
+  try {
+    const data = await api(`/api/today?scope=${scope}`);
+    if (!showQueue(data, { ask, scope })) return;
+    today.loadedAt = Date.now();
+    today.error = "";
+    if (today.snapshotKey) rememberScreen(today.snapshotKey, today.data);
+  } catch (error) {
+    if (error?.name === "AbortError" || scope !== today.scope) return;
+    today.error = error.message || "Не вдалося завантажити пінги.";
+  }
+  // Черга була порожня, а після звірки хтось з'явився.
+  if (!today.selected && firstInQueue()) return openNext();
+  render();
 }
 
 /** «Скасувати» повідомлення, що ще чекає відправки (той самий маршрут, що в «Усіх розмовах»). */
 async function cancelReply(replyId) {
-  const item = today.detail?.item;
+  const item = openItem();
   if (!item || !replyId) return;
   try {
     await api("/api/warmup/inbox/reply/cancel", { method: "POST", body: JSON.stringify({ accountId: item.accountId, replyId }) });
-    say("Скасовано — повідомлення не піде.");
+    today.sent.delete(item.pingId);
+    say(`${item.name}: скасовано — повідомлення не піде.`);
     await loadDetail(item.pingId);
   } catch (error) {
-    if (error?.name !== "AbortError") say(error.message || "Не вдалося скасувати.", "is-error");
-    render();
+    if (error?.name !== "AbortError") say(`${item.name}: ${error.message || "не вдалося скасувати."}`, "is-error");
   }
+  render();
 }
 
 async function movePing(when, call = false) {
-  const item = today.detail?.item;
+  const item = openItem();
   if (!item) return;
   try {
     const result = await api("/api/today/ping", { method: "POST", body: JSON.stringify({ pingId: item.pingId, when, call }) });
@@ -826,7 +987,7 @@ async function movePing(when, call = false) {
     say(`${name}: ${call ? "дзвінок" : "пінг"} на ${dayLabel(result.dueDay, today.data?.today)}.`);
     render();
   } catch (error) {
-    if (error?.name !== "AbortError") say(error.message || "Не вдалося перенести.", "is-error");
+    if (error?.name !== "AbortError") say(`${item.name}: ${error.message || "не вдалося перенести."}`, "is-error");
     render();
   }
 }
@@ -882,7 +1043,7 @@ function importHtml() {
       <thead><tr><th></th><th>Хто</th><th>Останній дотик</th><th>Крок</th><th>Дата</th><th>Чому</th></tr></thead>
       <tbody>${data.items.map((item) => {
         const last = item.timeline.at(-1);
-        return `<tr>
+        return `<tr data-key="import:${escapeAttr(item.contactId)}">
           <td><input type="checkbox" data-today-import="pick" data-id="${escapeAttr(item.contactId)}" ${today.importPick.has(item.contactId) ? "checked" : ""} aria-label="Вибрати"></td>
           <td><strong>${escapeHtml(item.name)}</strong><span>${escapeHtml([item.position, item.company].filter(Boolean).join(" · "))}</span><span class="pill tone-muted">${escapeHtml(item.status)}</span></td>
           <td><span>${escapeHtml(item.lastBy === "them" ? "Лід" : "Ми")} · ${escapeHtml(item.lastAt ? new Date(item.lastAt).toLocaleDateString("uk-UA") : "")}</span><span class="today-import-snippet">${escapeHtml(String(last?.text || "").replace(/^LinkedIn · [^\n]*\n/, "").slice(0, 160))}</span></td>
@@ -928,7 +1089,7 @@ function queueItem(item) {
   const mine = item.preview?.body && item.preview.direction !== "in";
   const preview = item.preview?.body || item.reasonTitle;
   const active = item.pingId === today.selected;
-  return `<button type="button" class="warmup-thread today-item${item.block === "replies" ? " is-unread" : ""}${active ? " is-open active" : ""}" data-today="select" data-id="${escapeAttr(item.pingId)}"${active ? ' aria-current="true"' : ""}>
+  return `<button type="button" data-key="ping:${escapeAttr(item.pingId)}" class="warmup-thread today-item${item.block === "replies" ? " is-unread" : ""}${active ? " is-open active" : ""}" data-today="select" data-id="${escapeAttr(item.pingId)}"${active ? ' aria-current="true"' : ""}>
     <span class="warmup-thread-mark" aria-hidden="true"></span>
     <span class="warmup-thread-main">
       <span class="warmup-thread-top"><strong>${escapeHtml(item.name)}</strong><span class="today-due">${escapeHtml(dayLabel(item.dueDay, today.data.today))}</span></span>
@@ -961,27 +1122,27 @@ function queueHtml() {
   if (today.blockFilter === "silent") {
     const items = visible(silentItems());
     return items.length
-      ? `<section class="today-block today-block-silent"><h3 title="${escapeAttr(FILTER_TEXT.silent[1])}">Без відповіді</h3>${items.map(queueItem).join("")}</section>`
+      ? `<section class="today-block today-block-silent" data-key="block:silent"><h3 title="${escapeAttr(FILTER_TEXT.silent[1])}">Без відповіді</h3>${items.map(queueItem).join("")}</section>`
       : `<p class="today-empty">Тих, хто мовчить після нашого повідомлення, зараз немає.</p>`;
   }
   const blocks = BLOCKS.map(([key, title, hint]) => {
     const items = visible(data.blocks[key] || []);
     if (!items.length || (today.blockFilter && today.blockFilter !== key)) return "";
-    return `<section class="today-block today-block-${key}">
+    return `<section class="today-block today-block-${key}" data-key="block:${key}">
       <h3 title="${escapeAttr(hint)}">${escapeHtml(title)}${data.blocks && Object.values(data.blocks).filter((list) => list.length).length > 1 ? "" : ` <span class="today-count">${items.length}</span>`}</h3>
       ${items.map(queueItem).join("")}
     </section>`;
   }).join("");
   const later = data.later?.length && !today.blockFilter
-    ? `<details class="today-later"><summary>Далі за планом <span class="today-count">${data.later.length}</span></summary>
+    ? `<details class="today-later"${openMark("later")}><summary>Далі за планом <span class="today-count">${data.later.length}</span></summary>
         ${data.later.map((item) => `<div class="today-later-row"><span>${escapeHtml(item.name)}</span><span>${escapeHtml(item.reasonTitle)} · ${escapeHtml(dayLabel(item.dueDay, data.today))}</span></div>`).join("")}
       </details>`
     : "";
   const unlinked = unlinkedHtml();
   // Відкрита людина, якої вже немає в черзі (після дії чи перезавантаження), видна вгорі — не «зникає».
-  const openItem = today.detail?.item;
-  const listed = !openItem || openItem.pingId !== today.selected || [...allItems(), ...silentItems()].some((item) => item.pingId === openItem.pingId);
-  const pinned = listed ? "" : `<section class="today-block today-block-open"><h3 title="Ця людина вже не в черзі на сьогодні: з нею вже попрацювали">Відкрита зараз</h3>${queueItem(openItem)}</section>`;
+  const person = openItem();
+  const listed = !person || [...allItems(), ...silentItems()].some((item) => item.pingId === person.pingId);
+  const pinned = listed ? "" : `<section class="today-block today-block-open" data-key="block:open"><h3 title="Ця людина вже не в черзі на сьогодні: з нею вже попрацювали">Відкрита зараз</h3>${queueItem(person)}</section>`;
   if (pinned || blocks || later || unlinked) return `${pinned}${blocks}${later}${unlinked}`;
   if ((today.search.trim() || today.account) && allItems().length) return `<p class="today-empty">За цим пошуком чи акаунтом у черзі нікого. <button type="button" data-today="clear-filter">Показати всіх</button></p>`;
   // Адмін у «Мої» з порожнім списком — пінги команди лежать в «Усі» (аудит 16.10, P2).
@@ -1011,7 +1172,7 @@ function unlinkedRowHtml(row) {
   const mine = today.tie.key === key;
   const when = row.lastAt ? new Date(row.lastAt).toLocaleDateString("uk-UA", { day: "2-digit", month: "2-digit", year: "2-digit" }) : "";
   const ids = `data-account="${escapeAttr(row.accountId)}" data-thread="${escapeAttr(row.threadKey)}"`;
-  return `<div class="today-unlinked-row">
+  return `<div class="today-unlinked-row" data-key="unlinked:${escapeAttr(key)}">
     <div class="today-unlinked-who">
       <span class="today-unlinked-top"><strong>${escapeHtml(row.name || "Без імені")}</strong><span>${escapeHtml(when)}</span></span>
       ${row.headline ? `<span class="today-unlinked-headline">${escapeHtml(row.headline)}</span>` : ""}
@@ -1067,9 +1228,9 @@ async function tieUnlinked(accountId, threadKey, link = "") {
 }
 
 /** Уся розмова тими самими бульбашками, що в «Усіх розмовах» (19.10, В1). */
-function messagesHtml(messages, name, accountName) {
+function messagesHtml(messages, name, accountName, pingId) {
   if (!messages.length) return "";
-  return `<ol class="warmup-messages today-thread">${messages.map((message) => warmupMessageHtml(message, name, accountName || "Ми")).join("")}</ol>`;
+  return `<ol class="warmup-messages today-thread" data-key="thread:${escapeAttr(pingId)}">${messages.map((message) => warmupMessageHtml(message, name, accountName || "Ми")).join("")}</ol>`;
 }
 
 /* ── лід без кампанії (таск 207ffbc1, Марко 20.10, К1) ─────────────────────
@@ -1077,7 +1238,7 @@ function messagesHtml(messages, name, accountName) {
    обов'язково відносять до кампанії (людина додається в папку CRM кампанії) — або
    позначають «Не лід». Кампанії на паузі теж у списку: людина в них уже віднесена. */
 
-function needsCampaign(detail = today.detail) {
+function needsCampaign(detail = openDetail()) {
   return Boolean(detail && !detail.campaignAny && (detail.campaigns || []).length && detail.item?.contactId && !skipActive(detail.campaignSkippedUntil));
 }
 
@@ -1087,14 +1248,14 @@ const skipActive = (until) => Boolean(until && Date.parse(until) > Date.now());
 const skipDate = (until) => new Date(until).toLocaleDateString("uk-UA", { day: "2-digit", month: "2-digit" });
 
 /** Блок «Кампанія» без кампанії: обрати, створити, пропустити — і що з пропуском зараз. */
-function campaignChoiceHtml({ campaigns, skippedUntil, attr, busy }) {
+function campaignChoiceHtml({ campaigns, skippedUntil, attr, busy, picked = "" }) {
   const active = skipActive(skippedUntil);
   const note = active
     ? `<p class="today-side-text is-muted">Пропущено до ${escapeHtml(skipDate(skippedUntil))} — тоді нагадаю обрати.</p>`
     : skippedUntil ? `<p class="today-side-text today-side-remind">Нагадування: кампанію пропускали до ${escapeHtml(skipDate(skippedUntil))}. Оберіть, створіть або пропустіть ще раз.</p>` : "";
   const pick = campaigns.length ? `<select id="${attr === "side" ? "inboxSideCampaign" : "todayCampaignPick"}" aria-label="Кампанія" title="AI писатиме за продуктом і сценарієм кампанії, нагадування підуть за її кроками">
         <option value="">— обрати —</option>
-        ${campaigns.map((entry) => `<option value="${escapeAttr(entry.id)}">${escapeHtml(entry.name || "без назви")}${entry.state === "paused" ? " (на паузі)" : ""}</option>`).join("")}
+        ${campaigns.map((entry) => `<option value="${escapeAttr(entry.id)}"${String(entry.id) === String(picked) ? " selected" : ""}>${escapeHtml(entry.name || "без назви")}${entry.state === "paused" ? " (на паузі)" : ""}</option>`).join("")}
       </select>` : "";
   const act = (value) => (attr === "side" ? `data-side="${value}"` : `data-today="${value}"`);
   return `${note}${pick}
@@ -1152,7 +1313,7 @@ async function translateDraft() {
 
 /** З картки «До роботи» у форму нової кампанії — і назад до цього ж пінга. */
 function createCampaignFromWork() {
-  const item = today.detail?.item;
+  const item = openItem();
   if (!item?.contactId) return;
   const pingId = item.pingId;
   createCampaignFor({
@@ -1160,24 +1321,24 @@ function createCampaignFromWork() {
     contactId: item.contactId,
     back: (campaign) => {
       setInboxMode("work");
-      today.selected = pingId;
-      today.detail = null;
+      switchTo(pingId);
+      today.cardOpen = true;
       if (campaign) say(campaign.assignError ? `Кампанію «${campaign.name}» створено, але: ${campaign.assignError}` : `${item.name}: тепер у новій кампанії «${campaign.name}».`, campaign.assignError ? "is-warn" : "");
       document.querySelector('.nav-item[data-view="inbox"]')?.click();
-      void openToday({ keepSelection: true }).then(() => loadDetail(pingId)).then(() => { if (campaign && !campaign.assignError) void writeDraft(true); });
+      void openToday({ keepSelection: true }).then(() => loadDetail(pingId)).then(() => { if (campaign && !campaign.assignError) void writeDraft(true, pingId); });
     }
   });
 }
 
 async function skipCampaignForWork() {
-  const item = today.detail?.item;
+  const item = openItem();
   if (!item?.contactId) return;
   try {
     const { until } = await api("/api/lead-campaigns/skip", { method: "POST", body: JSON.stringify({ contactId: item.contactId }) });
     say(`${item.name}: кампанію пропущено до ${skipDate(until)} — можна відповідати.`);
     await loadDetail(item.pingId);
   } catch (error) {
-    if (error?.name !== "AbortError") { say(error.message || "Не вдалося пропустити.", "is-error"); render(); }
+    if (error?.name !== "AbortError") { say(`${item.name}: ${error.message || "не вдалося пропустити."}`, "is-error"); render(); }
   }
 }
 
@@ -1187,7 +1348,7 @@ function canSend() {
 }
 
 async function assignCampaign() {
-  const item = today.detail?.item;
+  const item = openItem();
   const campaignId = document.getElementById("todayCampaignPick")?.value || "";
   if (!item?.contactId) return;
   if (!campaignId) { say("Оберіть кампанію зі списку.", "is-error"); return render(); }
@@ -1198,13 +1359,11 @@ async function assignCampaign() {
     // Кампанію людини сервер бачить після звірки; потім — чернетка під її продукт і сценарій.
     await api("/api/today/refresh", { method: "POST", body: "{}" }).catch(() => {});
     say(`${item.name}: тепер у кампанії «${campaign.name}». Чернетку переписую під неї.`);
-    today.drafts.delete(item.pingId);
-    today.text = "";
-    today.textFor = "";
+    forgetText(item.pingId);
     await loadDetail(item.pingId);
-    void writeDraft(true);
+    void writeDraft(true, item.pingId);
   } catch (error) {
-    if (error?.name !== "AbortError") say(error.message || "Не вдалося віднести до кампанії.", "is-error");
+    if (error?.name !== "AbortError") say(`${item.name}: ${error.message || "не вдалося віднести до кампанії."}`, "is-error");
   } finally {
     today.assigning = false;
     render();
@@ -1224,49 +1383,88 @@ function pendingHtml(detail) {
     </li>`).join("")}</ol>`;
 }
 
-function workHtml() {
-  // data-screen-pending: минулий вигляд екрана (app/boot-preview.js) стоїть, доки тут не буде самої розмови.
-  if (!today.detail && !today.detailError && (today.detailLoading || (today.loading && !today.loadedAt))) return `<p class="today-empty" data-screen-pending>Відкриваю…</p>`;
-  if (today.detailError) return `<p class="today-empty is-error">${escapeHtml(today.detailError)}</p>`;
-  const detail = today.detail;
-  if (!detail) return `<p class="today-empty">Оберіть пінг ліворуч.</p>`;
-  const item = detail.item;
-  const kind = item.channel === "first" ? "first" : detail.messages.at(-1)?.direction === "in" ? "reply" : "follow-up";
-  const canWrite = item.channel === "thread" || item.channel === "first";
-  return `<div class="today-main">
-    <div class="warmup-thread-head today-work-head">
+/** Шапка картки: з розмови або, поки вона читається, з рядка списку. */
+function headHtml(item) {
+  return `<div class="warmup-thread-head today-work-head">
       <div class="warmup-thread-head-who">
-        <strong>${escapeHtml(item.name)}</strong>
-        ${item.position || item.company ? `<span class="warmup-subtle">${escapeHtml([item.position, item.company].filter(Boolean).join(" · "))}</span>` : ""}
+        <strong>${escapeHtml(item?.name || "—")}</strong>
+        ${item?.position || item?.company ? `<span class="warmup-subtle">${escapeHtml([item.position, item.company].filter(Boolean).join(" · "))}</span>` : ""}
       </div>
-      <div class="warmup-thread-head-meta">
+      ${item ? `<div class="warmup-thread-head-meta">
         <span class="warmup-identity" title="Акаунт LinkedIn, з якого йде розмова"><i data-lucide="badge-check"></i><span>${item.accountName ? `через ${escapeHtml(item.accountName)}` : "LinkedIn"}</span></span>
         ${item.campaign ? `<span class="warmup-subtle">${escapeHtml(item.campaign.name || "кампанія без назви")}</span>` : ""}
         ${item.assignee && today.scope === "all" && mixedAssignees() ? `<span class="warmup-subtle">${escapeHtml(shortName(item.assignee))}</span>` : ""}
         <span class="pill today-reason today-reason-${escapeAttr(item.block)}">${escapeHtml(item.reasonTitle)} · ${escapeHtml(dayLabel(item.dueDay, today.data?.today))}</span>
-      </div>
+      </div>` : ""}
+    </div>`;
+}
+
+const noticeHtml = (extra = "") => (today.notice ? `<p class="today-notice ${today.tone}${extra}" role="status">${escapeHtml(today.notice)}</p>` : "");
+/** Телефон: список і картка по черзі, звідси — назад до списку (на широкому екрані кнопки не видно). */
+const BACK_HTML = `<button type="button" class="text-button today-back" data-today="back"><i data-lucide="arrow-left"></i><span>Назад до списку</span></button>`;
+
+/** Каркас людини, яку щойно вибрали: хто це — уже з рядка, розмова й текст — коли прийдуть. */
+function openingHtml(pingId) {
+  const item = knownItem(pingId);
+  const id = escapeAttr(pingId);
+  const empty = `<p class="today-side-text is-muted">—</p>`;
+  const writes = !item || ["thread", "first"].includes(item.channel);
+  // data-screen-pending: минулий вигляд екрана (app/boot-preview.js) стоїть, доки тут не буде самої розмови.
+  // На телефоні, де видно лише список, схованої картки не чекаємо.
+  return `<div class="today-main" data-key="main:${id}"${today.detailError || (onPhone() && !today.cardOpen) ? "" : " data-screen-pending"}>
+    ${BACK_HTML}
+    ${headHtml(item)}
+    ${today.detailError
+      ? `<p class="today-empty is-error" role="alert">${escapeHtml(today.detailError)} <button type="button" data-today="detail-retry">Спробувати ще раз</button></p>`
+      : `<ol class="warmup-messages today-thread" data-key="thread:${id}"><li class="today-empty">Відкриваю розмову…</li></ol>`}
+    ${noticeHtml()}
+    ${writes && !today.detailError ? `<div class="today-draft">
+        <div class="today-draft-head"><span>Повідомлення</span></div>
+        <textarea id="todayText" rows="6" data-ping="${id}" placeholder="Відкриваю розмову…" disabled></textarea>
+        <div class="today-actions"><button type="button" class="primary-button" data-today="send" data-ping="${id}" disabled><i data-lucide="send"></i><span>Погодити й надіслати</span></button></div>
+      </div>` : ""}
     </div>
+    <aside class="today-side" data-key="side:${id}" aria-label="Дії з лідом">${["Статус у CRM", "Наступний пінг", "Кампанія", "Посилання"].map((title) => sideBox(title, empty)).join("")}</aside>`;
+}
+
+function workHtml() {
+  if (!today.selected) {
+    return today.loading && !today.loadedAt ? `<p class="today-empty" data-screen-pending>Відкриваю…</p>` : `<p class="today-empty">Оберіть пінг ліворуч.</p>`;
+  }
+  // Картка завжди про вибрану людину: розмова попередньої під новим вибором не показується.
+  const detail = openDetail();
+  if (!detail) return openingHtml(today.selected);
+  const item = detail.item;
+  const id = escapeAttr(item.pingId);
+  const kind = item.channel === "first" ? "first" : detail.messages.at(-1)?.direction === "in" ? "reply" : "follow-up";
+  const canWrite = item.channel === "thread" || item.channel === "first";
+  const writing = today.draftLoading === item.pingId;
+  const sending = today.sending === item.pingId;
+  return `<div class="today-main" data-key="main:${id}">
+    ${BACK_HTML}
+    ${headHtml(item)}
     ${item.reassigned ? `<p class="today-note today-note-moved">Перепризначено з ${escapeHtml(item.reassigned.from)} на ${escapeHtml(item.reassigned.to)} (${escapeHtml(new Date(item.reassigned.at).toLocaleDateString("uk-UA"))}): старий акаунт заблоковано${item.channel === "moved" ? `; запит у друзі піде з ${escapeHtml(item.reassigned.to)}, і коли прийме — тут буде «Перше повідомлення»` : ""}.</p>` : ""}
     ${item.channel === "first" ? `<p class="today-note">Прийняв запит${detail.acceptedAt ? ` ${escapeHtml(new Date(detail.acceptedAt).toLocaleDateString("uk-UA"))}` : ""} — розмови ще немає, це перше повідомлення.</p>` : ""}
-    ${messagesHtml(detail.messages, item.name, item.accountName)}
+    ${messagesHtml(detail.messages, item.name, item.accountName, item.pingId)}
     ${pendingHtml(detail)}
-    ${today.notice ? `<p class="today-notice ${today.tone}" role="status">${escapeHtml(today.notice)}</p>` : ""}
+    ${today.detailError ? `<p class="today-notice is-error" role="alert">Розмова не оновилась: ${escapeHtml(today.detailError)} <button type="button" class="text-button" data-today="detail-retry">Спробувати ще раз</button></p>` : ""}
+    ${noticeHtml()}
     ${canWrite ? `
       <div class="today-draft">
         <div class="today-draft-head">
           <span>${DRAFT_LABEL[kind]} — AI написав, можна правити</span>
           <span class="today-draft-tools">
-            <button type="button" data-today="rewrite" ${today.draftLoading ? "disabled" : ""} title="Попросити AI написати інакше"><i data-lucide="refresh-cw"></i><span>${today.draftLoading ? "Пишу…" : "Переписати AI"}</span></button>
-            <button type="button" data-today="own-text" ${today.text ? "" : "disabled"} title="Стерти чернетку й написати свій текст"><i data-lucide="eraser"></i><span>Напишу сам</span></button>
+            <button type="button" data-today="rewrite" ${writing || sending ? "disabled" : ""} title="Попросити AI написати інакше"><i data-lucide="refresh-cw"></i><span>${writing ? "Пишу…" : "Переписати AI"}</span></button>
+            <button type="button" data-today="own-text" ${today.text && !sending ? "" : "disabled"} title="Стерти чернетку й написати свій текст"><i data-lucide="eraser"></i><span>Напишу сам</span></button>
             <button type="button" class="${today.translation.open ? "active" : ""}" data-today="translate" aria-pressed="${today.translation.open}" ${today.text.trim() ? "" : "disabled"} title="Переклад українською — лише щоб прочитати; надсилається текст як є"><i data-lucide="languages"></i><span>Переклад</span></button>
           </span>
         </div>
         ${today.draftNote ? `<p class="today-draft-note">${escapeHtml(today.draftNote)}</p>` : ""}
         ${needsCampaign(detail) ? `<p class="today-draft-note">Кампанію можна обрати праворуч, але не обов'язково: без неї чернетка бере типові налаштування продукту.</p>` : ""}
-        <textarea id="todayText" rows="6" placeholder="${today.draftLoading ? "Модель пише чернетку…" : "Текст повідомлення"}">${escapeHtml(today.text)}</textarea>
+        <textarea id="todayText" rows="6" data-ping="${id}" placeholder="${writing ? "Модель пише чернетку…" : "Текст повідомлення"}"${sending ? " readonly" : ""}>${escapeHtml(today.text)}</textarea>
         ${translationHtml()}
         <div class="today-actions">
-          <button type="button" class="primary-button" data-today="send" title="Піде з цього акаунта в найближчу сесію. Наступний пінг — через 3 робочі дні." ${canSend() ? "" : "disabled"}><i data-lucide="send"></i><span>${today.sending ? "Ставлю в чергу…" : "Погодити й надіслати"}</span></button>
+          <button type="button" class="primary-button" data-today="send" data-ping="${id}" title="Піде з цього акаунта в найближчу сесію. Наступний пінг — через 3 робочі дні." ${canSend() ? "" : "disabled"}><i data-lucide="send"></i><span>${sending ? "Ставлю в чергу…" : "Погодити й надіслати"}</span></button>
           ${kind === "reply" && item.contactId ? notLeadMenuHtml("not-lead-basis") : ""}
         </div>
       </div>` : item.channel === "moved" ? "" : `<p class="today-note">Переписки з цим контактом тут немає — відкрийте його в CRM або перенесіть пінг.</p>`}
@@ -1278,8 +1476,8 @@ function workHtml() {
    Статус у CRM, наступний пінг, кампанія, посилання — праворуч від розмови, завжди на виду:
    Богдан не бачив статусу й перенесення під полем відповіді і йшов ставити їх у CRM. */
 
-function sideBox(title, body) {
-  return body ? `<section class="today-side-box"><h4>${escapeHtml(title)}</h4>${body}</section>` : "";
+function sideBox(title, body, key = "") {
+  return body ? `<section class="today-side-box"${key ? ` data-key="${escapeAttr(`${title}:${key}`)}"` : ""}><h4>${escapeHtml(title)}</h4>${body}</section>` : "";
 }
 
 function sideHtml(item, detail) {
@@ -1287,7 +1485,7 @@ function sideHtml(item, detail) {
   const campaignName = item.campaign?.name || detail.campaignAny?.name || "";
   const campaign = campaignName
     ? `<p class="today-side-text">${escapeHtml(campaignName)}</p>`
-    : campaignChoiceHtml({ campaigns: detail.campaigns || [], skippedUntil: detail.campaignSkippedUntil, attr: "today", busy: today.assigning });
+    : campaignChoiceHtml({ campaigns: detail.campaigns || [], skippedUntil: detail.campaignSkippedUntil, attr: "today", busy: today.assigning, picked: today.campaignPick.pingId === item.pingId ? today.campaignPick.id : "" });
   const ping = item.pingId ? `
       <div class="today-side-row">
         <button type="button" data-today="move" data-when="+1" title="На завтра (робочий день)">+1</button>
@@ -1302,7 +1500,7 @@ function sideHtml(item, detail) {
     item.crmUrl ? `<a href="${escapeAttr(item.crmUrl)}" target="_blank" rel="noreferrer noopener" title="Контакт у CRM — нова вкладка">CRM <i data-lucide="arrow-up-right"></i></a>` : "",
     item.contactId ? `<button type="button" class="text-button" data-today="contact" title="Картка людини в «Контактах» порталу">Картка контакту</button>` : ""
   ].filter(Boolean).join("");
-  return `<aside class="today-side" aria-label="Дії з лідом">
+  return `<aside class="today-side" data-key="side:${escapeAttr(item.pingId)}" aria-label="Дії з лідом">
     ${sideBox("Статус у CRM", `${statusHtml(item)}${qualifiedHintHtml(detail.aiLabel, item.status, "today")}`)}
     ${sideBox("Наступний пінг", ping)}
     ${sideBox("Кампанія", item.contactId ? campaign : "")}
@@ -1324,20 +1522,20 @@ function statusHtml(item) {
 }
 
 async function saveStatus() {
-  const item = today.detail?.item;
+  const item = openItem();
   const draft = today.statusDraft;
-  if (!item || !draft || today.statusSaving) return;
+  if (!item || draft?.pingId !== item.pingId || today.statusSaving) return;
   today.statusSaving = true;
   render();
   try {
     const result = await api("/api/today/status", { method: "POST", body: JSON.stringify({ contactId: item.contactId, status: draft.status, exitReason: draft.exitReason }) });
     const label = today.data.statuses.find(([key]) => key === result.status)?.[1] || result.status;
-    today.statusDraft = null;
+    if (today.statusDraft === draft) today.statusDraft = null;
     const name = item.name;
     await openToday({ keepSelection: true });
     say(`${name}: статус «${label}» у CRM${result.closedPings ? `, пінгів закрито: ${result.closedPings}` : ""}${result.dealId ? ", угоду створено" : ""}.`);
   } catch (error) {
-    if (error?.name !== "AbortError") say(error.message || "Не вдалося змінити статус.", "is-error");
+    if (error?.name !== "AbortError") say(`${item.name}: ${error.message || "не вдалося змінити статус."}`, "is-error");
   } finally {
     today.statusSaving = false;
   }
@@ -1353,24 +1551,64 @@ function draftUsageHtml() {
   return `<span class="today-usage" title="${escapeAttr(title)}">Чернетки без правок: ${usage.unchanged} з ${usage.withDraft} (${share}%)</span>`;
 }
 
+/** Що людина розгорнула («Не лід», «Далі за планом»), лишається розгорнутим після малювання. */
+function readOpen() {
+  today.openKeys = new Set([...(root()?.querySelectorAll("details[data-open-key][open]") || [])].map((node) => node.dataset.openKey));
+}
+const openMark = (key) => ` data-open-key="${escapeAttr(key)}"${today.openKeys.has(key) ? " open" : ""}`;
+
+/** Черга; на телефоні, де картки поруч немає, над нею й те, чим скінчилась дія. */
+const queuePaneHtml = () => `${noticeHtml(" today-queue-notice")}${queueHtml()}`;
+
+/** Поки черги ще не було жодного разу: шапка й місце під список і картку вже стоять. */
+function frameHtml() {
+  return `<section class="panel blk-queue today">
+      <header class="today-head"><div class="today-head-main"><div class="today-filter"><button type="button" class="today-filter-button" disabled><span>${inboxMode === "all" ? "Усі розмови" : "До роботи"}</span><b>—</b></button></div></div></header>
+      ${inboxMode === "all" ? "" : `<div class="today-layout">
+        <aside class="today-queue"><p class="today-empty" data-screen-pending>Збираю пінги…</p></aside>
+        <article class="today-work"><p class="today-empty">—</p></article>
+      </div>`}
+    </section>`;
+}
+
+/** Поля показують рівно те, що в стані: надіслане чи стерте не лишається в полі з фокусом. */
+function syncFields(host) {
+  const area = host.querySelector("#todayText");
+  const text = today.textFor && today.textFor === today.selected ? today.text : "";
+  if (area && area.value !== text) area.value = text;
+  const search = host.querySelector("#todaySearch");
+  if (search && search.value !== today.search) search.value = today.search;
+}
+
+/** Нова людина відкривається з останнього повідомлення; далі місце читання не чіпаємо. */
+function showLastMessage(host) {
+  const thread = host.querySelector(".today-thread");
+  if (!thread) { today.scrolledFor = ""; return; }
+  // Схована картка (телефон, інший екран) висоти не має — догорнемо, коли її покажуть.
+  if (!openDetail() || today.scrolledFor === today.selected || thread.offsetParent === null) return;
+  thread.scrollTop = thread.scrollHeight;
+  today.scrolledFor = today.selected;
+}
+
 function render() {
   persistWorkspace();
   renderModeCounts();
   const host = root();
   if (!host) return;
-  if (today.loading && !today.data) {
-    host.innerHTML = `<section class="panel blk-queue today"><p class="today-empty">Збираю пінги…</p></section>`;
-    return;
-  }
+  readOpen();
+  patchHtml(host, screenHtml());
+  syncFields(host);
+  showLastMessage(host);
+  refreshIcons(host);
+}
+
+function screenHtml() {
+  if (today.loading && !today.data) return frameHtml();
   if (today.error && !today.data) {
-    host.innerHTML = `<section class="panel blk-queue today"><p class="today-empty is-error">${escapeHtml(today.error)} <button type="button" data-today="reload">Спробувати ще раз</button></p></section>`;
-    return;
+    return `<section class="panel blk-queue today"><p class="today-empty is-error">${escapeHtml(today.error)} <button type="button" data-today="reload">Спробувати ще раз</button></p></section>`;
   }
   const data = today.data;
-  if (!data || data.configured === false) {
-    host.innerHTML = "";
-    return;
-  }
+  if (!data || data.configured === false) return "";
   const counts = BLOCKS.map(([key, title]) => [key, title, (data.blocks[key] || []).length]).filter(([, , count]) => count);
   if (today.blockFilter && !["silent", "backlog", "archive"].includes(today.blockFilter) && !counts.some(([key]) => key === today.blockFilter)) today.blockFilter = "";
   const threads = inboxMode === "all";
@@ -1382,8 +1620,7 @@ function render() {
   // — бо раніше тут стояло число непрочитаних, а не розмов).
   const totalThreads = warmupThreadTotal();
   const chips = filterHtml(counts, threads, totalThreads, unreadCount);
-  const restoreScroll = keepScroll(host, [".today-queue", ".today-thread"]);
-  host.innerHTML = `
+  return `
     <section class="panel blk-queue today">
       <header class="today-head">
         <div class="today-head-main">
@@ -1401,6 +1638,7 @@ function render() {
           <button type="button" class="icon-button" data-today="reload" title="Оновити" aria-label="Оновити"><i data-lucide="refresh-cw"></i></button>
         </div>
       </header>
+      ${today.error ? `<div class="today-stale"><p class="today-notice is-error" role="alert">Черга не оновилась: ${escapeHtml(today.error)} <button type="button" class="text-button" data-today="reload">Спробувати ще раз</button></p></div>` : ""}
       ${threads ? "" : askHtml()}
       ${accountAlertsHtml()}
       ${today.helpOpen ? helpHtml() : ""}
@@ -1409,14 +1647,12 @@ function render() {
         ${accountChipsHtml()}
         <label class="warmup-inbox-search today-search"><i data-lucide="search"></i><input id="todaySearch" type="search" autocomplete="off" aria-label="Пошук у черзі" placeholder="Ім'я, компанія або слово з повідомлення" value="${escapeAttr(today.search)}" /></label>
       </div>`}
-      ${today.importOpen ? `${today.notice ? `<p class="today-notice ${today.tone}" role="status">${escapeHtml(today.notice)}</p>` : ""}<div class="today-import">${importHtml()}</div>` : today.blockFilter === "archive" ? `<div class="today-archive">${archiveHtml()}</div>` : allItems().length ? `<div class="today-layout">
-        <aside class="today-queue">${queueHtml()}</aside>
+      ${today.importOpen ? `${noticeHtml()}<div class="today-import">${importHtml()}</div>` : today.blockFilter === "archive" ? `<div class="today-archive">${archiveHtml()}</div>` : allItems().length ? `<div class="today-layout${today.cardOpen && today.selected ? " has-card" : ""}">
+        <aside class="today-queue">${queuePaneHtml()}</aside>
         <article class="today-work">${workHtml()}</article>
-      </div>` : `${today.notice ? `<p class="today-notice ${today.tone}" role="status">${escapeHtml(today.notice)}</p>` : ""}<div class="today-queue today-queue-solo">${queueHtml()}</div>`}
+      </div>` : `${noticeHtml()}<div class="today-queue today-queue-solo">${queueHtml()}</div>`}
 `}
     </section>`;
-  restoreScroll();
-  refreshIcons(host);
 }
 
 /** Один список фільтрів: кнопка з назвою й числом, під нею — «Щодня» і «Перевіряти». */
@@ -1491,16 +1727,23 @@ document.addEventListener("input", (event) => {
     persistWorkspace();
     // Лише список: поле пошуку не перемальовується, курсор лишається на місці.
     const queue = document.querySelector("#todayRoot .today-queue");
-    if (queue) { queue.innerHTML = queueHtml(); refreshIcons(queue); }
+    if (queue) { readOpen(); patchHtml(queue, queuePaneHtml()); refreshIcons(queue); }
     return;
   }
   if (event.target?.id === "todayText") {
+    // Набране належить людині, чия це картка, хто б не був вибраний у цю мить.
+    const pingId = event.target.dataset.ping || "";
+    if (pingId !== today.textFor) {
+      if (pingId) today.drafts.set(pingId, event.target.value);
+      return persistWorkspace();
+    }
     today.text = event.target.value;
+    today.typed = (today.typed || 0) + 1;
     if (today.textFor) draftsAt.set(today.textFor, Date.now());
     persistWorkspace();
     // Поле стерли: чернетка з ChatGPT чи Claude теж прибирається, інакше повернеться наступного разу.
-    const saved = today.detail?.draft;
-    if (!today.text && saved?.kind === "mcp" && today.detail?.item) {
+    const saved = openDetail()?.draft;
+    if (!today.text && saved?.kind === "mcp") {
       today.detail.draft = null;
       const { accountId, threadKey } = today.detail.item;
       void api("/api/warmup/inbox/draft", { method: "POST", body: JSON.stringify({ accountId, threadKey, text: "" }) }).catch(() => {});
@@ -1595,7 +1838,7 @@ document.addEventListener("click", (event) => {
     return render();
   }
   if (act === "contact") {
-    const contactId = today.detail?.item?.contactId;
+    const contactId = openItem()?.contactId;
     return void (contactId && showContactCard(contactId));
   }
   if (act === "cancel-reply") return void cancelReply(target.dataset.reply);
@@ -1624,13 +1867,13 @@ document.addEventListener("click", (event) => {
     return render();
   }
   if (act === "set-qualified") {
-    const item = today.detail?.item;
+    const item = openItem();
     if (!item?.contactId) return;
     today.statusDraft = { pingId: item.pingId, status: "qualified", exitReason: "" };
     return void saveStatus();
   }
   if (act === "bad-timing") {
-    const item = today.detail?.item;
+    const item = openItem();
     if (!item?.contactId) return;
     today.statusDraft = { pingId: item.pingId, status: "bad_timing", exitReason: today.data?.defaultExit?.bad_timing || "not_now" };
     return void saveStatus();
@@ -1673,21 +1916,9 @@ document.addEventListener("click", (event) => {
     if (today.blockFilter === "archive") return void Promise.all([loadArchive(), refreshQueueCounts()]).then(render);
     return void openToday();
   }
-  if (act === "select") {
-    keepDraft();
-    today.selected = target.dataset.id;
-    today.callMode = false;
-    today.translation = { open: false, for: "", text: "", loading: false, error: "" };
-    today.detail = null;
-    today.text = "";
-    today.textFor = "";
-    today.draftNote = "";
-    say("");
-    render();
-    // На вузькому екрані робоче місце під чергою — показуємо його, а не лишаємо внизу.
-    if (window.matchMedia("(max-width: 900px)").matches) document.querySelector("#todayRoot .today-work")?.scrollIntoView({ block: "start" });
-    return void loadDetail(today.selected);
-  }
+  if (act === "select") return openFromList(target.dataset.id);
+  if (act === "back") return backToList();
+  if (act === "detail-retry") return void loadDetail(today.selected);
   if (act === "steps-toggle") {
     today.stepsOpen = !today.stepsOpen;
     today.stepsNote = "";
@@ -1747,13 +1978,14 @@ document.addEventListener("click", (event) => {
       (count) => `Перенесено ${count} на ${when === "+7" ? "тиждень" : "+3 дні"}.`);
   }
   if (act === "not-lead") {
-    const item = today.detail?.item;
+    const item = openItem();
     if (!item) return;
     today.statusDraft = { pingId: item.pingId, status: "not_icp", exitReason: today.data?.defaultExit?.not_icp || "not_icp" };
     return void saveStatus();
   }
   // Свій текст замість чернетки (Марко 20.10: «як взяти згенеровану відповідь, так і написати свою»).
   if (act === "own-text") {
+    today.typed = (today.typed || 0) + 1;
     today.text = "";
     today.draftNote = "";
     render();
@@ -1764,7 +1996,7 @@ document.addEventListener("click", (event) => {
     return today.translation.open ? void translateDraft() : render();
   }
   if (act === "translate-refresh") return void translateDraft();
-  if (act === "send") return void send();
+  if (act === "send") return void send(target.dataset.ping);
   if (act === "move") return void movePing(target.dataset.when);
   if (act === "call") {
     // «Дзвінок» вмикає режим: наступний вибір дати ставить дзвінок, а не просто переносить пінг.
@@ -1803,6 +2035,12 @@ document.addEventListener("change", (event) => {
   void movePing(event.target.value, call);
 });
 
+// Вибрана, але ще не збережена кампанія переживає малювання картки.
+document.addEventListener("change", (event) => {
+  if (event.target?.id === "todayCampaignPick") today.campaignPick = { pingId: today.selected, id: event.target.value };
+  if (event.target?.id === "inboxSideCampaign") side.campaignId = event.target.value;
+});
+
 // Галочки беклогу (таск cdfe0440): одна — один пінг, «Усі» — усі видимі.
 document.addEventListener("change", (event) => {
   const box = event.target.closest?.("#todayRoot [data-today-backlog], #todayRoot [data-today-backlog-all]");
@@ -1832,7 +2070,7 @@ document.addEventListener("change", (event) => {
 
 document.addEventListener("change", (event) => {
   const field = event.target.closest?.("#todayRoot [data-today-status]");
-  const item = today.detail?.item;
+  const item = openItem();
   if (!field || !item) return;
   const base = today.statusDraft?.pingId === item.pingId ? today.statusDraft : { pingId: item.pingId, status: item.status || "new", exitReason: item.exitReason || "" };
   const draft = { ...base, [field.dataset.todayStatus === "exit" ? "exitReason" : "status"]: field.value };
@@ -1863,15 +2101,22 @@ document.addEventListener("submit", (event) => {
    Та сама, що в картці «До роботи»: статус у CRM, наступний пінг, кампанія, посилання. Пінга
    в розмови може й не бути — тоді «+1 / +3 / +7 / дата» ставлять новий (/api/today/ping за контактом). */
 
-const side = { key: "", contactId: "", thread: null, data: null, loading: false, error: "", saving: false, callMode: false, notice: "", pendingStatus: "", carry: "" };
+const side = { key: "", contactId: "", thread: null, opening: false, data: null, loading: false, error: "", saving: false, callMode: false, notice: "", pendingStatus: "", campaignId: "", carry: "" };
 const sideRoot = () => document.getElementById("warmupInboxSide");
 
 async function openThreadSide(open) {
   const host = sideRoot();
   if (!host) return;
   const key = open ? `${open.accountId}|${open.threadKey}` : "";
-  if (key === side.key && open) return;
-  Object.assign(side, { key, thread: open?.thread || null, contactId: open?.thread?.crmContactId ? String(open.thread.crmContactId) : "", data: null, error: "", notice: side.carry || "", carry: "", callMode: false, pendingStatus: "" });
+  const contactId = open?.thread?.crmContactId ? String(open.thread.crmContactId) : "";
+  if (open && key === side.key && contactId === side.contactId) {
+    // Та сама людина: із рядка списку колонка вже стоїть, доїхала сама розмова.
+    const arrived = side.opening && !open.loading;
+    Object.assign(side, { thread: open.thread, opening: Boolean(open.loading) });
+    if (arrived) renderThreadSide();
+    return;
+  }
+  Object.assign(side, { key, thread: open?.thread || null, contactId, opening: Boolean(open?.loading), data: null, error: "", notice: open ? side.carry || "" : "", carry: open ? "" : side.carry, callMode: false, pendingStatus: "", campaignId: "" });
   host.hidden = !open;
   document.getElementById("warmupInboxLayout")?.classList.toggle("has-side", Boolean(open));
   if (!open) return;
@@ -1882,13 +2127,16 @@ async function loadThreadSide() {
   if (!side.contactId) return renderThreadSide();
   side.loading = true;
   renderThreadSide();
-  const asked = side.key;
+  const asked = `${side.key} ${side.contactId}`;
+  const current = () => asked === `${side.key} ${side.contactId}`;
   try {
     const data = await api(`/api/today/contact?contactId=${encodeURIComponent(side.contactId)}`);
-    if (asked === side.key) { side.data = data; side.error = ""; }
+    if (current()) { side.data = data; side.error = ""; }
   } catch (error) {
-    if (asked === side.key && error?.name !== "AbortError") side.error = error.message || "Не вдалося прочитати контакт у CRM.";
+    if (current() && error?.name !== "AbortError") side.error = error.message || "Не вдалося прочитати контакт у CRM.";
   }
+  // Пізня відповідь про попередню людину нової не торкається.
+  if (!current()) return;
   side.loading = false;
   renderThreadSide();
 }
@@ -1898,12 +2146,16 @@ function renderThreadSide() {
   if (!host || !side.key) return;
   const linkedin = warmupProfileUrl(side.thread?.participant?.slug);
   const linkedinLink = linkedin ? `<a href="${escapeAttr(linkedin)}" target="_blank" rel="noreferrer noopener">LinkedIn <i data-lucide="arrow-up-right"></i></a>` : "";
-  if (!side.contactId) {
-    host.innerHTML = `${sideBox("У CRM", `<p class="today-side-text is-muted">Цієї людини ще немає в CRM — статус і пінг з'являться, щойно її додадуть (сама додається, коли напише).</p>`)}${sideBox("Посилання", linkedinLink ? `<div class="today-side-links">${linkedinLink}</div>` : "")}`;
+  if (!side.data && !side.error && (side.opening || side.contactId)) {
+    patchHtml(host, ["Статус у CRM", "Наступний пінг", "Кампанія"].map((title) => sideBox(title, `<p class="today-side-text is-muted">—</p>`, side.key)).join("") + sideBox("Посилання", linkedinLink ? `<div class="today-side-links">${linkedinLink}</div>` : `<p class="today-side-text is-muted">—</p>`, side.key));
     return refreshIcons(host);
   }
-  if (side.loading && !side.data) { host.innerHTML = sideBox("Дії з лідом", `<p class="today-side-text is-muted">Читаю CRM…</p>`); return; }
-  if (side.error && !side.data) { host.innerHTML = sideBox("Дії з лідом", `<p class="today-side-text is-muted">${escapeHtml(side.error)}</p>`); return; }
+  if (!side.contactId) {
+    patchHtml(host, `${sideBox("У CRM", `<p class="today-side-text is-muted">Цієї людини ще немає в CRM — статус і пінг з'являться, щойно її додадуть (сама додається, коли напише).</p>`, side.key)}${sideBox("Посилання", linkedinLink ? `<div class="today-side-links">${linkedinLink}</div>` : "", side.key)}`);
+    return refreshIcons(host);
+  }
+  const failed = side.error ? `<p class="today-notice is-error" role="alert">CRM не прочиталась: ${escapeHtml(side.error)} <button type="button" class="text-button" data-side="retry">Спробувати ще раз</button></p>` : "";
+  if (!side.data) return patchHtml(host, failed);
   const data = side.data;
   const statuses = today.data?.statuses || [];
   const shownStatus = side.pendingStatus || data.status;
@@ -1922,14 +2174,14 @@ function renderThreadSide() {
       <button type="button" class="today-side-wide today-later-button" data-side="bad-timing" title="Статус «Невдалий час»: пінги закриються, через місяць прийде пінг «Повернутись»">Невдалий час · через місяць</button>`;
   const campaign = data.campaignAny
     ? `<p class="today-side-text">${escapeHtml(data.campaignAny.name || "кампанія без назви")}</p>`
-    : campaignChoiceHtml({ campaigns: data.campaigns || [], skippedUntil: data.campaignSkippedUntil, attr: "side", busy: side.saving });
+    : campaignChoiceHtml({ campaigns: data.campaigns || [], skippedUntil: data.campaignSkippedUntil, attr: "side", busy: side.saving, picked: side.campaignId });
   const links = [linkedinLink, `<a href="${escapeAttr(data.crmUrl)}" target="_blank" rel="noreferrer noopener" title="Контакт у CRM — нова вкладка">CRM <i data-lucide="arrow-up-right"></i></a>`,
     `<button type="button" class="text-button" data-side="card" title="Картка людини в «Контактах» порталу">Картка контакту</button>`].filter(Boolean).join("");
-  host.innerHTML = `${side.notice ? `<p class="today-notice" role="status">${escapeHtml(side.notice)}</p>` : ""}
-    ${sideBox("Статус у CRM", `${status}${qualifiedHintHtml(warmupThreadAiLabel(side.thread?.accountId, side.thread?.threadKey), data.status, "side")}`)}
-    ${sideBox("Наступний пінг", ping)}
-    ${sideBox("Кампанія", campaign)}
-    ${sideBox("Посилання", `<div class="today-side-links">${links}</div>`)}`;
+  patchHtml(host, `${side.notice ? `<p class="today-notice" role="status">${escapeHtml(side.notice)}</p>` : ""}${failed}
+    ${sideBox("Статус у CRM", `${status}${qualifiedHintHtml(warmupThreadAiLabel(side.thread?.accountId, side.thread?.threadKey), data.status, "side")}`, side.key)}
+    ${sideBox("Наступний пінг", ping, side.key)}
+    ${sideBox("Кампанія", campaign, side.key)}
+    ${sideBox("Посилання", `<div class="today-side-links">${links}</div>`, side.key)}`);
   refreshIcons(host);
 }
 
@@ -1937,13 +2189,21 @@ async function sideAction(label, work) {
   if (side.saving) return;
   side.saving = true;
   side.notice = "";
+  const { key } = side;
+  const name = side.thread?.participant?.name || "Попередня розмова";
+  // Поки зберігалось, могли відкрити іншу розмову: тоді рядок називає, кого він стосується.
+  const tell = (text) => {
+    if (side.key === key) side.notice = text;
+    else if (side.key) side.notice = `${name}: ${text}`;
+    else side.carry = `${name}: ${text}`;
+  };
   renderThreadSide();
   try {
-    side.notice = await work();
+    tell(await work());
     // Пінги й черга «До роботи» — з тих самих даних: перечитати.
     void openToday({ keepSelection: true });
   } catch (error) {
-    if (error?.name !== "AbortError") side.notice = error.message || `Не вдалося: ${label}.`;
+    if (error?.name !== "AbortError") tell(error.message || `Не вдалося: ${label}.`);
   } finally {
     side.saving = false;
   }
@@ -1976,6 +2236,7 @@ document.addEventListener("click", (event) => {
   if (!target) return;
   if (target.dataset.sideWhen) return void sidePing(target.dataset.sideWhen);
   const act = target.dataset.side;
+  if (act === "retry") { side.error = ""; return void loadThreadSide(); }
   if (act === "card") return void (side.contactId && showContactCard(side.contactId));
   if (act === "bad-timing") return void sideStatus("bad_timing");
   if (act === "set-qualified") return void sideStatus("qualified");

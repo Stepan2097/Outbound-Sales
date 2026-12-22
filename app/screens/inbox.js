@@ -8,7 +8,7 @@
 
 import { segmentedHtml } from "../controls.js";
 import {
-  authState, escapeAttr, escapeHtml, onScreen, onWorkspaceEnter, refreshIcons, uaPlural
+  authState, escapeAttr, escapeHtml, onScreen, onWorkspaceEnter, patchHtml, refreshIcons, uaPlural
 } from "../core.js";
 import { getCacheScope, onCacheReset } from "../cache.js";
 import {
@@ -527,7 +527,7 @@ function warmupThreadRowHtml(thread) {
   const mine = last.direction === "out";
   const open = warmupThreadIsOpen(thread.accountId, thread.threadKey);
   return `
-    <button class="warmup-thread ${thread.unread ? "is-unread" : ""} ${open ? "is-open" : ""}" type="button"
+    <button class="warmup-thread ${thread.unread ? "is-unread" : ""} ${open ? "is-open" : ""}" type="button" data-key="${escapeAttr(`${thread.accountId}|${thread.threadKey}`)}"
       data-warmup-thread="${escapeAttr(thread.threadKey || "")}"
       data-warmup-thread-account="${escapeAttr(thread.accountId || "")}"${open ? ' aria-current="true"' : ""}
       aria-label="${escapeAttr(`Розмова з ${name}${thread.unread ? ", непрочитане" : ""}`)}">
@@ -799,24 +799,22 @@ function warmupThreadViewHtml() {
       <span>Розмову не вдалося прочитати. У списку — останнє, що цьому порталу про неї сказали.</span>
     </div>`;
   }
-  if (!inbox.open) {
-    return `${back}<div class="empty-state">Відкриваємо розмову...</div>`;
-  }
-
-  const thread = inbox.open.thread || {};
+  // Поки розмова читається, хто це — уже відомо з рядка списку: шапка стоїть одразу.
+  const thread = inbox.open ? inbox.open.thread || {} : openThreadRow();
+  if (!thread) return `${back}<div class="empty-state" data-screen-pending>Відкриваємо розмову...</div>`;
+  const key = escapeAttr(`${inbox.openAccountId}|${inbox.openThreadKey}`);
   const participant = thread.participant || {};
   const name = warmupParticipantName(participant);
   const account = warmupThreadAccount(thread);
   const link = warmupProfileUrl(participant.slug);
   const status = String(thread.outreachStatus || "").trim();
   const contactId = thread.crmContactId ? String(thread.crmContactId) : "";
-  const messages = Array.isArray(inbox.open.messages) ? inbox.open.messages : [];
+  const messages = Array.isArray(inbox.open?.messages) ? inbox.open.messages : [];
   // Розмова з пінгом — шлях у «До роботи»: там чернетка, статус CRM, перенесення (19.10).
   const ping = inboxWork.pingFor(thread.accountId || inbox.openAccountId, thread.threadKey || inbox.openThreadKey);
 
-  const head = `
-    <div class="warmup-thread-head">
-      ${back}
+  const head = `${back}
+    <div class="warmup-thread-head" data-key="head:${key}">
       <div class="warmup-thread-head-who">
         <strong${warmupParticipantNameAttr(participant)}>${escapeHtml(name)}</strong>
         ${participant.headline ? `<span class="warmup-subtle">${escapeHtml(participant.headline)}</span>` : ""}
@@ -844,8 +842,11 @@ function warmupThreadViewHtml() {
       </div>
     </div>`;
 
+  if (!inbox.open) return `${head}<div class="empty-state" data-screen-pending>Відкриваємо розмову...</div>`;
+  const stale = inbox.staleOpen ? `<p class="warmup-inbox-stale" role="alert">Розмова не оновилась: ${escapeHtml(inbox.staleOpen)} <button class="warmup-inbox-link" type="button" data-warmup-thread-again>Спробувати ще раз</button></p>` : "";
+
   if (!messages.length) {
-    return `${head}<div class="warmup-inbox-note is-warn">
+    return `${head}${stale}<div class="warmup-inbox-note is-warn">
       <strong>У цьому треді не збережено жодного повідомлення.</strong>
       <span>Розмову побачили, але нічого в ній не прочитали — на боці агента так виглядає протухлий селектор.</span>
     </div>`;
@@ -854,9 +855,16 @@ function warmupThreadViewHtml() {
   // The end of a conversation is where somebody who is working through the
   // replies stops reading, so that is where the way to the next one is.
   return `${head}
-    <ol class="warmup-messages">${messages.map((message) => warmupMessageHtml(message, name, account.name)).join("")}</ol>
+    <ol class="warmup-messages" data-key="messages:${key}">${messages.map((message) => warmupMessageHtml(message, name, account.name)).join("")}</ol>
     ${warmupOutboxHtml(account.name)}
+    ${stale}
     ${warmupInboxNextHtml(false)}`;
+}
+
+/** Рядок списку про відкриту розмову: з нього каркас, поки сама розмова читається. */
+function openThreadRow() {
+  const inbox = warmupState.inbox;
+  return inbox.threads.find((row) => row.accountId === inbox.openAccountId && row.threadKey === inbox.openThreadKey) || null;
 }
 
 /** What the conversation pane showed last, so a redraw that changes nothing leaves its scroll alone. */
@@ -869,7 +877,7 @@ let inboxRenderedMarkup = new WeakMap();
 function setInboxMarkup(element, html) {
   if (!element || inboxRenderedMarkup.get(element) === html) return false;
   const scrolled = element.scrollTop;
-  element.innerHTML = html;
+  patchHtml(element, html);
   inboxRenderedMarkup.set(element, html);
   if (typeof scrolled === "number") element.scrollTop = scrolled;
   return true;
@@ -902,7 +910,7 @@ function renderWarmupInboxList() {
   if (!body) return;
   if (search && search.value !== inboxSearch) search.value = inboxSearch;
   const inbox = warmupState.inbox;
-  if (!inbox.ready || !inbox.available || inbox.error || !inbox.threads.length) return;
+  if (!inbox.ready || !inbox.available || (inbox.error && !inbox.kept) || !inbox.threads.length) return;
   const rows = warmupInboxRows();
   const filterLine = `${warmupInboxRepliedHtml()}${warmupInboxLabelsHtml()}${warmupInboxFilterHtml(rows.length)}`;
   const html = rows.length
@@ -969,7 +977,7 @@ export function renderWarmupInbox() {
     return;
   }
 
-  if (inbox.error) {
+  if (inbox.error && !inbox.kept) {
     alone(`<div class="warmup-inbox-note is-bad">
       <strong>${escapeHtml(inbox.error)}</strong>
       <span>«Розмови не читаються» і «ніхто не написав» — це різні відповіді; тут перша.</span>
@@ -1017,7 +1025,12 @@ export function renderWarmupInbox() {
   const note = warmupInboxRetired(openId)
     ? `<div class="warmup-inbox-note is-calm"><strong>Акаунт заблоковано або виключено з прогріву.</strong><span>Агент його не відкриває — тут лише старі розмови, для перегляду.</span></div>`
     : warmupInboxNoteHtml(sync);
-  if (notice) { setInboxMarkup(notice, note); notice.hidden = !note; }
+  // Збій фонового читання нічого не ховає: рядок над тим, що вже прочитано.
+  const stale = inbox.error ? `<p class="warmup-inbox-stale" role="alert">Розмови не оновились: ${escapeHtml(inbox.error)} <button class="warmup-inbox-link" type="button" data-warmup-inbox-again>Спробувати ще раз</button></p>` : "";
+  // Відповідь, що не пішла, коли розмову вже закрили: поля з підказкою на екрані нема.
+  const failed = inboxReplyFailed && inbox.openThreadKey === null ? `<p class="warmup-inbox-stale" role="alert">${escapeHtml(inboxReplyFailed.text)}</p>` : "";
+  const lines = `${failed}${stale}${note}`;
+  if (notice) { setInboxMarkup(notice, lines); notice.hidden = !lines; }
 
   const chipsHtml = warmupInboxChipsHtml();
   if (chips) {
@@ -1041,22 +1054,30 @@ export function renderWarmupInbox() {
 
   renderWarmupInboxList();
 
-  // The conversation, drawn only when it changed, and from the top when it is a
-  // different one — a list that reloads must not throw the reader back to the
-  // first message.
+  // The conversation, drawn only when it changed: the same one keeps the place
+  // it is read from, a different one opens at its last message (22.12).
   if (pane) {
     const paneHtml = open ? warmupThreadViewHtml() : warmupThreadPlaceholderHtml();
-    const paneKey = open ? `${inbox.openAccountId}|${inbox.openThreadKey}` : "";
-    const scrolled = pane.scrollTop;
-    if (setInboxMarkup(pane, paneHtml)) {
-      pane.scrollTop = paneKey === inboxPaneKey && typeof scrolled === "number" ? scrolled : 0;
-      refreshIcons(pane);
-    }
-    inboxPaneKey = paneKey;
+    if (setInboxMarkup(pane, paneHtml)) refreshIcons(pane);
     // Колонка дій праворуч (таск 4c945837) — та сама, що в картці «До роботи»; малює today.js.
-    inboxWork.opened?.(open && inbox.open ? { thread: inbox.open.thread || {}, accountId: inbox.openAccountId, threadKey: inbox.openThreadKey } : null);
+    const row = open && !inbox.openError ? inbox.open?.thread || openThreadRow() : null;
+    inboxWork.opened?.(row ? { thread: row, accountId: inbox.openAccountId, threadKey: inbox.openThreadKey, loading: !inbox.open } : null);
   }
   renderWarmupReply();
+  if (pane) showLastWarmupMessage(pane);
+}
+
+/** Після поля відповіді: воно теж забирає висоту, і останнє повідомлення сховалось би під ним. */
+function showLastWarmupMessage(pane) {
+  const inbox = warmupState.inbox;
+  const read = inbox.openThreadKey !== null && Boolean(inbox.open);
+  const key = read ? `${inbox.openAccountId}|${inbox.openThreadKey}` : "";
+  // Схована панель висоти не має — догорнемо, коли її покажуть.
+  if (key === inboxPaneKey || (key && pane.offsetParent === null)) return;
+  inboxPaneKey = key;
+  pane.scrollTop = key ? pane.scrollHeight : 0;
+  // Телефон: гортається сторінка, а не панель.
+  if (key && globalThis.matchMedia?.("(max-width: 900px)")?.matches) [...(pane.querySelectorAll?.(".warmup-message") || [])].at(-1)?.scrollIntoView({ block: "center" });
 }
 
 // ── Відповідь ──────────────────────────────────────────────────────────────
@@ -1110,8 +1131,11 @@ function persistInbox() {
 }
 /** Розмова, для якої поле зараз показано, — щоб не перезаписувати чернетку, коли перемальовується та сама. */
 let inboxReplyKey = "";
-let inboxReplyBusy = false;
+/** Розмова, відповідь у яку зараз стає в чергу; порожньо — ніяка. */
+let inboxReplyBusy = "";
 let inboxReplyError = "";
+/** Відповідь, що не пішла, коли на екрані була вже інша розмова: { key, text }. */
+let inboxReplyFailed = null;
 
 function renderWarmupReply() {
   const form = document.getElementById("warmupInboxReply");
@@ -1122,19 +1146,30 @@ function renderWarmupReply() {
   const count = document.getElementById("warmupInboxReplyCount");
 
   const inbox = warmupState.inbox;
-  const shown = inbox.openThreadKey !== null && Boolean(inbox.open) && !inbox.openError;
-  form.hidden = !shown;
+  const key = inbox.openThreadKey !== null ? `${inbox.openAccountId}|${inbox.openThreadKey}` : "";
+  // Розмова ще читається: поле стоїть на своєму місці, але порожнє й закрите.
+  const opening = Boolean(key) && !inbox.open && !inbox.openError && Boolean(openThreadRow());
+  const shown = Boolean(key) && Boolean(inbox.open) && !inbox.openError;
+  form.hidden = !shown && !opening;
   if (!shown) {
     inboxReplyKey = "";
+    if (opening) {
+      area.value = "";
+      area.disabled = true;
+      area.placeholder = "Відкриваємо розмову...";
+      if (button) button.disabled = true;
+      if (count) count.textContent = "";
+      if (hint) { hint.textContent = inboxReplyFailed?.text || ""; hint.className = `inbox-reply-hint${inboxReplyFailed ? " is-bad" : ""}`; }
+    }
     return;
   }
 
   const reply = inbox.open.reply || null;
-  const key = `${inbox.openAccountId}|${inbox.openThreadKey}`;
   if (key !== inboxReplyKey) {
     area.value = inboxDrafts.get(key) || inbox.open.draft?.text || "";
     inboxReplyKey = key;
     inboxReplyError = "";
+    if (inboxReplyFailed?.key === key) { inboxReplyError = inboxReplyFailed.text; inboxReplyFailed = null; }
   }
 
   const can = Boolean(reply?.canWrite);
@@ -1143,7 +1178,7 @@ function renderWarmupReply() {
   const over = length > limit;
   const account = warmupThreadAccount(inbox.open.thread || {});
 
-  area.disabled = !can || inboxReplyBusy;
+  area.disabled = !can || inboxReplyBusy === key;
   area.placeholder = can
     ? `Відповісти — ${warmupParticipantName(inbox.open.thread?.participant || {})}`
     : "Відповісти звідси не можна";
@@ -1151,11 +1186,12 @@ function renderWarmupReply() {
     count.textContent = can && length ? `${length} / ${limit}` : "";
     count.className = `inbox-reply-count${over ? " is-over" : ""}`;
   }
-  if (button) button.disabled = !can || inboxReplyBusy || !length || over;
+  if (button) button.disabled = !can || Boolean(inboxReplyBusy) || !length || over;
 
   if (hint) {
     let text;
     if (inboxReplyError) text = inboxReplyError;
+    else if (inboxReplyFailed) text = inboxReplyFailed.text;
     else if (!can) text = reply?.reason || "Відповісти звідси не можна.";
     else {
       // Коротко (аудит 16.10, D8): коли піде і що до того можна скасувати.
@@ -1166,7 +1202,7 @@ function renderWarmupReply() {
       }
     }
     hint.textContent = text;
-    hint.className = `inbox-reply-hint${inboxReplyError ? " is-bad" : (can ? "" : " is-muted")}`;
+    hint.className = `inbox-reply-hint${inboxReplyError || inboxReplyFailed ? " is-bad" : (can ? "" : " is-muted")}`;
   }
 }
 
@@ -1176,32 +1212,47 @@ async function submitWarmupReply() {
   if (!area || inboxReplyBusy || inbox.openThreadKey === null) return;
   const accountId = inbox.openAccountId;
   const threadKey = inbox.openThreadKey;
+  const key = `${accountId}|${threadKey}`;
+  // Лише коли на екрані саме ця розмова і поле — її: поки вона відкривається, надсилати нема кому.
+  if (!inbox.open || inboxReplyKey !== key) return;
   const text = area.value.trim();
   if (!text) return;
+  const name = warmupParticipantName(inbox.open.thread?.participant || {});
 
   const session = inboxSessionVersion;
-  inboxReplyBusy = true;
+  inboxReplyBusy = key;
   inboxReplyError = "";
   renderWarmupReply();
   try {
     await warmupApi("/inbox/reply", { method: "POST", body: JSON.stringify({ accountId, threadKey, text }) });
-    if (session !== inboxSessionVersion) return;
-    inboxDrafts.delete(`${accountId}|${threadKey}`);
-    inboxReplyBusy = false;
-    if (!warmupThreadIsOpen(accountId, threadKey)) return;
-    area.value = "";
-    // Розмова перечитується: відповідь у ній з'являється як рядок, що чекає.
-    await openWarmupThread(accountId, threadKey, { refresh: true });
-    if (session !== inboxSessionVersion) return;
-    const pane = document.getElementById("warmupInboxThread");
-    if (pane && typeof pane.scrollHeight === "number") pane.scrollTop = pane.scrollHeight;
   } catch (error) {
     if (session !== inboxSessionVersion) return;
-    inboxReplyBusy = false;
-    // Помилка належить розмові, в якій її отримали: в іншій вона нічого не означає.
-    if (warmupThreadIsOpen(accountId, threadKey)) inboxReplyError = error?.message || "Не вдалося поставити відповідь у чергу.";
+    inboxReplyBusy = "";
+    const why = error?.message || "Не вдалося поставити відповідь у чергу.";
+    if (warmupThreadIsOpen(accountId, threadKey) && inboxReplyKey === key) inboxReplyError = why;
+    else {
+      // На екрані вже інша розмова: рядок називає людину, а текст чекає в її полі.
+      if (!inboxDrafts.has(key)) inboxDrafts.set(key, text);
+      inboxReplyFailed = { key, text: `${name}: відповідь не надіслано. ${why} Текст збережено в цій розмові.` };
+      persistInbox();
+      renderWarmupInbox();
+    }
     renderWarmupReply();
+    return;
   }
+  if (session !== inboxSessionVersion) return;
+  inboxDrafts.delete(key);
+  if (inboxReplyFailed?.key === key) inboxReplyFailed = null;
+  inboxReplyBusy = "";
+  persistInbox();
+  // Тим часом відкрили іншу: її поле й текст не чіпаємо, лише кнопка знову працює.
+  if (!warmupThreadIsOpen(accountId, threadKey)) return renderWarmupReply();
+  area.value = "";
+  // Розмова перечитується: відповідь у ній з'являється як рядок, що чекає.
+  await openWarmupThread(accountId, threadKey, { refresh: true });
+  if (session !== inboxSessionVersion || !warmupThreadIsOpen(accountId, threadKey)) return;
+  const pane = document.getElementById("warmupInboxThread");
+  if (pane && typeof pane.scrollHeight === "number") pane.scrollTop = pane.scrollHeight;
 }
 
 /** Скасувати відповідь, що чекає, або прибрати ту, що не пішла; «Написати знову» ще й повертає її текст у поле. */
@@ -1223,15 +1274,18 @@ async function removeWarmupReply(replyId, { rewrite = false } = {}) {
     }
     return;
   }
-  if (!warmupThreadIsOpen(accountId, threadKey)) return;
   if (rewrite && reply?.body) {
+    // Текст повертається тій розмові, де його писали, навіть коли на екрані вже інша.
     const key = `${accountId}|${threadKey}`;
     const area = document.getElementById("warmupInboxReplyText");
-    const held = (area?.value ?? inboxDrafts.get(key) ?? "").trim();
+    const here = Boolean(area) && inboxReplyKey === key;
+    const held = ((here ? area.value : inboxDrafts.get(key)) ?? "").trim();
     const next = held ? `${held}\n\n${reply.body}` : reply.body;
     inboxDrafts.set(key, next);
-    if (area) area.value = next;
+    persistInbox();
+    if (here) area.value = next;
   }
+  if (!warmupThreadIsOpen(accountId, threadKey)) return;
   await openWarmupThread(accountId, threadKey, { refresh: true });
 }
 
@@ -1323,12 +1377,13 @@ function resetWarmupInboxSession() {
   inboxRenderedMarkup = new WeakMap();
   inboxDrafts.clear();
   inboxReplyKey = "";
-  inboxReplyBusy = false;
+  inboxReplyBusy = "";
   inboxReplyError = "";
+  inboxReplyFailed = null;
   Object.assign(warmupState.inbox, {
     threads: [], accounts: [], unread: 0, sync: null, ready: false,
     available: true, error: "", openAccountId: null, openThreadKey: null,
-    open: null, openError: "", openBusy: false
+    open: null, openError: "", openBusy: false, kept: false, staleOpen: ""
   });
   const area = document.getElementById("warmupInboxReplyText");
   if (area) area.value = "";
@@ -1358,13 +1413,18 @@ export async function loadWarmupInbox() {
       inbox.available = true;
       inbox.ready = true;
       inbox.error = "";
+      inbox.kept = false;
       setWarmupUnread(inbox.unread);
       rememberWarmupInbox();
     } catch (error) {
       if (session !== inboxSessionVersion) return;
-      inbox.threads = [];
-      inbox.accounts = [];
-      inbox.sync = null;
+      // Уже прочитане лишається на екрані, поруч — рядок «не оновились».
+      inbox.kept = error?.status !== 404 && inbox.ready && inbox.threads.length > 0;
+      if (!inbox.kept) {
+        inbox.threads = [];
+        inbox.accounts = [];
+        inbox.sync = null;
+      }
       if (error?.status === 404) {
         inbox.available = false;
         inbox.ready = false;
@@ -1442,6 +1502,7 @@ async function openWarmupThread(accountId, threadKey, { refresh = false } = {}) 
   // until the new answer comes, instead of flashing «Відкриваємо розмову...».
   if (!refresh) inbox.open = null;
   inbox.openError = "";
+  inbox.staleOpen = "";
   inbox.openBusy = true;
   renderWarmupInbox();
 
@@ -1463,6 +1524,11 @@ async function openWarmupThread(accountId, threadKey, { refresh = false } = {}) 
     inbox.openError = "";
   } catch (error) {
     if (!isCurrent()) return;
+    // Розмова вже на екрані: збій перечитування її не ховає.
+    if (inbox.open && error?.status !== 404) {
+      inbox.staleOpen = error.message || "сервер не відповів.";
+      return;
+    }
     // A 404 here means the thread, not the route — a row can be listed and then
     // be gone by the time somebody clicks it. Unless the list never answered
     // either, in which case it is the route after all.
@@ -1478,7 +1544,7 @@ async function openWarmupThread(accountId, threadKey, { refresh = false } = {}) 
     }
   }
 
-  if (isCurrent() && !inbox.openError) {
+  if (isCurrent() && !inbox.openError && !inbox.staleOpen) {
     await markWarmupThreadRead(accountId, threadKey);
     if (isCurrent()) renderWarmupInbox();
   }
@@ -1585,6 +1651,10 @@ document.getElementById("warmupInboxRefreshBtn")?.addEventListener("click", asyn
   if (inbox.openThreadKey !== null) openWarmupThread(inbox.openAccountId, inbox.openThreadKey, { refresh: true });
 });
 
+document.getElementById("warmupInboxNotice")?.addEventListener("click", (event) => {
+  if (event.target.closest("[data-warmup-inbox-again]")) void loadWarmupInbox();
+});
+
 // Акаунти зверху: один дотик — і список лише цього акаунта.
 document.getElementById("warmupInboxAccounts")?.addEventListener("click", (event) => {
   if (event.target.closest("[data-warmup-retired-toggle]")?.dataset?.warmupRetiredToggle !== undefined) {
@@ -1601,6 +1671,11 @@ document.getElementById("warmupInboxAccounts")?.addEventListener("click", (event
 document.getElementById("warmupInboxLayout")?.addEventListener("click", (event) => {
   if (event.target.closest("[data-warmup-inbox-back]")) {
     closeWarmupThread();
+    return;
+  }
+  if (event.target.closest("[data-warmup-thread-again]")) {
+    const { openAccountId, openThreadKey } = warmupState.inbox;
+    void openWarmupThread(openAccountId, openThreadKey, { refresh: true });
     return;
   }
   const label = event.target.closest("[data-warmup-inbox-label]");

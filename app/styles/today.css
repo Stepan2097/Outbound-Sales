@@ -419,3 +419,14 @@
 @media (max-width: 640px) {
   .today-notlead-menu { left: auto; right: 0; }
 }
+
+/* Телефон (таск 8aa7ef3a): список і картка по черзі, з «Назад до списку»; на широкому екрані вони поруч. */
+.today-back,
+.today-queue-notice { display: none; }
+@media (max-width: 900px) {
+  .today-layout:not(.has-card) .today-work,
+  .today-layout.has-card .today-queue,
+  .today:has(> .today-layout.has-card) .today-toolbar { display: none; }
+  .today-queue-notice { display: block; }
+  .today-back { position: sticky; top: 0; z-index: 3; display: inline-flex; align-self: start; min-height: 40px; background: var(--surface-sunk); }
+}

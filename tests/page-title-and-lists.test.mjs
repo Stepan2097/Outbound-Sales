@@ -50,7 +50,9 @@ test("По днях, ліди пошти і черга «До роботи» п�
   assert.match(leads, /patchHtml\(document\.getElementById\(id\), html\(\)\)/);
   assert.doesNotMatch(leads, /document\.getElementById\(id\)\.innerHTML/);
   const today = readFileSync(new URL("../app/screens/today.js", import.meta.url), "utf8");
-  assert.match(today, /const restoreScroll = keepScroll\(host, \[".today-queue", ".today-thread"\]\);/);
+  // «До роботи» з 22.12 теж міняє лише змінене: список і розмова — ті самі вузли з тією самою прокруткою.
+  assert.match(today, /patchHtml\(host, screenHtml\(\)\);/);
+  assert.doesNotMatch(today, /\.innerHTML = /);
   const todayCss = readFileSync(new URL("../app/styles/today.css", import.meta.url), "utf8");
   const inboxCss = readFileSync(new URL("../app/styles/inbox.css", import.meta.url), "utf8");
   assert.match(todayCss, /@media \(max-width: 900px\) \{\n  \.today-queue \{ max-height: 60vh; overflow-y: auto; \}/);

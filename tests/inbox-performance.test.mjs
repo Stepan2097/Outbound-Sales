@@ -68,6 +68,7 @@ function fixture({ api = async () => { throw new Error("Unexpected API call"); }
   const dom = { visibilityState: "visible", activeElement: els.warmupInboxReplyText, getElementById: (id) => els[id] || null };
   const main = loadMain(names, {
     document: dom, warmupState, authState: { authenticated: true }, warmupApi: api,
+    patchHtml: (target, html) => { target.innerHTML = html; },
     rememberWarmupInbox: () => { saved += 1; }, refreshIcons: (root) => icons.push(root),
     renderWarmupProfiles: () => {}, onCacheReset: (fn) => { reset = fn; }, clearInterval() {},
     ...(date ? { Date: date } : {})

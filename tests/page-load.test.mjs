@@ -221,7 +221,7 @@ test("the look stays until the conversation itself is there, however long the li
 function todayBoot({ item, list, saved = "p-2" }) {
   const asked = [];
   const today = { data: { blocks: { replies: [{ pingId: "p-1" }, { pingId: "p-2" }] } }, scope: "all", restoreSelected: saved, selected: "", drafts: new Map(), detail: null, blockFilter: "" };
-  const main = loadMain(["openToday", "loadDetail", "allItems"], {
+  const main = loadMain(["openToday", "loadDetail", "allItems", "firstInQueue", "showQueue", "withoutSent", "switchTo", "keepDraft", "markReplyRead"], {
     today, inboxMode: "work", BLOCKS: [["replies"]], applySavedWorkspace() {}, render() {}, renderWarmupInbox() {}, loadArchive() {}, silentItems: () => [], rememberScreen() {}, recallScreen: () => null, writeDraft() {}, queueMicrotask,
     document: { querySelector: () => null },
     api: (path) => { asked.push(path.split("&")[0]); return path.startsWith("/api/today/item") ? item(path) : path.startsWith("/api/today?") ? list() : Promise.resolve({}); }

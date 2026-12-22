@@ -878,3 +878,21 @@
   color: var(--muted);
   max-width: 36ch;
 }
+
+/* Розмова відкривається з останнього повідомлення (таск 8aa7ef3a), тож хто це — видно завжди:
+   на широкому екрані стоїть шапка, на телефоні — «Назад до списку». */
+.warmup-inbox-stale { margin: 0 0 8px; color: var(--red); font-size: 12.5px; }
+@media (min-width: 901px) {
+  #view-inbox[data-mode="all"] .inbox-thread-pane > .warmup-thread-head {
+    position: sticky;
+    top: -14px;
+    z-index: 2;
+    margin: -14px -14px 14px;
+    padding: 14px 14px 12px;
+    background: var(--surface-sunk);
+  }
+}
+@media (max-width: 900px) {
+  .inbox-thread-col { overflow: visible; }
+  .inbox-thread-pane > .warmup-thread-back { position: sticky; top: 0; z-index: 2; min-height: 40px; background: var(--surface-sunk); }
+}

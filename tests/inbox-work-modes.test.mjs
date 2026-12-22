@@ -101,7 +101,7 @@ test("Марко 22.10 (таск 4c945837, варіант A): фільтри о�
 
 test("Марко 22.10 (таск 4c945837): «Усі розмови» мають ту саму колонку дій — за контактом, і з пінгом, і без", () => {
   assert.match(html, /<aside class="today-side inbox-side" id="warmupInboxSide" aria-label="Дії з лідом" hidden><\/aside>/);
-  assert.match(inbox, /inboxWork\.opened\?\.\(open && inbox\.open \?/);
+  assert.match(inbox, /inboxWork\.opened\?\.\(row \? \{ thread: row, accountId: inbox\.openAccountId, threadKey: inbox\.openThreadKey, loading: !inbox\.open \}/);
   assert.match(today, /api\(`\/api\/today\/contact\?contactId=\$\{encodeURIComponent\(side\.contactId\)\}`\)/);
   assert.match(today, /pingId: side\.data\?\.ping\?\.mine \? side\.data\.ping\.pingId : "", contactId: side\.contactId/, "немає пінга — ставиться новий за контактом");
   assert.match(today, /data-side="bad-timing"/);
@@ -115,7 +115,7 @@ test("Марко 22.10 (таск de18b7b2): «Уся розмова» ↔ «До
   assert.match(inbox, /function goToWorkspace\(\) \{\n  if \(document\.getElementById\("view-inbox"\)\?\.classList\?\.contains\("active"\)\) return;/);
   assert.match(today, /if \(onInboxView\(\)\) return applyInboxMode\(\{ refresh: false \}\);/);
   assert.match(today, /if \(refresh \|\| !today\.data \|\| Date\.now\(\) - \(today\.loadedAt \|\| 0\) > FRESH_MS\) return void openToday/);
-  assert.match(today, /if \(today\.detail\?\.item\?\.pingId !== pingId\) \{\n[\s\S]{0,200}?today\.detail = null;\n    today\.detailLoading = true;/, "той самий лід — картка лишається");
+  assert.match(today, /if \(today\.detail\?\.item\?\.pingId !== pingId\) switchTo\(pingId\);/, "той самий лід — картка лишається");
 });
 
 test("Богдан 22.10 (таск b0eb7c3a): акаунт, що просить увійти чи капчу, попереджає у Workspace; заблокований — ні", () => {

@@ -7,7 +7,7 @@ import { readFile } from "node:fs/promises";
 const source = await readFile(new URL("../app/screens/today.js", import.meta.url), "utf8");
 
 test("текст відповіді пишеться в сховище браузера на кожну правку і повертається після перезавантаження", () => {
-  const input = source.slice(source.indexOf('if (event.target?.id === "todayText") {'), source.indexOf('if (event.target?.id === "todayText") {') + 300);
+  const input = source.slice(source.indexOf('if (event.target?.id === "todayText") {'), source.indexOf('if (event.target?.id === "todayText") {') + 700);
   assert.match(input, /persistWorkspace\(\)/);
   assert.match(source, /window\.localStorage\.setItem\(WORKSPACE_KEY/);
   assert.match(source, /for \(const \[pingId, text\] of savedWorkspace\.drafts\) if \(!today\.drafts\.has\(pingId\)\) today\.drafts\.set\(pingId, text\);/);
@@ -18,7 +18,7 @@ test("текст відповіді пишеться в сховище брау�
 test("після перезавантаження відкривається та сама розмова, акаунт, фільтр і пошук", () => {
   assert.match(source, /Object\.assign\(today, \{ account: savedWorkspace\.account, search: savedWorkspace\.search, blockFilter: savedWorkspace\.blockFilter, restoreSelected: savedWorkspace\.selected \}\)/);
   // Навіть коли після дії людина вже вийшла з черги: пінг читається за id, у списку — «Відкрита зараз».
-  assert.match(source, /if \(restoring\) today\.selected = restoring;/);
+  assert.match(source, /if \(restoring\) next = restoring;[\s\S]{0,200}if \(next !== today\.selected\) switchTo\(next\);/);
   assert.match(source, /Відкрита зараз/);
   assert.match(source, /function render\(\) \{\n  persistWorkspace\(\);/);
 });
