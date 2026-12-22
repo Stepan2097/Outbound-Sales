@@ -238,7 +238,7 @@ export async function crmStats({ crm, anty = null, preset, from, to, user = "all
   const who = only || (/^[0-9a-f-]{36}$/i.test(String(user)) ? user : null);
   const rpc = (name, args) => crm.rpc(name, args).rows();
   const span = (r) => ({ p_start: r.start, p_end: r.end });
-  const [funnelNow, funnelBefore, volumesNow, volumesBefore, breakdown, details, daily, profiles] = await Promise.all([
+  const [funnelNow, funnelBefore, volumesNow, volumesBefore, breakdown, details, daily, profiles, work] = await Promise.all([
     rpc("get_funnel_counts", { ...span(current), p_user: who }),
     rpc("get_funnel_counts", { ...span(previous), p_user: who }),
     // Дохід рахується лише по всій компанії (функція не знає людини), тож для `only` його не питаємо.
@@ -247,15 +247,14 @@ export async function crmStats({ crm, anty = null, preset, from, to, user = "all
     rpc("get_user_activity_breakdown", span(current)),
     rpc("get_user_channel_details", span(current)),
     rpc("get_user_daily_performance", span(current)),
-    crm.from("profiles").select("id,email").eq("approval_status", "approved").rows()
+    crm.from("profiles").select("id,email").eq("approval_status", "approved").rows(),
+    // Від переліку людей не залежить, тож не чекає на нього (таск 8aa7ef3a).
+    workFunnel({ crm, start: current.start, end: current.end, who })
   ]);
   // Working time (triage/crm-sessions.mjs, 27.10): CRM and Outbound tabs plus the
   // person's own actions — in CRM, its LinkedIn extension and Outbound — overlaps once.
   const idByEmail = new Map(profiles.map((profile) => [String(profile.email || "").toLowerCase(), profile.id]));
-  const [time, work] = await Promise.all([
-    workTime({ crm, start: current.start, end: current.end, workEntries, idByEmail, zone: STATS_ZONE, now }),
-    workFunnel({ crm, start: current.start, end: current.end, who })
-  ]);
+  const time = await workTime({ crm, start: current.start, end: current.end, workEntries, idByEmail, zone: STATS_ZONE, now });
   const funnel = funnelFrom(funnelNow[0] || {});
   const before = funnelFrom(funnelBefore[0] || {});
   const shown = only ? profiles.filter((profile) => String(profile.id) === String(only)) : profiles;

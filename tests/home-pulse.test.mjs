@@ -35,7 +35,9 @@ test("«По лідгенах — зараз»: пінги кожного і щ�
   assert.equal(rows[0].overdue, 1);
   assert.equal(rows[0].people, 12);
   assert.equal(rows[0].answered, 4);
-  assert.match(home, /isAdmin\(\) \? read\(api\("\/api\/work\/day\?user=all"\)/);
+  // Роботу команди читає лише адмін.
+  assert.match(home, /adminOnly: true, read: \(\) => api\("\/api\/work\/day\?user=all&part=team"\)/);
+  assert.match(home, /!HOME_PARTS\[key\]\.adminOnly \|\| isAdmin\(\)/);
 });
 
 test("the day is one progress bar of four parts and one start button, each leading to its block", () => {

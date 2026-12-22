@@ -2237,7 +2237,9 @@ async function handleApi(request, response, url) {
         // while the accounts were writing); «me» is one's own, for «Щойно написали».
         const user = !admin || wanted === "me" ? viewer : wanted || "all";
         // The whole answer is kept between requests (state/answer-cache.mjs): it was 5–6 s each time.
-        sendJson(response, 200, await cachedAnswer(`work/day|${viewer}|${admin}|${date}|${user}`, async () => {
+        // «Головній» потрібне лише «хто скільком написав і де відповів»: без читання кожного контакту з CRM (таск 8aa7ef3a).
+        const teamOnly = url.searchParams.get("part") === "team";
+        sendJson(response, 200, await cachedAnswer(`work/day|${viewer}|${admin}|${date}|${user}|${teamOnly ? "team" : ""}`, async () => {
         const entries = await workEntries();
         // The team view also counts what was really sent in LinkedIn (triage/work-log.mjs linkedinSends).
         // Одна людина — відправки з акаунтів, які вона веде (Марко 22.10, таск 556679b0: у Богдана,
@@ -2251,6 +2253,7 @@ async function handleApi(request, response, url) {
         const lead = leadgenDay(entries, inbox.events, { date, leaderOf: (accountId) => leaders.get(accountId) || "" });
         const shown = led ? sends.filter((send) => led.has(send.accountId)) : sends;
         const activity = withLinkedinSends(dayActivity(entries, { date, user }), shown, { date });
+        if (teamOnly) return { date, today: dayOf(new Date()), byUser: withLeadgenDay(activity.users, lead, { only: user === "all" ? "" : user }).map(({ user: login, name, counts }) => ({ user: login, name, counts: { contacts: counts.contacts, replied: counts.replied } })) };
         const listed = activity.contacts.slice(0, 300);
         const bases = await baseContacts([...new Set(listed.map((item) => item.contactId).filter(Boolean))]);
         const journal = await allEntries().catch(() => []);

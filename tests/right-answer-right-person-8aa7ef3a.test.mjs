@@ -79,7 +79,7 @@ test("«Звіт команди»: сьогодні не закріплюєть�
 });
 
 test("«Головна»: пінги не прочитались — «—» і «Повторити», а не «0» й «Усе розібрано»", () => {
-  const home = { today: null, gate: null };
+  const home = { today: null, gate: null, errors: { today: "збій" }, loading: {} };
   const main = loadMain(["PLAN", "START_LABEL", "planHtml", "newContactsHtml"], { home, isAdmin: () => true, escapeAttr: String, escapeHtml: String });
   const failed = main.get("planHtml")();
   assert.match(failed, /<b>—<\/b>/);

@@ -503,9 +503,11 @@
 .home-legend-item:hover { color: var(--ink); }
 .home-legend-item.is-zero { opacity: .55; }
 
-.home-attention { display: grid; gap: var(--sp-3); padding: var(--sp-4); border-left: 3px solid var(--state-warn); }
+.home-attention { display: grid; gap: var(--sp-3); margin: 0; padding: var(--sp-4); border-left: 3px solid var(--state-warn); }
+.home-attention.is-quiet { border-left-color: var(--line); }
+.home-attention-none { margin: 0; color: var(--muted); font-size: 13.5px; }
 .home-attention h2 { margin: 0; font-size: 15px; }
-.home-attention-list { display: grid; gap: var(--sp-2); }
+.home-attention-list { display: grid; gap: var(--sp-2); padding: 0; }
 .home-attention-item,
 .home-attention-item:hover {
   display: flex; align-items: flex-start; gap: var(--sp-2); margin: 0; min-height: 0;
@@ -520,9 +522,10 @@ button.home-attention-item:hover { background: color-mix(in srgb, var(--state-wa
 .home-contacts-head p { margin: 0; color: var(--muted); font-size: 13px; }
 
 /* «По лідгенах — зараз» (20.10, таск f50d24e9). */
-.home-team table { width: 100%; }
+.home-team table { width: 100%; min-width: 0; }
 .home-team td, .home-team th { font-variant-numeric: tabular-nums; }
 .home-team td small { display: block; color: var(--muted); font-size: 11.5px; }
+.home-th-short { display: none; }
 .home-team td.is-hot { color: var(--accent); font-weight: 700; }
 .home-team td.is-warn { color: var(--state-warn); font-weight: 700; }
 
@@ -530,3 +533,26 @@ button.home-attention-item:hover { background: color-mix(in srgb, var(--state-wa
 .home-new { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-3); padding-top: var(--sp-2); border-top: 1px solid var(--line); }
 .home-new-button { display: inline-flex; align-items: center; gap: 6px; }
 .home-new-state { color: var(--muted); font-size: 12.5px; }
+
+/* Телефон (таск 8aa7ef3a): таблиця команди вміщається без прокрутки вбік, а смуга й підписи
+   мають висоту для пальця; сама смуга лишається тонкою. */
+@media (max-width: 640px) {
+  .home-team table { table-layout: fixed; }
+  .home-team th, .home-team td { padding: var(--sp-2) 3px; }
+  .home-team th { font-size: 10.5px; text-transform: none; }
+  .home-team :is(th, td):first-child { width: 30%; padding-left: var(--sp-2); overflow-wrap: anywhere; }
+  .home-team td small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .home-th-full { display: none; }
+  .home-th-short { display: inline; }
+
+  .home-bar { position: relative; height: 40px; border-radius: 0; background: transparent; }
+  .home-bar.is-empty::before { content: ""; position: absolute; inset: 13px 0; border-radius: 99px; background: var(--surface-strong); }
+  .home-bar-part,
+  .home-bar-part:hover { position: relative; background: transparent; }
+  .home-bar-part::before { content: ""; position: absolute; inset: 13px 0; background: var(--part); }
+  .home-bar-part:first-child::before { border-start-start-radius: 99px; border-end-start-radius: 99px; }
+  .home-bar-part:last-child::before { border-start-end-radius: 99px; border-end-end-radius: 99px; }
+  .home-legend-item,
+  .home-legend-item:hover { min-height: 40px; }
+  button.home-attention-item { min-height: 40px; }
+}

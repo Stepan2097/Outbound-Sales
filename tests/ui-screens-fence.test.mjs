@@ -145,7 +145,9 @@ test("main.js only loads the screens and starts", () => {
 test("every import in the page's modules is exported by its target", () => {
   const exportsOf = (url) => {
     const text = readFileSync(url, "utf8");
-    return new Set([...text.matchAll(/^export (?:async )?(?:function|let|const|class) ([A-Za-z0-9_$]+)/gm)].map((match) => match[1]));
+    // `export { name } from "./other.js"` — a name passed on from another module.
+    const passed = [...text.matchAll(/^export \{([^}]+)\}/gm)].flatMap((match) => match[1].split(",").map((name) => name.trim().split(/\s+as\s+/).at(-1)).filter(Boolean));
+    return new Set([...text.matchAll(/^export (?:async )?(?:function|let|const|class) ([A-Za-z0-9_$]+)/gm)].map((match) => match[1]).concat(passed));
   };
   const modules = sources().filter(({ path }) => path.endsWith(".js"));
   assert.ok(modules.length >= 7, "the shell, the entry and the screens are all read");
