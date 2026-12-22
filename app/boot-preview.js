@@ -61,5 +61,13 @@ export function settlePreview() {
 
 if (typeof window !== "undefined" && window.addEventListener) {
   window.addEventListener("pagehide", savePreview);
+  // Після «load», щоб не забирати мережу в самого відкриття.
+  window.addEventListener("load", keepPageAtHand);
   document.addEventListener("visibilitychange", () => { if (document.visibilityState === "hidden") savePreview(); });
+}
+
+/** Наступне відкриття не чекатиме на повільну мережу (page-worker.js). Локально — ні: там правлять файли. */
+export function keepPageAtHand() {
+  if (globalThis.location?.protocol !== "https:") return;
+  globalThis.navigator?.serviceWorker?.register("/page-worker.js", { updateViaCache: "none" }).catch(() => {});
 }

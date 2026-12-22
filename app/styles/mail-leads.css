@@ -471,6 +471,8 @@
   /* Колонки на телефон не вміщаються: таблиця їде вбік, а вниз і далі гортається сторінка. */
   #leadsMain .leads-table-wrap {
     overflow: auto hidden;
+    /* grammar.css замикає прокрутку в довгих списках; тут рух пальця вниз має гортати сторінку. */
+    overscroll-behavior: auto;
   }
 
   #leadsMain .leads-table {
