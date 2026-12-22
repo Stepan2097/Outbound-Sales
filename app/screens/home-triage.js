@@ -1418,11 +1418,13 @@ async function draftTexts() {
   renderTriage();
   try {
     const { prep } = await api("/api/triage/prepare", { method: "POST", body: JSON.stringify(prepOptions(contact.id, { redraft: true })) });
-    if (triage.item?.contact?.id !== contact.id) return;
-    triage.prep = prep;
-    watchPrep(contact.id);
+    // Відкрили іншу людину: лист не її, але кнопка «Пишемо…» має відпустити.
+    if (triage.item?.contact?.id === contact.id) {
+      triage.prep = prep;
+      watchPrep(contact.id);
+    }
   } catch (error) {
-    say(error.message || "Модель не написала лист.", "is-bad");
+    if (triage.item?.contact?.id === contact.id) say(error.message || "Модель не написала лист.", "is-bad");
   }
   triage.drafting = false;
   renderTriage();
