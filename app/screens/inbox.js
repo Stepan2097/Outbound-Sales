@@ -23,11 +23,20 @@ import {
 onScreen("inbox", {
   open: async () => {
     recallWarmupInbox();
-    if (warmupState.inbox.ready) renderWarmupInbox();
-    await loadWarmupInbox();
+    const openAgain = () => {
+      const reopen = applySavedInbox();
+      if (reopen && !pendingUnreadAccount && warmupState.inbox.openThreadKey === null) openWarmupThread(reopen.accountId, reopen.threadKey);
+    };
+    if (warmupState.inbox.ready) {
+      renderWarmupInbox();
+      // Список уже є з пам'яті: відкрита розмова читається поруч зі свіжим, а не після нього.
+      openAgain();
+      await loadWarmupInbox();
+    } else {
+      await loadWarmupInbox();
+      openAgain();
+    }
     rememberWarmupInbox();
-    const reopen = applySavedInbox();
-    if (reopen && !pendingUnreadAccount && warmupState.inbox.openThreadKey === null) openWarmupThread(reopen.accountId, reopen.threadKey);
     openPendingUnread();
   }
 });

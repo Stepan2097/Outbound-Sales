@@ -5,7 +5,7 @@
 //   закріплені за ним акаунти (заголовок x-accounts-scope у кожному запиті, app/core.js). Лідген бачить лише свої завжди.
 
 import { answerTurn, api, escapeAttr, escapeHtml, patchHtml } from "./core.js";
-import { getCacheEpoch, onCacheReset, rememberRead } from "./cache.js";
+import { getCacheEpoch, onCacheReset, recallRead, rememberRead } from "./cache.js";
 import { segmentedHtml } from "./controls.js";
 
 export const ACCOUNTS_SCOPE_KEY = "outbound.accounts.scope";
@@ -72,6 +72,8 @@ async function read({ stale = false, keepOrder = false } = {}) {
   const epoch = getCacheEpoch();
   const mine = turn.next();
   readError = "";
+  // Збережений список — уже в першому кадрі: прийшовши за мить, він зсував би «Команду» під ним.
+  if (!data && stale && !wrote) data = recallRead(ASSIGNMENTS) || null;
   draw();
   try {
     const saved = stale && !wrote;
@@ -131,6 +133,7 @@ function draw() {
     ? `${data.accounts.length} акаунтів${free ? `, ${free} без лідгена` : ", усі закріплені"}. Лідген бачить у Нових, Розмовах, Сьогодні й Прогріві лише свої акаунти та їхніх людей.`
     : readError ? "" : "Читаю акаунти…";
   patchHtml(document.getElementById("accountAssignNote"), `${escapeHtml(summary)}${readError ? ` ${escapeHtml(data ? `Не вдалося оновити: ${readError}` : readError)} <button type="button" class="text-button" data-settings-retry="assign">Повторити</button>` : ""}`);
+  list?.classList?.toggle("is-waiting", !data && !readError);
   patchHtml(list, data ? data.accounts.map(accountRowHtml).join("") || '<p class="wa-muted">Акаунтів LinkedIn ще немає.</p>' : "");
   patchHtml(names, data ? data.people.map(personRowHtml).join("") : "");
 }

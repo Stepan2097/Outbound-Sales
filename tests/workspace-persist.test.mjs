@@ -38,7 +38,7 @@ test("збережене належить тому, хто увійшов: ін�
 test("«Усі розмови»: відкрита розмова і ненадіслані відповіді теж переживають перезавантаження", async () => {
   const inbox = await readFile(new URL("../app/screens/inbox.js", import.meta.url), "utf8");
   assert.match(inbox, /const INBOX_KEY = "outbound\.inbox\.v1";/);
-  assert.match(inbox, /const reopen = applySavedInbox\(\);\n    if \(reopen && !pendingUnreadAccount && warmupState\.inbox\.openThreadKey === null\) openWarmupThread\(reopen\.accountId, reopen\.threadKey\);/);
+  assert.match(inbox, /const reopen = applySavedInbox\(\);\n      if \(reopen && !pendingUnreadAccount && warmupState\.inbox\.openThreadKey === null\) openWarmupThread\(reopen\.accountId, reopen\.threadKey\);/);
   const input = inbox.slice(inbox.indexOf('getElementById("warmupInboxReplyText")?.addEventListener("input"'));
   assert.match(input.slice(0, 500), /persistInbox\(\)/);
   assert.match(inbox, /saved\.scope && saved\.scope !== getCacheScope\(\)/);

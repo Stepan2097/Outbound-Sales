@@ -1238,7 +1238,7 @@ export const WARMUP_KIND_LABEL = {
  * open conversation, no selection.
  */
 const WARMUP_REMEMBERED = ["config", "dashboard", "profiles", "strategy", "folders", "foldersReady", "campaigns", "campaignsReady", "campaignsError", "selectedCampaignId", "unreadReplies"];
-const WARMUP_INBOX_REMEMBERED = ["threads", "accounts", "unread", "sync", "ready", "available", "error"];
+const WARMUP_INBOX_REMEMBERED = ["threads", "accounts", "unread", "aiLabels", "sync", "ready", "available", "error"];
 
 function rememberWarmup() {
   if (warmupState.error) return;

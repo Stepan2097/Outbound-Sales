@@ -238,7 +238,12 @@ async function loadSplit(folderId) {
     leadsState.splitTones = answer.verification || null;
     checks.set(folderId, { ...checks.get(folderId), split: leadsState.split, splitTones: leadsState.splitTones });
     renderLeads(["tools", "check"]);
-  } catch { /* The split is extra: the page works without it. */ }
+  } catch {
+    // The split is extra: the page works without it, and gives its place back.
+    if (leadsState.view !== `crm:${folderId}` || leadsState.split) return;
+    leadsState.splitFailed = true;
+    renderLeads(["check"]);
+  }
 }
 
 const pageTurn = answerTurn();
@@ -385,7 +390,7 @@ function sideHtml() {
 }
 
 function chipsHtml(counts, scope = "") {
-  if (!counts) return leadsState.page ? "" : '<div class="leads-chips" aria-label="Верифікація адрес"><span class="leads-chip"><i class="leads-dot is-none"></i>—</span></div>';
+  if (!counts) return leadsState.page ? "" : '<div class="leads-chips is-waiting" aria-label="Верифікація адрес"><span class="leads-chip"><i class="leads-dot is-none"></i>—</span></div>';
   return `${scope === "page" ? '<span class="leads-crm-note">перевірка адрес на цій сторінці:</span>' : ""}<div class="leads-chips" aria-label="Верифікація адрес">${["valid", "risky", "invalid", "unknown", "none"].filter((tone) => counts[tone]).map((tone) => `<span class="leads-chip" data-tip="${escapeAttr(TONE_HINT[tone])}" aria-label="${escapeAttr(`${counts[tone]}: ${TONE_HINT[tone]}`)}" tabindex="0"><i class="leads-dot is-${tone}"></i>${counts[tone]}</span>`).join("")}</div>`;
 }
 
@@ -516,7 +521,12 @@ function toolsHtml() {
 /** Рядок перевірки — у своєму сталому місці над таблицею. */
 function checkPaneHtml() {
   const crmFolder = openFolder();
-  return crmFolder ? `<div class="leads-toolbar leads-check">${checkHtml(crmFolder)}</div>` : "";
+  // Списків ще нема чи зараз відкриється перша папка CRM: місце її перевірки стоїть одразу.
+  const soon = !leadsState.view && (!leadsState.meta || (!leadsState.meta.lists.length && (leadsState.meta.crmFolders || []).some((row) => row.withEmail > 0)));
+  if (!crmFolder) return soon ? '<div class="leads-toolbar leads-check is-waiting"></div>' : "";
+  // Розклад за провайдерами рахується на сервері кілька секунд: його місце стоїть, доки він не прийде.
+  const waiting = !leadsState.split && !leadsState.splitFailed && leadsState.check?.run?.state !== "running";
+  return `<div class="leads-toolbar leads-check${waiting ? " is-waiting" : ""}">${checkHtml(crmFolder)}</div>`;
 }
 
 /** Вставка лідів і підсумок останньої дії. */
@@ -753,7 +763,7 @@ async function act(work) {
 
 /** Стан іншої папки: бачене раніше — одразу, решта порожня, щоб чужі рядки не стояли під новою назвою. */
 function openView(view) {
-  Object.assign(leadsState, { view, viewName: "", card: null, spot: null, offset: 0, adding: false, renaming: false, notice: "", error: "", page: null, pageAt: "", pageError: "", allInFolder: false, check: null, checkError: "", provider: "", split: null, splitTones: null });
+  Object.assign(leadsState, { view, viewName: "", card: null, spot: null, offset: 0, adding: false, renaming: false, notice: "", error: "", page: null, pageAt: "", pageError: "", allInFolder: false, check: null, checkError: "", provider: "", split: null, splitFailed: false, splitTones: null });
   leadsState.selected.clear();
   if (view.startsWith("crm:")) Object.assign(leadsState, checks.get(view.slice(4)));
   const kept = pages.get(pageAddress());

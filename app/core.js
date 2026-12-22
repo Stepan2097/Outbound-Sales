@@ -297,7 +297,7 @@ const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
  */
 async function warmScreens() {
   const epoch = getCacheEpoch();
-  await pause(4000);
+  await pause(2000);
   for (const [view, list] of [...screenHooks]) {
     for (const hooks of list) {
       if (!hooks.warm || view === shownView) continue;
@@ -307,7 +307,7 @@ async function warmScreens() {
         if (epoch !== getCacheEpoch() || document.visibilityState === "hidden") return;
         if (staleServed.has(path) || recallRead(path) !== undefined) continue;
         try { rememberRead(path, await api(path)); } catch { /* екран прочитає сам, коли відкриють */ }
-        await pause(300);
+        await pause(100);
       }
     }
   }

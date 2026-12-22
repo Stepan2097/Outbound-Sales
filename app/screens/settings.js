@@ -17,8 +17,9 @@ import {
 } from "../core.js";
 import { getCacheEpoch, onCacheReset, recallScreen, rememberScreen } from "../cache.js";
 import { segmentedHtml } from "../controls.js";
+import { renderAccountAssignments } from "../account-assign.js";
 
-onScreen("account", { open: () => void loadSettingsScreen(), fresh: () => loadAssignments({ refresh: true }), render: () => renderAccount() });
+onScreen("account", { open: () => void loadSettingsScreen(), fresh: () => loadAssignments({ refresh: true }), render: () => renderAccount(), warm: () => (authState?.user?.role === "admin" ? ["/api/accounts/assignments"] : []) });
 
 /**
  * База користувачів одна — та, що в CRM.
@@ -91,7 +92,7 @@ export function renderAccount() {
 
 /** Акаунти читаються, коли відкрито «Налаштування», а не з кожним малюванням будь-якого екрана. */
 function loadAssignments(options) {
-  void import("../account-assign.js").then(({ renderAccountAssignments }) => renderAccountAssignments(authState?.user, options)).catch(() => {});
+  void renderAccountAssignments(authState?.user, options);
 }
 
 function teamRowHtml(person, selfEmail) {
