@@ -41,7 +41,9 @@ test("сервер: лідген бачить лише свої акаунти, 
 
 test("прогрів: Розмови, Прогрів, список акаунтів і вибір акаунта для запиту фільтруються за seesAccount", () => {
   const api = read("warmup/api.mjs");
-  assert.match(api, /const held = \(await listThreads\(\{ accountId \}\)\)\.filter\(\(thread\) => sees\(thread\.accountId\)\);/);
+  assert.match(api, /const held = view\.threads\.filter\(\(thread\) => sees\(thread\.accountId\)\);/);
+  // Готовий список спільний для всіх, тож чиї акаунти — вирішується вже на відповіді кожному.
+  assert.match(api, /const accounts = view\.accounts\.filter\(\(account\) => sees\(account\.id\)\);/);
   assert.match(api, /\.filter\(\(profile\) => \(seesAccount \? Boolean\(profile\.account && sees\(profile\.account\.id\)\) : true\)\)/);
   assert.match(api, /\.order\("created_at", \{ ascending: false \}\)\.rows\(\)\)\.filter\(\(row\) => sees\(row\.id\)\);/);
   assert.match(api, /\.neq\("status", "excluded"\)\.rows\(\)\)\.filter\(\(account\) => sees\(account\.id\)\);/);

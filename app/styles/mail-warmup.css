@@ -509,7 +509,7 @@
 .warmup-mail-history th {
   position: sticky;
   top: 0;
-  background: var(--surface-strong);
+  background: var(--surface-pop);
   color: var(--muted);
   font-size: 11px;
   text-transform: uppercase;

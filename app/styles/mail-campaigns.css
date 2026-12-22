@@ -299,7 +299,7 @@
   padding: 6px;
   border: 1px solid var(--line);
   border-radius: 10px;
-  background: var(--surface);
+  background: var(--surface-pop);
   box-shadow: var(--shadow);
 }
 
@@ -419,7 +419,7 @@
   overflow: auto;
   border: 1px solid var(--line);
   border-radius: 16px;
-  background: var(--surface);
+  background: var(--surface-pop);
   box-shadow: var(--shadow);
   transform: translate(-50%, -50%);
 }
@@ -655,7 +655,7 @@
   padding: 26px 18px 16px;
   border: 1px solid var(--line);
   border-radius: 14px;
-  background: var(--surface);
+  background: var(--surface-pop);
   box-shadow: var(--shadow);
 }
 
@@ -755,7 +755,7 @@
   padding: 8px;
   border: 1px solid var(--line);
   border-radius: 12px;
-  background: var(--surface);
+  background: var(--surface-pop);
   box-shadow: var(--shadow);
 }
 
@@ -1585,7 +1585,7 @@ div.mc-subject {
   padding: 8px 10px;
   border: 1px solid var(--line);
   border-radius: 8px;
-  background: var(--surface-strong);
+  background: var(--surface-pop);
   color: var(--ink);
   font-size: 12px;
   line-height: 1.5;

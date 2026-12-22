@@ -35,7 +35,7 @@ import { checkEmail } from "./contacts/email-check.mjs";
 import { contactEmails, crmPatch } from "./contacts/enrich-crm.mjs";
 import { logAdminAction } from "./esp/access.mjs";
 import { knowledgeExcerptsForPrompt, knowledgeFilesForProduct, loadKnowledgeLibrary } from "./knowledge/library.mjs";
-import { handleWarmupApi } from "./warmup/api.mjs";
+import { handleWarmupApi, warmAnswers } from "./warmup/api.mjs";
 import { loadAccount, loginIdentities } from "./warmup/store.mjs";
 import { networkStore } from "./warmup/network.mjs";
 import { adoptNetwork, networkFolderName } from "./warmup/network-contacts.mjs";
@@ -76,8 +76,8 @@ import { createFileOnceSync, writeFileAtomic } from "./state/atomic-write.mjs";
 import { checkBootstrapToken } from "./state/bootstrap-token.mjs";
 import { noteStateWriteFailure, noteStateWriteOk, stateWriteAlert, stateWriteHealth } from "./state/write-health.mjs";
 import { startScheduler } from "./warmup/scheduler.mjs";
-import { serveStaticFile } from "./state/static-files.mjs";
-import { cachedAnswer, noteWrite } from "./state/answer-cache.mjs";
+import { serveStaticFile, warmStatic } from "./state/static-files.mjs";
+import { cachedAnswer, forgetAnswers, noteWrite } from "./state/answer-cache.mjs";
 import { CLIENTS, TOKEN_PREFIX, ensureClientTokens, issueToken, publicToken, revokeToken, rotateClientToken, tokenRow } from "./state/access-tokens.mjs";
 import { logMcp, readMcpLog, useMcpLog } from "./state/mcp-log.mjs";
 import { CHANNELS as RULE_CHANNELS, effectiveRules, emptyRules, saveRules } from "./state/writing-rules.mjs";
@@ -806,7 +806,9 @@ const SLOW_REQUEST_MS = Number(process.env.SLOW_REQUEST_MS || 700);
 // Чернетки від моделі теж не зміна (Павло 11.12: «сторінка Workspace довго завантажується після перезавантаження»):
 // Workspace сам просить чернетку для першої розмови щоразу, як відкривається, і цей POST викидав кеш усіх
 // екранів, тож список розмов складався заново, до 3 с.
-const NOT_A_CHANGE = new Set(["/api/account/heartbeat", "/api/today/translate", "/api/auth/status", "/api/today/draft", "/api/warmup/first-messages/draft"]);
+const NOT_A_CHANGE = new Set(["/api/account/heartbeat", "/api/today/translate", "/api/auth/status", "/api/today/draft", "/api/warmup/first-messages/draft", "/api/warmup/sync"]);
+// When somebody last asked for anything: the slow shared answers are kept warm only while people work.
+let lastPersonAt = 0;
 
 // Список запитів порталу для MCP-інструмента portal_routes: читається з коду маршрутів один раз.
 let portalRouteList = null;
@@ -835,6 +837,7 @@ const server = createServer(async (request, response) => {
     const path = String(request.url || "").split("?")[0];
     if (!["GET", "HEAD", "OPTIONS"].includes(request.method) && path.startsWith("/api/")
       && !path.startsWith("/api/warmup/agent") && !NOT_A_CHANGE.has(path)) noteWrite();
+    if (path.startsWith("/api/") && !path.startsWith("/api/warmup/agent") && path !== "/api/health") lastPersonAt = Date.now();
     const ms = Math.round(performance.now() - startedAt);
     if (ms >= SLOW_REQUEST_MS && String(request.url || "").startsWith("/api/")) {
       console.log(`[slow] ${request.method} ${String(request.url).split("?")[0]} ${response.statusCode} ${ms}ms`);
@@ -1026,6 +1029,8 @@ server.listen(port, listenHost, () => {
     read: () => state.accountLeadgens || {},
     async write(value) {
       state.accountLeadgens = value;
+      // Назва акаунта «Ім'я · лідген» стоїть у готовому списку розмов.
+      forgetAnswers("inbox-view|");
       await writePersistentWorkspaceState();
     }
   });
@@ -1099,6 +1104,7 @@ server.listen(port, listenHost, () => {
   startReplyLabeler({ classify: classifyReply });
   if (process.env.REPLY_LABELS !== "off" && warmupAnty.configured() && warmupCrm.configured()) inboxLabels.start();
   startPingReconciler();
+  keepWarm();
   // ESP 15: the daily DNS and blocklist watch. Asked hourly, runs once a day
   // (the journal remembers); the first look is a few minutes after start, so a
   // restart is not a burst of DNS queries. ESP_MONITOR=off turns it off.
@@ -5918,10 +5924,7 @@ async function authenticateApiRequest(request, response, options = {}) {
 
   if (!user && refreshToken) {
     try {
-      const session = await supabaseAuthRequest("token?grant_type=refresh_token", {
-        method: "POST",
-        body: { refresh_token: refreshToken }
-      });
+      const session = await refreshedSession(refreshToken);
       accessToken = session.access_token;
       user = session.user || await verifySupabaseAccessToken(accessToken);
       cacheAuthSession(accessToken, user);
@@ -5952,6 +5955,19 @@ async function authenticateApiRequest(request, response, options = {}) {
     return null;
   }
   return { user, profile, accessToken };
+}
+
+// A page opens with several reads at once. When the hour's token has run out they all bring the same
+// refresh token, which is good for one exchange: they share it, and nobody is signed out by the race.
+const refreshFlights = new Map();
+function refreshedSession(refreshToken) {
+  const key = createHash("sha256").update(refreshToken).digest("hex");
+  if (!refreshFlights.has(key)) {
+    const flight = supabaseAuthRequest("token?grant_type=refresh_token", { method: "POST", body: { refresh_token: refreshToken } });
+    refreshFlights.set(key, flight);
+    flight.then(() => setTimeout(() => refreshFlights.delete(key), 20_000).unref(), () => refreshFlights.delete(key));
+  }
+  return refreshFlights.get(key);
 }
 
 async function verifySupabaseAccessToken(accessToken) {
@@ -6846,6 +6862,23 @@ async function updateSupabasePassword(accessToken, passwordValue) {
   if (!accessToken) throw apiError("Посилання для скидання пароля відсутнє або протерміноване.", 401);
   if (password.length < 10) throw apiError("Пароль має містити щонайменше 10 символів.");
   await supabaseAuthRequest("user", { method: "PUT", bearer: accessToken, body: { password } });
+}
+
+/**
+ * What every screen waits for is made before it is asked (Павло 22.12: «всі сторінки довго прогружаються»):
+ * the page's files compressed, the list of CRM users — a request of its own once a minute, paid by whoever
+ * came first — and the conversations and accounts, 2–4 s each to put together.
+ */
+function keepWarm() {
+  const quietly = (work) => void Promise.resolve().then(work).catch(() => {});
+  quietly(() => warmStatic(appRoot, contentType));
+  // A run started by the tests has no CRM to ask and counts its requests.
+  if (port === 0) return;
+  // Names first: an answer made before them would keep «login · лідген» (таск 6f6b200a).
+  const warm = async () => { await accountNamesReady(); await warmAnswers(); };
+  quietly(warm);
+  setInterval(() => quietly(() => crmProfilesByEmail({ maxAgeMs: 0 })), Math.max(15_000, crmProfileCacheMs - 15_000)).unref();
+  setInterval(() => { if (Date.now() - lastPersonAt < 30 * 60_000) quietly(warm); }, 60_000).unref();
 }
 
 async function serveStatic(request, response, pathname) {

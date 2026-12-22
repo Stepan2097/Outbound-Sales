@@ -74,7 +74,7 @@
   padding: 4px;
   border: 1px solid var(--line);
   border-radius: 10px;
-  background: var(--surface-strong);
+  background: var(--surface-pop);
   box-shadow: 0 12px 32px color-mix(in srgb, var(--shade) 45%, transparent);
   display: none;
 }

@@ -8,6 +8,7 @@
 // запрошення й повідомлення обома боками (прогрів, через контакт CRM з цією
 // адресою). Відкриттів і кліків немає.
 
+import { segmentedHtml } from "../controls.js";
 import { HISTORY_EVENT_LABEL, api, escapeAttr, escapeHtml, keepScroll, onScreen, refreshIcons } from "../core.js";
 import { showPrivacyFor } from "../screens/esp-privacy.js";
 
@@ -463,8 +464,8 @@ function cardHtml() {
           <textarea name="text" rows="2" placeholder="Нотатка про людину: дзвінок, домовленість, що врахувати">${escapeHtml(leadsState.noteText)}</textarea>
           <button type="submit" class="primary-button"><i data-lucide="sticky-note"></i><span>Додати нотатку</span></button>
         </form>
-        <div class="leads-tabs" role="tablist">
-          ${[["all", "Усе"], ["email", "Листи"], ["linkedin", "LinkedIn"], ["note", "Нотатки"]].map(([key, text]) => `<button type="button" role="tab" aria-selected="${card.tab === key}" data-leads-tab="${key}">${text} (${counts[key]})</button>`).join("")}
+        <div class="leads-tabs">
+          ${segmentedHtml([["all", "Усе"], ["email", "Листи"], ["linkedin", "LinkedIn"], ["note", "Нотатки"]].map(([key, text]) => [key, text, String(counts[key])]), card.tab, "data-leads-tab", { tabs: true, label: "Що показати" })}
           <button type="button" class="icon-button" data-leads-reload aria-label="Оновити" title="Оновити"><i data-lucide="refresh-cw"></i></button>
         </div>
         ${leadsState.notice ? `<p class="esp-notice">${escapeHtml(leadsState.notice)}</p>` : ""}

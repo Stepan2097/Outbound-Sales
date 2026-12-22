@@ -1324,6 +1324,7 @@ export async function markRead(accountId, threadKey) {
 /** Своя зміна розмов: наступний погляд на список уже з нею, а не зі старого кешу. */
 function forgetThreadList() {
   forgetAnswers("threads|");
+  forgetAnswers("inbox-view|");
 }
 
 // -- reading ----------------------------------------------------------------
@@ -1651,7 +1652,7 @@ export async function syncSummary(accountIds) {
 // home screen, the inbox and the queue each asked for it, and each time it was thousands of
 // events re-read and re-folded — 2 s a screen change (17.11). A person marking a thread read is a
 // write request and gets a fresh list; a message the agent brought makes the kept one stale.
-function threadList(accountId) {
+function threadList(accountId, { wait = false } = {}) {
   // Чужі записи (чернетка, позначка в іншій картці) список не викидають, лише старять: він складається
   // 2–3 с. Свої зміни розмов (прочитано, прив'язка контакту) викидають його самі: forgetThreadList.
   return cachedAnswer(`threads|${accountId || "*"}`, async () => {
@@ -1659,7 +1660,7 @@ function threadList(accountId) {
     const threads = deriveThreads(events, { readMarks: read, syncedAt: synced, contactMarks: contacts });
     if (!accountId) latestList = { at: Date.now(), value: threads };
     return threads;
-  }, { everyWrite: false });
+  }, { everyWrite: false, wait });
 }
 
 // Останній складений список розмов усіх акаунтів і коли його складено. Розбір контактів бере його
@@ -1675,9 +1676,9 @@ export async function touchThreadList() {
   await threadList(null);
 }
 
-export async function listThreads({ accountId = null, unreadOnly = false } = {}) {
+export async function listThreads({ accountId = null, unreadOnly = false, wait = false } = {}) {
   // Copies: callers decorate the threads they get, the next caller must not see that.
-  const threads = structuredClone(await threadList(accountId));
+  const threads = structuredClone(await threadList(accountId, { wait }));
   return unreadOnly ? threads.filter((thread) => thread.unread) : threads;
 }
 

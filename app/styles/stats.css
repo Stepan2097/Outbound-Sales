@@ -44,7 +44,7 @@
 .stats-table .is-number { text-align: right; }
 .stats-table .stats-group { border-left: 1px solid var(--line); text-align: center; }
 .stats-table [data-tip], .stats-funnel-label[data-tip] { cursor: help; }
-.stats-tip { position: fixed; z-index: 60; max-width: 320px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface-strong); color: var(--ink); box-shadow: var(--shadow); font-size: 12px; line-height: 1.45; white-space: pre-line; pointer-events: none; }
+.stats-tip { position: fixed; z-index: 60; max-width: 320px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface-pop); color: var(--ink); box-shadow: var(--shadow); font-size: 12px; line-height: 1.45; white-space: pre-line; pointer-events: none; }
 .stats-tip[hidden] { display: none; }
 .stats-table .is-replied { color: var(--green); }
 .stats-table .is-total { font-weight: 700; }

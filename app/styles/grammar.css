@@ -216,7 +216,7 @@
   position: sticky;
   top: 0;
   z-index: 1;
-  background: var(--surface);
+  background: var(--surface-pop);
 }
 /* Рядок списку — заввишки зі свій вміст: кнопка має min-height, і без max-content сітка
    з висотою списку стискала рядки, а текст налазив на сусідні (Марко 21.10). */

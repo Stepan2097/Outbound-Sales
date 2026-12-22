@@ -9,6 +9,7 @@
 // /api/work/contact, triage/work-log.mjs; розмова — з /api/warmup/history і
 // /api/esp/contacts/timeline, як у картках лідів).
 
+import { segmentedHtml } from "../controls.js";
 import { api, escapeAttr, escapeHtml, keepScroll, onScreen, refreshIcons } from "../core.js";
 import { pathTracks } from "./work-path.js";
 // «Статистика» (23.10) — сусідній звіт; вантажиться разом зі «Звітом команди».
@@ -95,7 +96,7 @@ function toolbarHtml(data) {
       <option value="${escapeAttr(data.viewer)}" ${work.user === data.viewer ? "selected" : ""}>Моя</option>
       ${(data.users || []).filter((row) => row.user !== data.viewer).map((row) => `<option value="${escapeAttr(row.user)}" ${work.user === row.user ? "selected" : ""}>${escapeHtml(row.name || row.user)}</option>`).join("")}
     </select></label>` : "";
-  const periods = `<div class="work-periods" role="tablist" aria-label="Період">${[["day", "День"], ["week", "Тиждень"]].map(([key, label]) => `<button type="button" role="tab" aria-selected="${work.period === key}" class="${work.period === key ? "is-on" : ""}" data-work-period="${key}">${label}</button>`).join("")}</div>`;
+  const periods = segmentedHtml([["day", "День"], ["week", "Тиждень"]], work.period, "data-work-period", { tabs: true, label: "Період" });
   if (work.period === "week") {
     const report = work.report;
     const thisWeek = report && data?.today >= report.from && data?.today <= report.to;

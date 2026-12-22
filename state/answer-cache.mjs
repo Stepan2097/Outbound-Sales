@@ -25,8 +25,11 @@ export function noteWrite() {
  * at once and made again behind it. For the slow, shared ones (Павло 11.12: «сторінка Workspace довго
  * завантажується»: the conversation list took 2–3 s to make and every leadgen's draft or read mark threw it
  * away). The writes that do change such an answer drop it themselves with `forgetAnswers`.
+ *
+ * `wait: true` — a stale answer is not given, its remake is awaited: for an answer built into another kept
+ * one, which would otherwise be made fresh out of yesterday's part.
  */
-export async function cachedAnswer(key, make, { ttlMs = 20_000, staleMs = 10 * 60_000, everyWrite = true } = {}) {
+export async function cachedAnswer(key, make, { ttlMs = 20_000, staleMs = 10 * 60_000, everyWrite = true, wait = false } = {}) {
   // The test runner changes its fixtures without writing; there every answer is made.
   if (process.env.NODE_TEST_CONTEXT && !process.env.ANSWER_CACHE_IN_TESTS) return make();
   const kept = entries.get(key);
@@ -39,11 +42,12 @@ export async function cachedAnswer(key, make, { ttlMs = 20_000, staleMs = 10 * 6
     if (age < ttlMs && sameRequests && kept.tables === allTableWrites()) return kept.value;
     if (age < staleMs && !kept.promise) {
       if (!kept.refreshing) {
-        kept.refreshing = true;
         const requests = requestWrites;
-        Promise.resolve().then(make).then((value) => store(key, value, everyWrite ? requests : null), () => { kept.refreshing = false; });
+        kept.refreshing = Promise.resolve().then(make).then((value) => { store(key, value, everyWrite ? requests : null); return { value }; }, () => { kept.refreshing = null; return null; });
       }
-      return kept.value;
+      if (!wait) return kept.value;
+      const remade = await kept.refreshing;
+      if (remade) return remade.value;
     }
   }
   const requests = requestWrites;

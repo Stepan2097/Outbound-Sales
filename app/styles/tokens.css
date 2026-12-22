@@ -49,9 +49,15 @@
 
   /* ── Смислові імена: ними пишуть усі екрани ───────────────────────────── */
   --bg: var(--sm-ground);
-  --surface: var(--sm-sheet);
-  --surface-strong: var(--sm-raise);
+  /* Поверхні «Нових лідів» — на всіх екранах (Павло 22.12: «на сторінці "нові ліди" кращі кольори
+     використай їх»): панель — майже тло сторінки з тонкою рамкою, рядок і картка в ній — ледь світліші. */
+  --surface: color-mix(in srgb, var(--sm-ground) 84%, transparent);
+  --surface-strong: var(--sm-hair3);
   --surface-sunk: var(--sm-paper);
+  /* Суцільні: меню, вікна, підказки й липкі шапки, під якими щось рухається. */
+  --surface-pop: var(--sm-paper2);
+  --control: var(--sm-card);
+  --control-hover: var(--sm-raise);
   --ink: var(--sm-ink);
   --muted: var(--sm-ink2);
   --faint: var(--sm-ink3);

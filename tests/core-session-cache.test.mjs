@@ -10,16 +10,17 @@ function harness(fetch) {
   const invalidationOptions = [];
   let renders = 0;
   const openedScopes = [];
-  const main = loadMain(["staleFresh", "api", "state", "authState", "authMode", "bootApplication", "enterWorkspace", "refresh", "setAuthState"], {
+  const main = loadMain(["onlyOwnAccounts", "staleFresh", "api", "authState", "authMode", "SESSION_KEY", "SESSION_MS", "recallSession", "rememberSession", "bootApplication", "enterWorkspace", "setAuthState"], {
     fetch, getCacheEpoch: () => epoch,
     getCacheScope: () => scope,
     setCacheScope: (next) => { if (scope !== next) epoch += 1; scope = next; },
     loadScreens: async () => {},
-    invalidateReads: (prefix, options) => { invalidations += 1; invalidationOptions.push({ prefix, options }); }, invalidateScreens: () => {},
+    invalidateReads: (prefix, options) => { invalidations += 1; invalidationOptions.push({ prefix, options }); },
     showAuthGate: () => { gates += 1; epoch += 1; },
     document: { getElementById: () => ({ hidden: false }) },
     window: { location: { hash: "", origin: "https://workspace.example" } }, URLSearchParams,
     rememberedView: () => "contacts", linkedView: () => null, setView: () => openedScopes.push(scope),
+    renderSidebarUser: () => {},
     render: () => { renders += 1; }, startActivityHeartbeat: () => {}, enterHooks: [],
     // Повтор після 502 від проксі (таск de89bd49) чекає 1,5 і 3 с — у тестах одразу.
     setTimeout: (fn) => setTimeout(fn, 0)
@@ -39,7 +40,7 @@ test("boot establishes user/workspace cache scope before opening screens with on
       : { prospects: [] });
   });
   await h.get("bootApplication")();
-  assert.deepEqual(requests, ["/api/auth/status", "/api/state?lite=1"]);
+  assert.deepEqual(requests, ["/api/auth/status"]);
   assert.deepEqual(JSON.parse(h.openedScopes[0]), ["https://workspace.example", "w-1", "u-1", "seller"]);
   assert.equal(h.renders(), 1);
 });

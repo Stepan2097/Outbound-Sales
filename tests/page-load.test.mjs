@@ -1,0 +1,140 @@
+// Павло 22.12: «всі сторінки довго прогружаються… не повинно бути такого що сторінка на якій тільки текст
+// щоб вона довго завантажувалася». Перший текст на проді з'являвся через 9,8 с: 33 стилі, ланцюжок модулів
+// і чужі сервери шрифтів та іконок стояли перед ним.
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { createServer } from "node:http";
+import test from "node:test";
+import { fileURLToPath } from "node:url";
+import { brotliDecompressSync, gunzipSync } from "node:zlib";
+import { request as httpRequest } from "node:http";
+import { appRelease, pageModules, pageStyles, serveStaticFile, STYLES_BUNDLE } from "../state/static-files.mjs";
+import { loadMain } from "./app-main-excerpt.mjs";
+
+const appRoot = fileURLToPath(new URL("../app", import.meta.url));
+const type = (path) => path.endsWith(".css") ? "text/css; charset=utf-8" : path.endsWith(".js") ? "text/javascript; charset=utf-8" : path.endsWith(".html") ? "text/html; charset=utf-8" : "image/webp";
+
+async function withServer(work) {
+  const server = createServer(async (req, res) => { if (!await serveStaticFile(req, res, appRoot, req.url, type)) { res.writeHead(404); res.end(); } });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const port = server.address().port;
+  const get = (path, headers = {}) => new Promise((resolve, reject) => {
+    httpRequest({ host: "127.0.0.1", port, path, headers }, (res) => {
+      const parts = [];
+      res.on("data", (part) => parts.push(part));
+      res.on("end", () => resolve({ status: res.statusCode, headers: res.headers, body: Buffer.concat(parts) }));
+    }).on("error", reject).end();
+  });
+  try { return await work(get); } finally { server.closeAllConnections(); await new Promise((resolve) => server.close(resolve)); }
+}
+
+test("the page asks for one stylesheet and for every module at once, and nothing foreign holds it up", async () => {
+  await withServer(async (get) => {
+    const html = (await get("/")).body.toString();
+    const release = await appRelease(appRoot);
+    const own = [...html.matchAll(/<link rel="stylesheet" href="(\/[^"]+)"/g)].map((match) => match[1]);
+    assert.deepEqual(own, [`/r/${release}${STYLES_BUNDLE}`]);
+    const preloaded = [...html.matchAll(/<link rel="modulepreload" href="([^"]+)"/g)].map((match) => match[1]);
+    assert.deepEqual(preloaded.sort(), (await pageModules(appRoot)).map((path) => `/r/${release}${path}`).sort());
+    for (const path of ["/core.js", "/cache.js", "/controls.js", "/screens/today.js", "/screens/mail-leads.js"]) assert.ok(preloaded.includes(`/r/${release}${path}`), path);
+    for (const path of preloaded) assert.equal((await get(path)).status, 200, path);
+    const foreign = html.match(/<(?:link rel="stylesheet"|script)[^>]*(?:href|src)="https:[^>]*>/g) || [];
+    for (const tag of foreign) assert.match(tag, /media="print"|\sasync\s/, `блокує сторінку: ${tag}`);
+  });
+});
+
+test("the one stylesheet is every file of the page, in the page's order", async () => {
+  const styles = pageStyles(readFileSync(`${appRoot}/index.html`, "utf8"));
+  assert.ok(styles.length > 30);
+  assert.equal(styles[0], "/styles/tokens.css");
+  await withServer(async (get) => {
+    const css = (await get(STYLES_BUNDLE)).body.toString();
+    let at = -1;
+    for (const path of styles) {
+      const next = css.indexOf(`/* ${path} */`);
+      assert.ok(next > at, path);
+      at = next;
+      assert.ok(css.includes(readFileSync(`${appRoot}${path}`, "utf8")), path);
+    }
+    assert.doesNotMatch(css.replace(/\/\*[\s\S]*?\*\//g, ""), /@import|@charset/, "у зшитому файлі не спрацює");
+  });
+});
+
+test("every stylesheet closes what it opens: in one file an open block swallows every screen after it", () => {
+  // 22.12: esp.css кінчався без «}». Окремим файлом це не шкодило, у зшитому зникли сайдбар, меню й перемикачі.
+  for (const path of pageStyles(readFileSync(`${appRoot}/index.html`, "utf8"))) {
+    const css = readFileSync(`${appRoot}${path}`, "utf8").replace(/\/\*[\s\S]*?\*\//g, "").replace(/"[^"\n]*"|'[^'\n]*'/g, '""');
+    assert.ok(!css.includes("/*"), `${path}: незакритий коментар`);
+    let depth = 0;
+    for (const char of css) {
+      depth += char === "{" ? 1 : char === "}" ? -1 : 0;
+      assert.ok(depth >= 0, `${path}: зайва «}»`);
+    }
+    assert.equal(depth, 0, `${path}: незакритий блок`);
+  }
+});
+
+test("files travel compressed, the same bytes to every browser, and revalidate by the same tag", async () => {
+  await withServer(async (get) => {
+    const plain = (await get("/screens/today.js")).body;
+    const br = await get("/screens/today.js", { "accept-encoding": "gzip, br" });
+    assert.equal(br.headers["content-encoding"], "br");
+    assert.equal(Number(br.headers["content-length"]), br.body.length);
+    assert.ok(brotliDecompressSync(br.body).equals(plain));
+    assert.ok(br.body.length < plain.length / 3);
+    const gz = await get("/screens/today.js", { "accept-encoding": "gzip, br;q=0" });
+    assert.equal(gz.headers["content-encoding"], "gzip");
+    assert.ok(gunzipSync(gz.body).equals(plain));
+    assert.equal((await get("/screens/today.js", { "accept-encoding": "br", "if-none-match": br.headers.etag })).status, 304);
+    const image = await get("/brand-outbound.webp", { "accept-encoding": "br" });
+    assert.equal(image.headers["content-encoding"], undefined);
+  });
+});
+
+function boot({ saved = null, answers }) {
+  let scope = "";
+  const log = [];
+  const store = new Map(saved ? [["outbound:session:v1", JSON.stringify(saved)]] : []);
+  const main = loadMain(["onlyOwnAccounts", "staleFresh", "api", "authState", "authMode", "SESSION_KEY", "SESSION_MS", "recallSession", "rememberSession", "forgetSession", "bootApplication", "enterWorkspace", "setAuthState", "showAuthGate", "heartbeatTimer"], {
+    fetch: async (path) => { log.push(`ask ${path}`); return { ok: true, status: 200, json: answers }; },
+    getCacheEpoch: () => 0, getCacheScope: () => scope, setCacheScope: (next) => { scope = next; },
+    loadScreens: async () => {}, invalidateReads: () => {}, forgetScreens: () => {}, forgetReads: () => log.push("forget reads"),
+    document: { getElementById: (id) => ({ set hidden(value) { if (id === "appShell") log.push(value ? "close" : "enter"); } }) },
+    window: { location: { hash: "", origin: "https://w.example" }, clearInterval: () => {}, localStorage: { getItem: (key) => store.get(key) ?? null, setItem: (key, value) => store.set(key, value), removeItem: (key) => store.delete(key) } },
+    URLSearchParams, rememberedView: () => "contacts", linkedView: () => null, setView: () => log.push(`screen ${scope ? JSON.parse(scope)[2] : "?"}`),
+    render: () => {}, renderAuthForm: () => {}, renderSidebarUser: () => {}, refreshIcons: () => {}, startActivityHeartbeat: () => {}, enterHooks: []
+  });
+  return { run: () => main.get("bootApplication")(), log, store };
+}
+const person = (id) => ({ authenticated: true, workspaceId: "w", user: { id, role: "seller" } });
+
+test("somebody confirmed today is inside before the server answers, and enters once", async () => {
+  let release;
+  const gate = new Promise((resolve) => { release = resolve; });
+  const app = boot({ saved: { at: Date.now() - 60_000, auth: person("u-1") }, answers: async () => { await gate; return person("u-1"); } });
+  const running = app.run();
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.ok(app.log.includes("screen u-1"), "екран не чекає відповіді сервера");
+  release();
+  await running;
+  assert.equal(app.log.filter((line) => line.startsWith("screen")).length, 1);
+  assert.deepEqual(app.log.filter((line) => line.startsWith("ask")), ["ask /api/auth/status"]);
+});
+
+test("a «no» from the server closes the workspace and forgets who was here", async () => {
+  const app = boot({ saved: { at: Date.now(), auth: person("u-1") }, answers: async () => ({ authenticated: false }) });
+  await app.run();
+  assert.equal(app.log.at(-1) === "close" || app.log.includes("close"), true);
+  assert.ok(app.log.includes("forget reads"));
+  assert.equal(app.store.has("outbound:session:v1"), false);
+});
+
+test("another person on the same browser gets their own workspace; an old confirmation is not used", async () => {
+  const other = boot({ saved: { at: Date.now(), auth: person("u-1") }, answers: async () => person("u-2") });
+  await other.run();
+  assert.equal(other.log.filter((line) => line.startsWith("screen")).at(-1), "screen u-2");
+  const old = boot({ saved: { at: Date.now() - 13 * 3_600_000, auth: person("u-1") }, answers: async () => person("u-1") });
+  await old.run();
+  assert.ok(old.log.indexOf("ask /api/auth/status") < old.log.indexOf("screen u-1"));
+  assert.equal(JSON.stringify([...old.store.values()]).includes("oken"), false, "жодного токена в браузері");
+});

@@ -67,7 +67,7 @@ test('the page names its files by release; those URLs are immutable, an older re
   const release = await appRelease(root);
   assert.match(release, /^[0-9a-f]{12}$/);
   const page = await (await fetch(url + '/')).text();
-  assert.match(page, new RegExp(`href="/r/${release}/styles/a\\.css"`));
+  assert.match(page, new RegExp(`href="/r/${release}/styles/all\\.css"`));
   assert.match(page, new RegExp(`src="/r/${release}/main\\.js"`));
   assert.match(page, /href="\/api\/x"/);
   assert.match(page, /href="https:\/\/e\.com\/y\.js"/);

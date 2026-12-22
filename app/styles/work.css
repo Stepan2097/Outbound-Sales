@@ -673,17 +673,6 @@
 }
 
 /* «Звіт команди» (таск 3bc6830a): перемикач періоду, порівняння з минулим, тиждень по днях. */
-.work-periods {
-  display: inline-flex;
-  gap: 4px;
-}
-
-.work-periods button.is-on {
-  border-color: var(--accent);
-  background: var(--accent-weak);
-  color: var(--ink);
-}
-
 .work-stat em.work-delta {
   color: var(--muted);
   font-weight: 600;

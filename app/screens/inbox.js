@@ -6,6 +6,7 @@
 // with a way back. The conversation opens the person's card in «Контакти». The
 // unread count sits on the menu item.
 
+import { segmentedHtml } from "../controls.js";
 import {
   authState, escapeAttr, escapeHtml, onScreen, onWorkspaceEnter, refreshIcons, uaPlural
 } from "../core.js";
@@ -505,7 +506,7 @@ function warmupInboxLabelsHtml() {
 /** The three tabs over the list, each with how many of this account's conversations it holds. */
 function warmupInboxRepliedHtml() {
   const all = inboxThreadsOf(warmupInboxAccountId());
-  return `<div class="warmup-inbox-replied" role="tablist">${INBOX_REPLIED.map(([key, label]) => `<button type="button" role="tab" class="${inboxReplied === key ? "is-active" : ""}" aria-selected="${inboxReplied === key}" data-warmup-inbox-replied="${key}">${label} <b>${all.filter(repliedTest[key]).length}</b></button>`).join("")}</div>`;
+  return segmentedHtml(INBOX_REPLIED.map(([key, label]) => [key, label, String(all.filter(repliedTest[key]).length)]), inboxReplied, "data-warmup-inbox-replied", { tabs: true, label: "Хто відповів", className: "warmup-inbox-answered" });
 }
 
 /**

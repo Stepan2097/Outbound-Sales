@@ -310,7 +310,7 @@
 .today-filter-button svg { width: 16px; height: 16px; color: var(--accent); }
 .today-help-button { width: 30px; min-height: 30px; padding: 0; border-radius: 999px; color: var(--muted); font-weight: 700; }
 .today-help-button.active { border-color: var(--accent); color: var(--ink); }
-.today-filter-menu { position: absolute; top: calc(100% + 6px); left: 0; z-index: 20; display: grid; gap: 2px; width: min(380px, calc(100vw - 32px)); padding: var(--sp-2); border: 1px solid var(--line); border-radius: 12px; background: var(--surface-strong); box-shadow: 0 12px 30px color-mix(in srgb, var(--shade) 45%, transparent); }
+.today-filter-menu { position: absolute; top: calc(100% + 6px); left: 0; z-index: 20; display: grid; gap: 2px; width: min(380px, calc(100vw - 32px)); padding: var(--sp-2); border: 1px solid var(--line); border-radius: 12px; background: var(--surface-pop); box-shadow: 0 12px 30px color-mix(in srgb, var(--shade) 45%, transparent); }
 .today-filter-group { margin: var(--sp-2) var(--sp-2) 0; font-size: 10.5px; font-weight: 600; letter-spacing: 0.08em; text-transform: uppercase; color: var(--muted); }
 .today-filter-group:first-child { margin-top: 0; }
 .today-filter-item { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2px var(--sp-3); justify-items: start; width: 100%; min-height: 0; padding: var(--sp-2); border: 0; border-radius: 8px; background: transparent; text-align: left; white-space: normal; }
@@ -370,11 +370,11 @@
 .today-notlead > summary { display: inline-flex; align-items: center; gap: 4px; min-height: 32px; padding: 0 10px; border: 1px solid var(--line); border-radius: 8px; cursor: pointer; list-style: none; font-size: 13px; }
 .today-notlead > summary::-webkit-details-marker { display: none; }
 .today-notlead > summary svg { width: 14px; height: 14px; }
-.today-notlead-menu { position: absolute; bottom: calc(100% + 6px); left: 0; z-index: 20; display: grid; gap: 2px; min-width: 190px; padding: 6px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface-strong); box-shadow: 0 12px 30px color-mix(in srgb, var(--shade) 45%, transparent); }
+.today-notlead-menu { position: absolute; bottom: calc(100% + 6px); left: 0; z-index: 20; display: grid; gap: 2px; min-width: 190px; padding: 6px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface-pop); box-shadow: 0 12px 30px color-mix(in srgb, var(--shade) 45%, transparent); }
 .today-notlead-menu button { justify-content: flex-start; border: 0; background: transparent; text-align: left; }
 .today-backlog-bar .today-notlead-menu { top: calc(100% + 6px); bottom: auto; }
 
-.today-backlog-bar { position: sticky; top: 0; z-index: 2; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 6px 0; background: var(--surface); }
+.today-backlog-bar { position: sticky; top: 0; z-index: 2; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 6px 0; background: var(--surface-pop); }
 .today-backlog-picked { color: var(--muted); font-size: 12.5px; }
 .today-backlog-all { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; }
 .today-backlog-row { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 10px; align-items: start; padding: 8px 6px; border-radius: 8px; cursor: pointer; }

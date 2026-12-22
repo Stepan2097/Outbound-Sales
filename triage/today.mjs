@@ -1196,7 +1196,7 @@ export async function handleTodayApi({ request, response, url, sendJson, readJso
       return true;
     }
     if (request.method === "GET" && path === "/api/today/gate") {
-      sendJson(response, 200, await newContactsGate({ viewerId: viewer.id, email: viewer.email }));
+      sendJson(response, 200, await cachedAnswer(`gate|${viewer.id}|${viewer.email}`, () => newContactsGate({ viewerId: viewer.id, email: viewer.email })));
       return true;
     }
     // Налаштування «нові контакти, коли є розмови» — по кожному лідгену (Налаштування → Команда).

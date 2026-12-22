@@ -551,28 +551,6 @@
   gap: 8px;
 }
 
-.wa-people-filters {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 4px;
-}
-
-.wa-people-filters button {
-  border-color: transparent;
-  background: transparent;
-  color: var(--muted);
-}
-
-.wa-people-filters button b {
-  margin-left: 4px;
-  font-weight: 600;
-}
-
-.wa-people-filters button.is-active {
-  background: var(--accent-weak);
-  color: var(--accent);
-}
-
 .wa-people-search {
   display: flex;
   align-items: center;

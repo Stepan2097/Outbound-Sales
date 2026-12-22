@@ -75,3 +75,21 @@ test("перемикачі малює лише app/controls.js", async () => {
   assert.match(group, /<button type="button" class="is-on" data-scope="all" aria-pressed="true">Усі<small>команда<\/small><\/button>/);
   assert.match(segmentedHtml([["a", "A"]], "a", "data-t", { tabs: true }), /role="tablist".*role="tab" aria-selected="true"/);
 });
+
+test("вибір одного з кількох — теж лише segmentedHtml: жоден екран не верстає власних вкладок із data-…", () => {
+  for (const [file, name] of [["work.js", "data-work-period"], ["mail-leads.js", "data-leads-tab"], ["inbox.js", "data-warmup-inbox-replied"], ["warmup-accounts.js", "data-warmup-people-filter"]]) {
+    const source = readFileSync(new URL(`../app/screens/${file}`, import.meta.url), "utf8");
+    assert.match(source, new RegExp(`segmentedHtml\\([\\s\\S]{0,420}"${name}"`), file);
+    assert.doesNotMatch(source, new RegExp(`<button[^>]*${name}=`), file);
+  }
+});
+
+test("панелі всіх екранів — кольором «Нових лідів»; меню й вікна суцільні (Павло 22.12)", () => {
+  const css = (name) => readFileSync(new URL(`../app/styles/${name}.css`, import.meta.url), "utf8");
+  assert.match(css("tokens"), /--surface: color-mix\(in srgb, var\(--sm-ground\) \d+%, transparent\);/);
+  assert.match(css("tokens"), /--surface-pop: var\(--sm-paper2\);/);
+  for (const [name, selector] of [["dropdown", ".dd-menu"], ["contacts", ".folder-picker-menu"], ["home-triage", ".triage-picker-menu"], ["mail-campaigns", ".mc-modal"], ["base", "dialog"], ["stats", ".stats-tip"]]) {
+    const rules = css(name).split("}").filter((rule) => rule.split("{")[0].trim().endsWith(selector));
+    assert.ok(rules.some((rule) => /background: var\(--surface-pop\)/.test(rule)), selector);
+  }
+});

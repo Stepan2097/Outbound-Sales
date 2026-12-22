@@ -3,7 +3,7 @@ import { FOREIGN_ACCOUNT_WRITE } from "./account-owner.mjs";
 import { LABELS as INBOX_LABELS, LABEL_ORDER as INBOX_LABEL_ORDER } from "./inbox-labels.mjs";
 import { scenarioForPrompt } from "./scenarios.mjs";
 import { diagnoseScreen, explainFailure } from "./diagnose.mjs";
-import { cachedAnswer } from "../state/answer-cache.mjs";
+import { cachedAnswer, forgetAnswers } from "../state/answer-cache.mjs";
 import { LIVE_ACCOUNT_STATUSES, withAccountQuota } from "./store.mjs";
 import { applyResolved, profilesToResolve } from "./profile-resolve.mjs";
 import { connectCeiling, lastWarnings, requestHealth, weeklyAllowance, weeklyConnectAllowance, weeklyConnectCounts } from "./weekly.mjs";
@@ -918,6 +918,199 @@ async function enrichCampaigns(campaigns) {
  * or entered by a person — and it starts with that first name, the screen says
  * the full one (власник 19.10: «іноді показує тільки імя людини без прізвища»).
  */
+/**
+ * Every Anty profile with its warm-up joined on, the same for everybody: eleven reads and a second or two,
+ * so it is kept between requests; the route filters it for whoever asked.
+ */
+function profilesView() {
+  return cachedAnswer("warmup/profiles", async () => {
+    const teamId = antyTeamId();
+    let query = anty.from("anty_browser_profiles")
+      .select("id,name,status,start_page,tags,proxy,last_launched_at,created_by_name,created_by_email")
+      .eq("is_deleted", false);
+    if (teamId) query = query.eq("team_id", teamId);
+    const profileRows = await query.order("name").rows();
+
+    // Every account with its newest session embedded: PostgREST applies the
+    // limit per parent row, so this stays one round trip however many
+    // sessions there are.
+    const linked = await anty.from("wl_accounts")
+      .select("id,profile_remote_id,status,health,health_note,wl_sessions(started_at,ended_at)")
+      .order("started_at", { ascending: false, foreignTable: "wl_sessions" })
+      .limit(1, { foreignTable: "wl_sessions" })
+      .rows();
+
+    // One query for every run rather than one per profile: the list is the
+    // screen people keep open, and it should not cost 22 round trips to draw.
+    const runs = await anty.from("wl_runs")
+      .select("account_id,state,paused_until,started_at,paused_days,strategy_snapshot")
+      .in("state", ["running", "paused", "completed"])
+      .order("started_at", { ascending: false })
+      .rows();
+
+    const runByAccount = new Map();
+    for (const run of runs) if (!runByAccount.has(run.account_id)) runByAccount.set(run.account_id, run);
+
+    const todayIso = today();
+    const dayRows = await anty.from("wl_day_actions").select("account_id,on_date,kind,quota,done").rows();
+    const weeklyByAccount = await weeklyConnectCounts(linked.map((account) => account.id), todayIso);
+    const warningsByAccount = await lastWarnings(linked.map((account) => account.id), todayIso).catch(() => new Map());
+    const connectionsByAccount = new Map();
+    const outstandingByAccount = new Map();
+    const hasDayRow = new Set();
+    for (const row of dayRows) {
+      if (row.on_date === todayIso) hasDayRow.add(row.account_id);
+      if (row.kind === "connect") {
+        const sum = connectionsByAccount.get(row.account_id) || { today: 0, total: 0 };
+        sum.total += row.done ?? 0;
+        if (row.on_date === todayIso) sum.today += row.done ?? 0;
+        connectionsByAccount.set(row.account_id, sum);
+      }
+      if (row.on_date === todayIso && (row.done ?? 0) < (row.quota ?? 0)) {
+        outstandingByAccount.set(row.account_id, true);
+      }
+    }
+
+    const outreachRows = await anty.from("wl_outreach").select("account_id,status").rows();
+    const outreachByAccount = new Map();
+    const statusesByAccount = new Map();
+    for (const row of outreachRows) {
+      outreachByAccount.set(row.account_id, (outreachByAccount.get(row.account_id) ?? 0) + 1);
+      if (!statusesByAccount.has(row.account_id)) statusesByAccount.set(row.account_id, []);
+      statusesByAccount.get(row.account_id).push(row.status);
+    }
+
+    // Who each browser is actually signed in as — one query for the whole
+    // list, the same rule everything else on this endpoint follows.
+    const identityByAccount = await loginIdentities();
+    // Why each paused account is paused — only those, so an ordinary morning
+    // costs nothing extra.
+    const pausedIds = linked
+      .filter((account) => { const run = runByAccount.get(account.id); return run?.paused_until && run.paused_until >= todayIso; })
+      .map((account) => account.id);
+    const warningByAccount = await latestWarnings(pausedIds);
+    const invitesOffSet = await invitesOffIds(linked.map((account) => account.id)).catch(() => new Set());
+    const agentOffMap = await agentOffSince(linked.map((account) => account.id)).catch(() => new Map());
+    const syncedMap = await lastSyncedByAccount(linked.map((account) => account.id)).catch(() => new Map());
+
+    const byProfile = new Map(linked.map((account) => [account.profile_remote_id, account]));
+
+    const describe = (row) => {
+      const account = byProfile.get(row.id) || null;
+      const run = account ? runByAccount.get(account.id) || null : null;
+      const last = account?.wl_sessions?.[0] || null;
+      const paused = Boolean(account && run?.paused_until && run.paused_until >= todayIso);
+      const cause = paused ? pauseCause(warningByAccount.get(account.id)) : null;
+      const status = deriveStatus(account, run, todayIso, cause);
+      // The day the account is on, so the list's Day column has something to
+      // put there. Read from the run's own snapshot, which is what the detail
+      // panel reads too — two ways of counting the day is two answers.
+      const day = run && run.state !== "stopped"
+        ? { day: runDay(run), totalDays: totalDays(run.strategy_snapshot) }
+        : null;
+      return {
+        id: row.id,
+        name: row.name,
+        platform: platformOf(row),
+        // Anty's own tags on the profile («живий», «Ban») — shown and edited in the table.
+        tags: userTags(row.tags),
+        startPage: row.start_page,
+        proxy: row.proxy?.host ? proxyString(row.proxy) : null,
+        lastLaunchedAt: row.last_launched_at,
+        owner: row.created_by_name?.trim() || row.created_by_email || null,
+        ownerEmail: row.created_by_email,
+        account: account ? { id: account.id, status: account.status, phase: phaseOf(account, run) } : null,
+        // The profile's label is what somebody typed in Anty; this is the
+        // person LinkedIn thinks is signed in. They are rarely the same string.
+        identity: account ? identityByAccount.get(account.id) ?? null : null,
+        // Past the last phase the day keeps counting, with no "of 14" to
+        // count towards: working mode says itself in the status column.
+        day: day ? (day.day <= day.totalDays ? `${day.day}/${day.totalDays}` : String(day.day)) : null,
+        health: account?.health ?? "ok",
+        healthNote: account?.health_note ?? null,
+        status,
+        // Until when, and why: «Ліміт LinkedIn · до 11.10» rather than a bare «На паузі».
+        pause: paused ? { until: run.paused_until, cause } : null,
+        isRunningNow: row.status === "running",
+        // Синхронізацію повідомлень вимкнено — людина пише сама (25.11), і з якого часу.
+        agentOff: account && agentOffMap.has(account.id) ? { since: agentOffMap.get(account.id) } : null,
+        // Коли агент востаннє читав розмови (таск d06204ec): окремо від сесії прогріву.
+        inboxSyncedAt: account ? syncedMap.get(account.id) ?? null : null,
+        connections: {
+          ...(connectionsByAccount.get(account?.id ?? "") || { today: 0, total: 0 }),
+          // Switched off for this account (16.10): said in the column, with the switch.
+          off: Boolean(account && invitesOffSet.has(account.id)),
+          quota: account && invitesOffSet.has(account.id) ? 0 : connectCeiling(connectQuotaToday(account, run, todayIso),
+            connectionsByAccount.get(account?.id)?.today ?? 0, weeklyByAccount.get(account?.id) ?? 0,
+            warningsByAccount.get(account?.id)?.until ?? null, todayIso),
+          weekly: weeklyAllowance(weeklyByAccount.get(account?.id) ?? 0, todayIso),
+          startsDay: connectStartsDay(run),
+          // Як акаунт почувається (таск d6454259): частка прийнятих, скільки висить, останнє попередження.
+          health: account ? requestHealth(statusesByAccount.get(account.id), warningsByAccount.get(account.id)) : null
+        },
+        outreachTotal: outreachByAccount.get(account?.id ?? "") ?? 0,
+        lastSession: last
+          ? { startedAt: last.started_at, endedAt: last.ended_at, durationMin: durationMin(last.started_at, last.ended_at) }
+          : null,
+        // Only an account that is warming and not already open has a next
+        // session: promising "next at 14:20" for one that is off or blocked
+        // would be a commitment nobody is going to keep.
+        nextSession: account && (status === "warming" || status === "working") && row.status !== "running"
+          ? nextSession(account.id, {
+              // No day row yet means today has not been started at all, which
+              // is the most outstanding a day can be.
+              outstanding: outstandingByAccount.get(account.id) ?? !hasDayRow.has(account.id),
+              notBefore: heldUntil(account.id)
+            })
+          : null
+      };
+    };
+
+    const counts = { all: 0, excluded: 0 };
+    for (const row of profileRows) {
+      if (byProfile.get(row.id)?.status === "excluded") { counts.excluded += 1; continue; }
+      const name = platformOf(row);
+      counts[name] = (counts[name] ?? 0) + 1;
+      counts.all += 1;
+    }
+
+    // Every tag the team's profiles carry, for the editor's suggestions.
+    const knownTags = [...new Map(profileRows.flatMap((row) => userTags(row.tags)).map((tag) => [tag.toLowerCase(), tag])).values()]
+      .sort((left, right) => left.localeCompare(right, "uk"));
+    return { described: profileRows.map(describe), counts, knownTags };
+  });
+}
+
+async function inboxView(accountId = null) {
+  return cachedAnswer(`inbox-view|${accountId || "*"}`, async () => {
+    const [threads, accounts, identities] = await Promise.all([
+      listThreads({ accountId, wait: true }),
+      anty.from("wl_accounts").select("id,label,status,health,health_changed_at").rows(),
+      loginIdentities()
+    ]);
+    const labels = new Map(accounts.map((account) => [account.id, account.label]));
+    const [outreach, synced] = await Promise.all([outreachFor(threads), syncSummary(accounts.map((account) => account.id))]);
+    return {
+      accounts, identities, synced: synced.byAccount,
+      threads: await withFullNames(threads.map((thread) => describeThread(thread, { labels, identities, outreach })))
+    };
+  }, { everyWrite: false });
+}
+
+/** `syncSummary` for some of the accounts, out of what is already read. */
+function syncOf(byAccount, accountIds) {
+  const own = Object.fromEntries(accountIds.filter((id) => byAccount[id]).map((id) => [id, byAccount[id]]));
+  const times = Object.values(own).sort();
+  return { accountsTotal: accountIds.length, accountsSynced: times.length, lastSyncedAt: times.pop() || null, byAccount: own };
+}
+
+/** The slow shared answers, made before somebody asks (server.mjs, once a minute while people work). */
+export async function warmAnswers() {
+  if (!anty.configured()) return;
+  await inboxView();
+  await profilesView();
+}
+
 async function withFullNames(threads) {
   const short = threads.filter((thread) => thread.crmContactId && !/\s/.test(String(thread.participant?.name || "").trim()));
   const ids = [...new Set(short.map((thread) => String(thread.crmContactId)))];
@@ -1468,60 +1661,62 @@ export async function handleWarmupApi({ request, response, url, sendJson, readJs
 
     // ── overview ───────────────────────────────────────────────────────────
     if (method === "GET" && path === "/dashboard") {
-      const rows = await anty.from("wl_accounts").select("*").rows();
-      const accounts = await Promise.all(rows.map(describeAccount));
+      sendJson(response, 200, await cachedAnswer("warmup/dashboard", async () => {
+        const rows = await anty.from("wl_accounts").select("*").rows();
+        const accounts = await Promise.all(rows.map(describeAccount));
 
-      const totals = { total: accounts.length, warming: 0, working: 0, paused: 0, completed: 0, idle: 0 };
-      let plannedToday = 0;
-      let doneToday = 0;
-      const attention = [];
+        const totals = { total: accounts.length, warming: 0, working: 0, paused: 0, completed: 0, idle: 0 };
+        let plannedToday = 0;
+        let doneToday = 0;
+        const attention = [];
 
-      for (const account of accounts) {
-        const warmup = account.warmup;
-        if (!warmup) { totals.idle += 1; continue; }
-        if (warmup.state === "paused") {
-          totals.paused += 1;
-          attention.push({
-            id: account.id, label: account.label,
-            reason: warmup.pauseCause === "invite_limit"
-              ? `LinkedIn invitation limit — paused until ${warmup.pausedUntil}`
-              : `Paused after a warning until ${warmup.pausedUntil}`
-          });
-          continue;
+        for (const account of accounts) {
+          const warmup = account.warmup;
+          if (!warmup) { totals.idle += 1; continue; }
+          if (warmup.state === "paused") {
+            totals.paused += 1;
+            attention.push({
+              id: account.id, label: account.label,
+              reason: warmup.pauseCause === "invite_limit"
+                ? `LinkedIn invitation limit — paused until ${warmup.pausedUntil}`
+                : `Paused after a warning until ${warmup.pausedUntil}`
+            });
+            continue;
+          }
+          if (warmup.finished) {
+            totals.completed += 1;
+            attention.push({ id: account.id, label: account.label, reason: "Warm-up finished — nothing planned after the last phase" });
+            continue;
+          }
+          // Working mode is counted apart from warming but planned the same way:
+          // its views, likes and requests are today's work like anybody's.
+          if (warmup.working) totals.working += 1;
+          else totals.warming += 1;
+          for (const kind of Object.keys(warmup.quotas)) {
+            plannedToday += warmup.quotas[kind];
+            doneToday += Math.min(warmup.done[kind], warmup.quotas[kind]);
+          }
+          if (!account.profileRemoteId) {
+            attention.push({ id: account.id, label: account.label, reason: "No Anty profile linked" });
+          }
         }
-        if (warmup.finished) {
-          totals.completed += 1;
-          attention.push({ id: account.id, label: account.label, reason: "Warm-up finished — nothing planned after the last phase" });
-          continue;
-        }
-        // Working mode is counted apart from warming but planned the same way:
-        // its views, likes and requests are today's work like anybody's.
-        if (warmup.working) totals.working += 1;
-        else totals.warming += 1;
-        for (const kind of Object.keys(warmup.quotas)) {
-          plannedToday += warmup.quotas[kind];
-          doneToday += Math.min(warmup.done[kind], warmup.quotas[kind]);
-        }
-        if (!account.profileRemoteId) {
-          attention.push({ id: account.id, label: account.label, reason: "No Anty profile linked" });
-        }
-      }
 
-      // Messages live in this table too, and there are far more of them than
-      // there are audit lines — eight replies would push a whole day of history
-      // off a panel that shows eight rows.
-      const recent = await anty.from("wl_events").select("id,account_id,level,type,message,created_at")
-        .notIn("type", [...AUDIT_HIDDEN_TYPES, ...FIRST_AUDIT_HIDDEN])
-        .order("created_at", { ascending: false }).limit(8).rows();
+        // Messages live in this table too, and there are far more of them than
+        // there are audit lines — eight replies would push a whole day of history
+        // off a panel that shows eight rows.
+        const recent = await anty.from("wl_events").select("id,account_id,level,type,message,created_at")
+          .notIn("type", [...AUDIT_HIDDEN_TYPES, ...FIRST_AUDIT_HIDDEN])
+          .order("created_at", { ascending: false }).limit(8).rows();
 
-      sendJson(response, 200, {
-        success: true,
-        date: today(),
-        totals,
-        todayProgress: { planned: plannedToday, done: doneToday },
-        attention: attention.slice(0, 8),
-        recent
-      });
+        return {
+          success: true,
+          date: today(),
+          totals,
+          todayProgress: { planned: plannedToday, done: doneToday },
+          attention: attention.slice(0, 8),
+          recent
+        };
+      }));
       return true;
     }
 
@@ -1620,150 +1815,9 @@ export async function handleWarmupApi({ request, response, url, sendJson, readJs
       const showExcluded = url.searchParams.get("excluded") === "1";
       const search = (url.searchParams.get("q") || "").trim().toLowerCase();
       const teamId = antyTeamId();
+      const { described, counts, knownTags } = await profilesView();
 
-      let query = anty.from("anty_browser_profiles")
-        .select("id,name,status,start_page,tags,proxy,last_launched_at,created_by_name,created_by_email")
-        .eq("is_deleted", false);
-      if (teamId) query = query.eq("team_id", teamId);
-      const profileRows = await query.order("name").rows();
-
-      // Every account with its newest session embedded: PostgREST applies the
-      // limit per parent row, so this stays one round trip however many
-      // sessions there are.
-      const linked = await anty.from("wl_accounts")
-        .select("id,profile_remote_id,status,health,health_note,wl_sessions(started_at,ended_at)")
-        .order("started_at", { ascending: false, foreignTable: "wl_sessions" })
-        .limit(1, { foreignTable: "wl_sessions" })
-        .rows();
-
-      // One query for every run rather than one per profile: the list is the
-      // screen people keep open, and it should not cost 22 round trips to draw.
-      const runs = await anty.from("wl_runs")
-        .select("account_id,state,paused_until,started_at,paused_days,strategy_snapshot")
-        .in("state", ["running", "paused", "completed"])
-        .order("started_at", { ascending: false })
-        .rows();
-
-      const runByAccount = new Map();
-      for (const run of runs) if (!runByAccount.has(run.account_id)) runByAccount.set(run.account_id, run);
-
-      const todayIso = today();
-      const dayRows = await anty.from("wl_day_actions").select("account_id,on_date,kind,quota,done").rows();
-      const weeklyByAccount = await weeklyConnectCounts(linked.map((account) => account.id), todayIso);
-      const warningsByAccount = await lastWarnings(linked.map((account) => account.id), todayIso).catch(() => new Map());
-      const connectionsByAccount = new Map();
-      const outstandingByAccount = new Map();
-      const hasDayRow = new Set();
-      for (const row of dayRows) {
-        if (row.on_date === todayIso) hasDayRow.add(row.account_id);
-        if (row.kind === "connect") {
-          const sum = connectionsByAccount.get(row.account_id) || { today: 0, total: 0 };
-          sum.total += row.done ?? 0;
-          if (row.on_date === todayIso) sum.today += row.done ?? 0;
-          connectionsByAccount.set(row.account_id, sum);
-        }
-        if (row.on_date === todayIso && (row.done ?? 0) < (row.quota ?? 0)) {
-          outstandingByAccount.set(row.account_id, true);
-        }
-      }
-
-      const outreachRows = await anty.from("wl_outreach").select("account_id,status").rows();
-      const outreachByAccount = new Map();
-      const statusesByAccount = new Map();
-      for (const row of outreachRows) {
-        outreachByAccount.set(row.account_id, (outreachByAccount.get(row.account_id) ?? 0) + 1);
-        if (!statusesByAccount.has(row.account_id)) statusesByAccount.set(row.account_id, []);
-        statusesByAccount.get(row.account_id).push(row.status);
-      }
-
-      // Who each browser is actually signed in as — one query for the whole
-      // list, the same rule everything else on this endpoint follows.
-      const identityByAccount = await loginIdentities();
-      // Why each paused account is paused — only those, so an ordinary morning
-      // costs nothing extra.
-      const pausedIds = linked
-        .filter((account) => { const run = runByAccount.get(account.id); return run?.paused_until && run.paused_until >= todayIso; })
-        .map((account) => account.id);
-      const warningByAccount = await latestWarnings(pausedIds);
-      const invitesOffSet = await invitesOffIds(linked.map((account) => account.id)).catch(() => new Set());
-      const agentOffMap = await agentOffSince(linked.map((account) => account.id)).catch(() => new Map());
-      const syncedMap = await lastSyncedByAccount(linked.map((account) => account.id)).catch(() => new Map());
-
-      const byProfile = new Map(linked.map((account) => [account.profile_remote_id, account]));
-
-      const describe = (row) => {
-        const account = byProfile.get(row.id) || null;
-        const run = account ? runByAccount.get(account.id) || null : null;
-        const last = account?.wl_sessions?.[0] || null;
-        const paused = Boolean(account && run?.paused_until && run.paused_until >= todayIso);
-        const cause = paused ? pauseCause(warningByAccount.get(account.id)) : null;
-        const status = deriveStatus(account, run, todayIso, cause);
-        // The day the account is on, so the list's Day column has something to
-        // put there. Read from the run's own snapshot, which is what the detail
-        // panel reads too — two ways of counting the day is two answers.
-        const day = run && run.state !== "stopped"
-          ? { day: runDay(run), totalDays: totalDays(run.strategy_snapshot) }
-          : null;
-        return {
-          id: row.id,
-          name: row.name,
-          platform: platformOf(row),
-          // Anty's own tags on the profile («живий», «Ban») — shown and edited in the table.
-          tags: userTags(row.tags),
-          startPage: row.start_page,
-          proxy: row.proxy?.host ? proxyString(row.proxy) : null,
-          lastLaunchedAt: row.last_launched_at,
-          owner: row.created_by_name?.trim() || row.created_by_email || null,
-          ownerEmail: row.created_by_email,
-          account: account ? { id: account.id, status: account.status, phase: phaseOf(account, run) } : null,
-          // The profile's label is what somebody typed in Anty; this is the
-          // person LinkedIn thinks is signed in. They are rarely the same string.
-          identity: account ? identityByAccount.get(account.id) ?? null : null,
-          // Past the last phase the day keeps counting, with no "of 14" to
-          // count towards: working mode says itself in the status column.
-          day: day ? (day.day <= day.totalDays ? `${day.day}/${day.totalDays}` : String(day.day)) : null,
-          health: account?.health ?? "ok",
-          healthNote: account?.health_note ?? null,
-          status,
-          // Until when, and why: «Ліміт LinkedIn · до 11.10» rather than a bare «На паузі».
-          pause: paused ? { until: run.paused_until, cause } : null,
-          isRunningNow: row.status === "running",
-          // Синхронізацію повідомлень вимкнено — людина пише сама (25.11), і з якого часу.
-          agentOff: account && agentOffMap.has(account.id) ? { since: agentOffMap.get(account.id) } : null,
-          // Коли агент востаннє читав розмови (таск d06204ec): окремо від сесії прогріву.
-          inboxSyncedAt: account ? syncedMap.get(account.id) ?? null : null,
-          connections: {
-            ...(connectionsByAccount.get(account?.id ?? "") || { today: 0, total: 0 }),
-            // Switched off for this account (16.10): said in the column, with the switch.
-            off: Boolean(account && invitesOffSet.has(account.id)),
-            quota: account && invitesOffSet.has(account.id) ? 0 : connectCeiling(connectQuotaToday(account, run, todayIso),
-              connectionsByAccount.get(account?.id)?.today ?? 0, weeklyByAccount.get(account?.id) ?? 0,
-              warningsByAccount.get(account?.id)?.until ?? null, todayIso),
-            weekly: weeklyAllowance(weeklyByAccount.get(account?.id) ?? 0, todayIso),
-            startsDay: connectStartsDay(run),
-            // Як акаунт почувається (таск d6454259): частка прийнятих, скільки висить, останнє попередження.
-            health: account ? requestHealth(statusesByAccount.get(account.id), warningsByAccount.get(account.id)) : null
-          },
-          outreachTotal: outreachByAccount.get(account?.id ?? "") ?? 0,
-          lastSession: last
-            ? { startedAt: last.started_at, endedAt: last.ended_at, durationMin: durationMin(last.started_at, last.ended_at) }
-            : null,
-          // Only an account that is warming and not already open has a next
-          // session: promising "next at 14:20" for one that is off or blocked
-          // would be a commitment nobody is going to keep.
-          nextSession: account && (status === "warming" || status === "working") && row.status !== "running"
-            ? nextSession(account.id, {
-                // No day row yet means today has not been started at all, which
-                // is the most outstanding a day can be.
-                outstanding: outstandingByAccount.get(account.id) ?? !hasDayRow.has(account.id),
-                notBefore: heldUntil(account.id)
-              })
-            : null
-        };
-      };
-
-      const profiles = profileRows
-        .map(describe)
+      const profiles = described
         .filter((profile) => (platform === "all" ? true : profile.platform === platform))
         .filter((profile) => (showExcluded ? profile.account?.phase === "excluded" : profile.account?.phase !== "excluded"))
         .filter((profile) => (search ? profile.name.toLowerCase().includes(search) : true))
@@ -1771,17 +1825,6 @@ export async function handleWarmupApi({ request, response, url, sendJson, readJs
         .filter((profile) => (seesAccount ? Boolean(profile.account && sees(profile.account.id)) : true))
         .map((profile) => (profile.account ? { ...profile, accountName: accountLabel({ id: profile.account.id, label: profile.name }) } : profile));
 
-      const counts = { all: 0, excluded: 0 };
-      for (const row of profileRows) {
-        if (byProfile.get(row.id)?.status === "excluded") { counts.excluded += 1; continue; }
-        const name = platformOf(row);
-        counts[name] = (counts[name] ?? 0) + 1;
-        counts.all += 1;
-      }
-
-      // Every tag the team's profiles carry, for the editor's suggestions.
-      const knownTags = [...new Map(profileRows.flatMap((row) => userTags(row.tags)).map((tag) => [tag.toLowerCase(), tag])).values()]
-        .sort((left, right) => left.localeCompare(right, "uk"));
       sendJson(response, 200, { success: true, profiles, counts, knownTags, teamConfigured: Boolean(teamId) });
       return true;
     }
@@ -3355,7 +3398,10 @@ export async function handleWarmupApi({ request, response, url, sendJson, readJs
 
     // ── reconciling Anty's "profile is running" with the sessions table ────
     if (method === "POST" && path === "/sync") {
-      sendJson(response, 200, await syncSessions());
+      const synced = await syncSessions();
+      // It writes only session rows: the lists of accounts are remade, the other screens' answers stay.
+      for (const kept of ["warmup/profiles", "warmup/dashboard"]) forgetAnswers(kept);
+      sendJson(response, 200, synced);
       return true;
     }
 
@@ -3368,14 +3414,16 @@ export async function handleWarmupApi({ request, response, url, sendJson, readJs
     if (method === "GET" && path === "/inbox") {
       const accountId = url.searchParams.get("accountId") || null;
       const unreadOnly = url.searchParams.get("unread") === "1";
+      // The heavy part — every conversation described — is the same for everybody and kept between
+      // requests; whose accounts these are, the filter and the labels are worked out for each asker.
+      const view = await inboxView(accountId);
       // Everything first, then the filter: the per-account summary has to keep
       // saying how much an account holds in total while the list above it shows
       // only what is unread. Filtering first would make the two disagree.
-      const held = (await listThreads({ accountId })).filter((thread) => sees(thread.accountId));
+      const held = view.threads.filter((thread) => sees(thread.accountId));
       const threads = unreadOnly ? held.filter((thread) => thread.unread) : held;
-
-      const accounts = (await anty.from("wl_accounts").select("id,label,status,health,health_changed_at").rows()).filter((account) => sees(account.id));
-      const [identities, outreach] = await Promise.all([loginIdentities(), outreachFor(threads)]);
+      const accounts = view.accounts.filter((account) => sees(account.id));
+      const identities = view.identities;
       const healthOf = new Map(accounts.map((account) => [account.id, account]));
       // Назва за стандартом «Ім'я профілю · лідген» (таск 6f6b200a); технічна назва Anty лишається в деталях акаунта.
       const labels = new Map(accounts.map((account) => [account.id, account.label]));
@@ -3402,8 +3450,8 @@ export async function handleWarmupApi({ request, response, url, sendJson, readJs
         // an empty inbox — is the case with no thread to carry it, and
         // "nothing arrived" and "the agent never ran" need different people to
         // do different things.
-        sync: { ...await syncSummary(accounts.map((account) => account.id)), window: windowLabel() },
-        threads: (await withFullNames(threads.map((thread) => describeThread(thread, { labels, identities, outreach }))))
+        sync: { ...syncOf(view.synced, accounts.map((account) => account.id)), window: windowLabel() },
+        threads: threads
           // AI's (or a person's) word on the conversation — the list is sorted by it (20.10).
           .map((thread) => ({ ...thread, aiLabel: inboxLabels?.labelOf(thread.accountId, thread.threadKey) || null })),
         aiLabels: inboxLabels ? { list: INBOX_LABELS, order: INBOX_LABEL_ORDER, job: inboxLabels.status() } : null

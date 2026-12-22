@@ -3,9 +3,7 @@
 // the four screens by name only — each screen registers what opening it means
 // (`onScreen`), so nothing here imports a screen.
 
-import { forgetReads, forgetScreens, getCacheEpoch, getCacheScope, invalidateReads, invalidateScreens, loadScreens, recallRead, rememberRead, setCacheScope } from "./cache.js";
-
-export let state = null;
+import { forgetReads, forgetScreens, getCacheEpoch, getCacheScope, invalidateReads, loadScreens, recallRead, rememberRead, setCacheScope } from "./cache.js";
 
 let busyAction = "";
 
@@ -100,6 +98,10 @@ async function staleRead(path, options) {
   return saved;
 }
 
+const onlyOwnAccounts = () => {
+  try { return globalThis.localStorage?.getItem("outbound.accounts.scope") === "mine"; } catch { return false; }
+};
+
 export async function api(path, options = {}) {
   if (options.stale) return staleRead(path, options);
   const requestEpoch = getCacheEpoch();
@@ -108,7 +110,7 @@ export async function api(path, options = {}) {
     headers: {
       "Content-Type": "application/json",
       // «Мої / Усі» акаунти LinkedIn для адміна (таск 6f6b200a, app/account-assign.js).
-      ...((() => { try { return globalThis.localStorage?.getItem("outbound.accounts.scope") === "mine"; } catch { return false; } })() ? { "x-accounts-scope": "mine" } : {}),
+      ...(onlyOwnAccounts() ? { "x-accounts-scope": "mine" } : {}),
       ...(options.headers || {})
     }
   };
@@ -156,16 +158,11 @@ export async function api(path, options = {}) {
   if (!["GET", "HEAD"].includes(String(options.method || "GET").toUpperCase()) && path !== "/api/account/heartbeat") {
     // A fresh answer read before this write is no longer fresh.
     staleFresh.clear();
+    // Display snapshots stay (Павло 22.12): each is redrawn from a fresh read the moment its screen
+    // opens, and throwing them away on every write left the next reload with an empty page.
     invalidateReads("", { retryPending: true });
-    invalidateScreens();
   }
   return payload;
-}
-
-async function refresh() {
-  // Легка відповідь: ліди й рядки витрат інтерфейс бере зі своїх екранів, не звідси (11.12).
-  state = await api("/api/state?lite=1");
-  render();
 }
 
 export function render() {
@@ -191,13 +188,54 @@ export async function bootApplication() {
     authMode = "reset";
     window.sessionStorage.setItem("outboundRecoveryToken", hash.get("access_token"));
   }
-  setAuthState(await api("/api/auth/status"));
-  if (!authState.authenticated) {
-    if (authState.bootstrapRequired) authMode = "bootstrap";
+  // The person this browser was last confirmed as walks straight in — the shell and the last screens
+  // are drawn at once — while the server is asked beside it. Every read and write is still
+  // authorised by the server itself; a «no» from it closes the workspace and forgets the snapshots.
+  const known = authMode === "reset" ? null : recallSession();
+  const checking = api("/api/auth/status");
+  let entered = null;
+  if (known) {
+    setAuthState(known);
+    entered = enterWorkspace({ confirmed: false });
+  }
+  const scope = getCacheScope();
+  const fresh = await checking;
+  // Still inside: a read of the first screen may have been refused and shown the sign-in meanwhile.
+  const inside = Boolean(known) && getCacheScope() === scope;
+  if (!fresh.authenticated) {
+    if (fresh.bootstrapRequired) authMode = "bootstrap";
+    authState = fresh;
     showAuthGate();
     return;
   }
+  setAuthState(fresh);
+  if (inside && getCacheScope() === scope) {
+    rememberSession(fresh);
+    renderSidebarUser();
+    await entered;
+    return;
+  }
   await enterWorkspace();
+}
+
+// Who this browser was last confirmed as: a name and a role, never a token. Kept for half a day and
+// forgotten with the sign-out.
+const SESSION_KEY = "outbound:session:v1";
+const SESSION_MS = 12 * 3_600_000;
+
+function recallSession() {
+  try {
+    const saved = JSON.parse(window.localStorage.getItem(SESSION_KEY) || "null");
+    return saved?.auth?.authenticated && Date.now() - saved.at < SESSION_MS ? saved.auth : null;
+  } catch { return null; }
+}
+
+function rememberSession(auth) {
+  try { window.localStorage.setItem(SESSION_KEY, JSON.stringify({ at: Date.now(), auth: { ...auth, team: [] } })); } catch { /* The next open just waits for the server. */ }
+}
+
+function forgetSession() {
+  try { window.localStorage.removeItem(SESSION_KEY); } catch { /* Nothing to forget. */ }
 }
 
 function showAuthGate() {
@@ -206,7 +244,7 @@ function showAuthGate() {
   if (getCacheScope()) setCacheScope("");
   else forgetScreens();
   forgetReads();
-  state = null;
+  forgetSession();
   window.clearInterval(heartbeatTimer);
   heartbeatTimer = null;
   document.getElementById("authGate").hidden = false;
@@ -215,8 +253,9 @@ function showAuthGate() {
   refreshIcons();
 }
 
-async function enterWorkspace() {
+async function enterWorkspace({ confirmed = true } = {}) {
   setAuthState(authState);
+  if (confirmed) rememberSession(authState);
   document.getElementById("authGate").hidden = true;
   document.getElementById("appShell").hidden = false;
   // The screen first: it draws from memory at once and starts its own reads,
@@ -225,11 +264,14 @@ async function enterWorkspace() {
   // A link to a screen wins over the tab somebody last left.
   const saved = linkedView() || rememberedView();
   // The last snapshots of this person's screens, so the first screen is drawn from them at once.
+  const own = getCacheScope();
   await loadScreens();
+  // The server said «no», or named somebody else, while the snapshots were being read.
+  if (own !== getCacheScope()) return;
   // Перший вхід (Марко 20.10): адмін — на Головну (нагляд за командою), лідген — у
   // Вхідні (там його робота). Далі відкривається та вкладка, на якій людина була.
   setView(saved || (authState?.user?.role === "admin" ? "home" : "inbox"));
-  await refresh();
+  render();
   startActivityHeartbeat();
   for (const hook of enterHooks) {
     try { hook(); } catch { /* a counter that cannot be read must not stop anybody entering */ }
@@ -464,11 +506,21 @@ export function keepScroll(root, selectors) {
   });
 }
 
+/**
+ * Draws the icons that are not drawn yet. Lucide leaves `data-lucide` on the svg it makes, so asked
+ * plainly it redraws every icon of the page on each render; here it is shown only the new ones.
+ */
 export function refreshIcons(root = document) {
-  if (window.lucide) {
-    window.lucide.createIcons({ root });
-  }
+  if (!window.lucide) return;
+  const fresh = root.querySelectorAll("[data-lucide]:not(svg)");
+  if (!fresh.length) return;
+  for (const icon of fresh) icon.setAttribute("data-icon-new", icon.getAttribute("data-lucide"));
+  window.lucide.createIcons({ root, nameAttr: "data-icon-new" });
+  for (const icon of root.querySelectorAll("svg[data-icon-new]")) icon.removeAttribute("data-icon-new");
 }
+
+// The icons come from another host and hold nothing up: the page is drawn without them, they land after.
+document.getElementById("lucideScript")?.addEventListener("load", () => refreshIcons());
 
 export function escapeHtml(value) {
   return String(value)
@@ -702,7 +754,9 @@ export function setAuthState(value) {
   const user = value?.user;
   const identity = user?.id || user?.email;
   setCacheScope(value?.authenticated && identity
-    ? JSON.stringify([window.location.origin, value.workspaceId || window.location.origin, identity, user.role || ""])
+    ? JSON.stringify([window.location.origin, value.workspaceId || window.location.origin, identity, user.role || "",
+        // «Мої» і «Усі» акаунти — різні відповіді на ті самі читання, тож і знімки екранів окремі.
+        ...(onlyOwnAccounts() ? ["mine"] : [])])
     : "");
 }
 

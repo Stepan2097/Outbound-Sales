@@ -41,12 +41,11 @@ test("позначка «прочитано» й прив'язка контак�
   const body = (name) => source.slice(source.indexOf(`function ${name}(`), source.indexOf("\n}\n", source.indexOf(`function ${name}(`)));
   assert.match(body("markRead"), /forgetThreadList\(\)/);
   assert.match(body("markContact"), /forgetThreadList\(\)/);
-  assert.match(source, /cachedAnswer\(`threads\|\$\{accountId \|\| "\*"\}`[\s\S]{0,400}\{ everyWrite: false \}\)/);
+  assert.match(source, /cachedAnswer\(`threads\|\$\{accountId \|\| "\*"\}`[\s\S]{0,400}\{ everyWrite: false, wait \}\)/);
 });
 
 test("сторінка бере легкий /api/state: без лідів і рядків витрат, яких інтерфейс не читає (3,5 МБ із 3,9)", async () => {
   const core = await readFile(new URL("../app/core.js", import.meta.url), "utf8");
-  assert.match(core, /api\("\/api\/state\?lite=1"\)/);
   assert.doesNotMatch(core, /api\("\/api\/state"\)/);
   const server = await readFile(new URL("../server.mjs", import.meta.url), "utf8");
   assert.match(server, /publicState\(\{ lite: url\.searchParams\.get\("lite"\) === "1" \}\)/);
@@ -59,4 +58,18 @@ test("сторінка бере легкий /api/state: без лідів і р
     const text = await readFile(new URL(`../${file}`, import.meta.url), "utf8");
     assert.doesNotMatch(text, /state\??\.(prospects|usage)\b/, file);
   }
+});
+
+test("готовий список розмов складається зі свіжих частин: застаріла частина чекається, а не береться як є", async () => {
+  const { allTableWrites } = await import("../warmup/rest.mjs");
+  assert.equal(typeof allTableWrites(), "number");
+  process.env.ANSWER_CACHE_IN_TESTS = "1";
+  try {
+    const { cachedAnswer: kept } = await import("../state/answer-cache.mjs");
+    let made = 0;
+    const make = async () => ++made;
+    assert.equal(await kept("part|wait", make, { ttlMs: 0, everyWrite: false }), 1);
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    assert.equal(await kept("part|wait", make, { ttlMs: 0, everyWrite: false, wait: true }), 2);
+  } finally { delete process.env.ANSWER_CACHE_IN_TESTS; }
 });

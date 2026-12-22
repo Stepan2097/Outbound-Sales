@@ -8,7 +8,7 @@ import { loadMain } from "./app-main-excerpt.mjs";
 // browser serialisation change innerHTML here, just as they do in the browser.
 const inboxSource = readFileSync(new URL("../app/screens/inbox.js", import.meta.url), "utf8");
 const names = [
-  "escapeHtml", "escapeAttr", "uaPlural", "warmupCount", "WARMUP_OUTREACH_LABEL", "WARMUP_OUTREACH_TONE",
+  "escapeControl", "segmentedHtml", "escapeHtml", "escapeAttr", "uaPlural", "warmupCount", "WARMUP_OUTREACH_LABEL", "WARMUP_OUTREACH_TONE",
   ...[...inboxSource.matchAll(/^(?:export )?(?:async function|function|const|let) (\w+)/gm)].map((match) => match[1])
 ];
 const listenerPrefixes = [

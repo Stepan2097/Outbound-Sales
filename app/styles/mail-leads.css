@@ -320,26 +320,6 @@
   display: flex;
   align-items: center;
   gap: 4px;
-  border-bottom: 1px solid var(--line);
-}
-
-.leads-tabs button[role="tab"] {
-  padding: 10px 14px;
-  border: 0;
-  border-bottom: 2px solid transparent;
-  background: none;
-  color: var(--muted);
-  font: inherit;
-  font-size: 13px;
-  font-weight: 600;
-  text-transform: uppercase;
-  letter-spacing: 0.03em;
-  cursor: pointer;
-}
-
-.leads-tabs button[aria-selected="true"] {
-  border-bottom-color: var(--accent);
-  color: var(--ink);
 }
 
 .leads-tabs .icon-button {
@@ -379,7 +359,7 @@
   height: 32px;
   border: 1px solid var(--line);
   border-radius: 50%;
-  background: var(--surface);
+  background: var(--surface-pop);
   color: var(--muted);
 }
 
@@ -590,7 +570,7 @@
   padding: 8px 10px;
   border: 1px solid var(--line);
   border-radius: 8px;
-  background: var(--surface-strong);
+  background: var(--surface-pop);
   box-shadow: var(--shadow);
   color: var(--ink);
   font-size: 12px;

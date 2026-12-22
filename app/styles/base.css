@@ -23,7 +23,7 @@ select {
 button {
   border: 1px solid var(--line);
   border-radius: 8px;
-  background: var(--surface);
+  background: var(--control);
   color: var(--ink);
   min-height: 36px;
   padding: 0 12px;
@@ -37,7 +37,7 @@ button {
 
 button:hover {
   border-color: var(--line-strong);
-  background: var(--surface-strong);
+  background: var(--control-hover);
 }
 
 input,
@@ -315,8 +315,7 @@ svg {
 .panel {
   background: var(--surface);
   border: 1px solid var(--line);
-  border-radius: 8px;
-  box-shadow: var(--shadow);
+  border-radius: 16px;
 }
 
 .panel {
@@ -689,13 +688,13 @@ button {
   min-height: 32px;
   padding: 0 10px;
   border-color: var(--line);
-  background: var(--surface-strong);
+  background: var(--control);
   color: var(--ink);
 }
 
 button:hover {
   border-color: color-mix(in srgb, var(--accent) 55%, transparent);
-  background: var(--surface-strong);
+  background: var(--control-hover);
 }
 
 input,
@@ -803,14 +802,12 @@ button:disabled {
   }
 }
 
-/* Three steps, not one: the ground, a panel on it, a card inside the panel.
-   These all shared a single background before, so depth was carried by
-   hairlines alone and the page read flat. */
+/* As on «Нові ліди» (Павло 22.12): a panel is the page's own ground inside a hairline, and only what
+   stands in it — a row, a card — is a shade lighter. */
 
 .panel {
   background: var(--surface);
   border-color: var(--line);
-  box-shadow: var(--shadow);
 }
 
 .panel {
@@ -852,7 +849,7 @@ button:disabled {
 }
 
 table {
-  background: var(--surface-sunk);
+  background: none;
 }
 
 th {
@@ -870,7 +867,7 @@ canvas {
 }
 
 dialog {
-  background: var(--surface);
+  background: var(--surface-pop);
   color: var(--ink);
 }
 

@@ -7,7 +7,10 @@
     <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-    <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@62..125,100..900&family=JetBrains+Mono:wght@400..700&display=swap" />
+    <link rel="preconnect" href="https://unpkg.com" />
+    <!-- Шрифти й іконки з чужих серверів сторінку не тримають: текст видно одразу, вони доїжджають. -->
+    <link rel="stylesheet" media="print" onload="this.media='all'" href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@62..125,100..900&family=JetBrains+Mono:wght@400..700&display=swap" />
+    <!-- Людям усі ці файли приходять одним /styles/all.css (state/static-files.mjs), тож новий стиль — просто ще один рядок тут. -->
     <link rel="stylesheet" href="/styles/tokens.css" />
     <link rel="stylesheet" href="/styles/base.css" />
     <link rel="stylesheet" href="/styles/grammar.css" />
@@ -42,7 +45,7 @@
     <!-- Стиль Stelemind Base (таск e7e9da44): оболонка, сайдбар, «Нові ліди»; кольори — tokens.css, перемикачі — controls.css. -->
     <link rel="stylesheet" href="/styles/stelemind.css" />
     <link rel="stylesheet" href="/styles/controls.css" />
-    <script defer src="https://unpkg.com/lucide@1.74.0/dist/umd/lucide.min.js"></script>
+    <script async id="lucideScript" src="https://unpkg.com/lucide@1.74.0/dist/umd/lucide.min.js"></script>
     <script defer type="module" src="/main.js"></script>
   </head>
   <body>

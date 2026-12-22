@@ -9,7 +9,7 @@ import {
   api, escapeAttr, escapeHtml, onScreen, refreshIcons, uaPlural
 } from "../core.js";
 import { onCacheReset, recallScreen, rememberScreen } from "../cache.js";
-import { switchHtml } from "../controls.js";
+import { segmentedHtml, switchHtml } from "../controls.js";
 import { accountLeadgenSlot, fillAccountLeadgen } from "../account-leadgen.js";
 import {
   loadWarmupInbox, setWarmupUnread, showWarmupInboxAccount, showWarmupInboxThread, warmupAccountRepliesHtml, warmupInboxUnreadFor
@@ -1020,7 +1020,10 @@ function warmupPeopleBodyHtml(rows) {
   return `
     ${warmupPeople.error ? `<p class="warmup-queue-reason is-bad">${escapeHtml(warmupPeople.error)}</p>` : ""}
     <div class="wa-people-tools">
-      <div class="wa-people-filters" role="tablist">${WARMUP_PEOPLE_FILTERS.map(([key, label, test]) => `<button type="button" role="tab" class="${warmupPeople.filter === key ? "is-active" : ""}" aria-selected="${warmupPeople.filter === key}" data-warmup-people-filter="${key}">${label} <b>${rows.filter(test).length}</b></button>`).join("")}<button type="button" role="tab" class="${warmupPeople.filter === WARMUP_NETWORK_FILTER ? "is-active" : ""}" aria-selected="${warmupPeople.filter === WARMUP_NETWORK_FILTER}" data-warmup-people-filter="${WARMUP_NETWORK_FILTER}">Усі друзі LinkedIn <b>${warmupNetwork.data?.syncedAt ? (warmupNetwork.data.total ?? warmupNetwork.data.people.length) : "—"}</b></button></div>
+      ${segmentedHtml([
+        ...WARMUP_PEOPLE_FILTERS.map(([key, label, test]) => [key, label, String(rows.filter(test).length)]),
+        [WARMUP_NETWORK_FILTER, "Усі друзі LinkedIn", warmupNetwork.data?.syncedAt ? String(warmupNetwork.data.total ?? warmupNetwork.data.people.length) : "—"]
+      ], warmupPeople.filter, "data-warmup-people-filter", { tabs: true, label: "Кого показати" })}
       <label class="wa-people-search"><i data-lucide="search"></i><input type="search" id="warmupPeopleSearch" placeholder="Пошук: ім'я, посада, компанія" value="${escapeAttr(warmupPeople.search)}" /></label>
     </div>
     <div id="warmupPeopleList">${warmupPeopleListHtml()}</div>

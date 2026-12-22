@@ -144,7 +144,7 @@
   padding: 8px;
   border: 1px solid var(--line);
   border-radius: 12px;
-  background: var(--surface);
+  background: var(--surface-pop);
   box-shadow: var(--shadow);
 }
 
