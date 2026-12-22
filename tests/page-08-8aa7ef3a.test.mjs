@@ -43,7 +43,13 @@ function screen({ hash = "" } = {}) {
     onScreen: (view, given) => { hooks = given; }, patchHtml: (target, html) => { target.html = html; }
   });
   vm.runInContext(SOURCE, context);
-  const settle = () => new Promise((resolve) => setTimeout(resolve, 8));
+  // Без годинника: спершу відповіді, тоді малювання (setTimeout 0, той самий порядок), і так кілька кіл.
+  const settle = async () => {
+    for (let round = 0; round < 4; round += 1) {
+      await new Promise((resolve) => setImmediate(resolve));
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    }
+  };
   const ui = {
     yes: true, asked, confirms, hooks, root, window, windowOn, settle,
     open: () => hooks.open(),
