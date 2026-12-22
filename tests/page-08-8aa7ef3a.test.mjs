@@ -21,7 +21,7 @@ const letters = (...ids) => ids.flatMap((id) => [1, 2].map((step) => ({ id: `${i
 const LIMITS = { senders: ["a@x.com", "b@x.com"].map((email) => ({ email, status: "active", today: 0, limit: 5, tags: [] })), tagCatalog: [] };
 const PEOPLE = (id) => ({ people: [1, 2].map((n) => ({ email: `${id}${n}@lead.com`, name: `${id}${n}`, status: "active", step: 0, sender: "a@x.com" })) });
 
-function screen({ hash = "" } = {}) {
+function screen({ hash = "", saved = new Map() } = {}) {
   const asked = [];
   const on = {};
   const confirms = [];
@@ -39,7 +39,7 @@ function screen({ hash = "" } = {}) {
     FormData: class { constructor(form) { this.values = form.values; } get(name) { return this.values[name] ?? null; } getAll(name) { return [...(this.values[name] || [])]; } entries() { return Object.entries(this.values); } },
     answerTurn: () => { let at = 0; return { next: () => (at += 1), is: (mine) => mine === at }; },
     api: (path, options = {}) => new Promise((resolve, reject) => asked.push({ path, options, method: options.method || "GET", body: options.body ? JSON.parse(options.body) : null, resolve, reject })),
-    escapeHtml: escape, escapeAttr: escape, refreshIcons() {}, rememberRead() {}, openAddMailbox() {},
+    escapeHtml: escape, escapeAttr: escape, refreshIcons() {}, rememberRead: (path, value) => { saved.set(path, plain(value)); }, recallRead: (path) => saved.get(path), openAddMailbox() {},
     onScreen: (view, given) => { hooks = given; }, patchHtml: (target, html) => { target.html = html; }
   });
   vm.runInContext(SOURCE, context);
@@ -156,6 +156,38 @@ test("листи читаються разом, крок не міняється
   await ui.settle();
   await ui.click('data-mc-step="review"');
   assert.doesNotMatch(ui.root.html, /лист чужий|лист другий/);
+});
+
+test("після перезавантаження листи стоять одразу, минулі, і лише поки сервер складає свіжі", async () => {
+  const saved = new Map();
+  const hash = "#campaigns/a/review";
+  const review = async (people = PEOPLE("a"), templates = letters("a")) => {
+    const ui = screen({ hash, saved });
+    ui.open();
+    ui.last("/esp/campaigns").resolve({ campaigns: [campaign("a")] });
+    ui.last("/templates").resolve({ templates, variables: [] });
+    ui.last("/limits").resolve(LIMITS);
+    await ui.settle();
+    const before = ui.root.html;
+    ui.last("/people").resolve(people);
+    await ui.settle();
+    return { ui, before, after: ui.root.html };
+  };
+  const first = await review();
+  assert.match(first.before, /Читаю лист…/);
+  for (const [n, row] of first.ui.all("/preview", "POST").entries()) row.resolve({ ok: true, subject: "s", text: `готовий ${n}`, bytes: 1 });
+  await first.ui.settle();
+  const again = await review();
+  assert.match(again.before, /готовий 0[\s\S]*готовий 1/, "ще до одержувачів");
+  assert.match(again.after, /готовий 0[\s\S]*готовий 1/, "і поки читаються свіжі");
+  assert.doesNotMatch(again.after, /Читаю лист…/);
+  for (const row of again.ui.all("/preview", "POST")) row.resolve({ ok: true, subject: "s", text: "свіжий", bytes: 1 });
+  await again.ui.settle();
+  assert.doesNotMatch(again.ui.root.html, /готовий/);
+  const other = await review({ people: [{ email: "new@lead.com", name: "new", status: "active", step: 0 }] });
+  assert.doesNotMatch(other.after, /свіжий/, "під іншою людиною чужого листа нема");
+  const edited = await review(PEOPLE("a"), letters("a").map((row) => ({ ...row, body: "інший текст" })));
+  assert.doesNotMatch(edited.before, /свіжий/, "текст листа змінили — минулий не показується");
 });
 
 test("помилка читання лишає показане й дає «Повторити»; 403 ховає все", async () => {

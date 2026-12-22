@@ -9,7 +9,7 @@
 // /limits, /alerts, /halt. Звідси лист нікому не йде: відправку веде
 // ланцюжок на сервері, і лише після приймання ESP 11.
 
-import { rememberRead } from "../cache.js";
+import { recallRead, rememberRead } from "../cache.js";
 import { answerTurn, api, authState, escapeAttr, escapeHtml, onScreen, patchHtml, refreshIcons } from "../core.js";
 import { openAddMailbox } from "./mail-accounts.js";
 
@@ -991,7 +991,7 @@ function reviewHtml(campaign) {
         ${people().length ? `<select data-mc-input="sample" aria-label="Одержувач для перегляду">${people().slice(0, 200).map((person) => `<option value="${escapeAttr(person.email)}" ${person.email === sample.email ? "selected" : ""}>${escapeHtml(person.name ? `${person.name} · ${person.email}` : person.email)}</option>`).join("")}</select>` : '<span class="mc-subtle">Додайте одержувачів — перегляд піде на першого; поки — на приклад.</span>'}
         <button type="button" data-mc="preview-all"><i data-lucide="eye"></i><span>Показати</span></button>
       </div>
-      ${campaign.steps.map((step, index) => previewHtml(index, page.previews[step.templateId], sample)).join("")}
+      ${campaign.steps.map((step, index) => previewHtml(index, page.previews[step.templateId], sample, step)).join("")}
     </div>
   </section>`;
 }
@@ -1018,7 +1018,23 @@ function holeWarning(preview) {
   return `<p class="esp-notice is-warn"><i data-lucide="triangle-alert"></i> Цій людині лист не піде: порожнє ${escapeHtml(names)}. Додайте заміну — <code>{{${escapeHtml(preview.variables?.[0] || "first_name")}|…}}</code> — або дані людині.</p>`;
 }
 
-function previewHtml(index, preview, sample) {
+/** Листи кампанії, як їх показано минулого разу: стоять на місці, доки сервер складає свіжі. */
+const PREVIEWS = "/api/esp/preview#";
+const lettersOf = (campaign) => JSON.stringify(campaign.steps.map((step) => [step.templateId, templateOf(step.templateId)?.subject, templateOf(step.templateId)?.body]));
+
+function keptPreview(step) {
+  const campaign = current();
+  if (!campaign || !(page.previewing || !peopleLoaded()) || page.peopleError || page.sampleEmail) return null;
+  const kept = recallRead(PREVIEWS + campaign.id);
+  if (!kept || page.known.templates && kept.letters !== lettersOf(campaign)) return null;
+  // Одержувачі вже відомі, і перший серед них інший: під його ім'ям чужого листа не буде.
+  if (peopleLoaded() && kept.lead.email !== sampleLead().email) return null;
+  return kept.previews[step.templateId] ? { preview: kept.previews[step.templateId], lead: kept.lead } : null;
+}
+
+function previewHtml(index, preview, sample, step) {
+  const kept = preview ? null : keptPreview(step);
+  if (kept) return previewHtml(index, kept.preview, kept.lead, step);
   if (!preview) return `<article class="mc-letter is-pending"><span class="mc-node-badge is-blue"><i data-lucide="mail"></i>Лист ${index + 1}</span><span class="mc-subtle">${page.previewing || !peopleLoaded() && !page.peopleError ? "Читаю лист…" : "Натисніть «Показати»."}</span></article>`;
   if (!preview.ok && preview.draft) {
     return `<article class="mc-letter"><span class="mc-node-badge is-blue"><i data-lucide="mail"></i>Лист ${index + 1}</span>${holeWarning(preview)}
@@ -1302,6 +1318,7 @@ async function previewAll() {
   }));
   if (!previewTurn.is(mine)) return;
   page.previewing = false;
+  if (!page.sampleEmail && campaign.steps.every((step) => page.previews[step.templateId]?.ok || page.previews[step.templateId]?.draft)) rememberRead(PREVIEWS + campaign.id, { letters: lettersOf(campaign), lead, previews: { ...page.previews } });
   drawSoon();
 }
 

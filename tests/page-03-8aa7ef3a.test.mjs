@@ -65,7 +65,7 @@ async function work({ phone = false, stored = {}, queue = queueOf(ANNA, BORIS, C
     matchMedia: () => ({ matches: phone }),
     document: { addEventListener: (type, work) => { (listeners[type] ||= []).push(work); }, getElementById: (id) => (id === "todayRoot" ? host : id === "todayText" ? area : null), querySelector: () => null, querySelectorAll: () => [] },
     api: net.api, patchHtml: draw, escapeAttr: escape, escapeHtml: escape, refreshIcons() {}, uaPlural: (count, one, few, many) => many,
-    onScreen: (_, given) => Object.assign(hooks, given), onCacheReset: (hook) => { reset = hook; }, getCacheScope: () => "me", recallScreen: () => null, rememberScreen() {},
+    onScreen: (_, given) => Object.assign(hooks, given), onCacheReset: (hook) => { reset = hook; }, getCacheScope: () => "me", recallRead: () => undefined, rememberRead() {}, recallScreen: () => null, rememberScreen() {},
     segmentedHtml: () => "", connectInboxWork() {}, renderWarmupInbox() {}, warmupAccountsNeedingPerson: () => [], warmupThreadAiLabel: () => null, warmupThreadTotal: () => 3, showWarmupInboxThread() {},
     warmupGoesOutText: () => "за кілька хвилин", warmupMessageHtml: (message) => `<li>${escape(message.body)}</li>`, warmupProfileUrl: () => null,
     showContactCard() {}, warmupState: { inbox: {} }, createCampaignFor() {}, leaveNewContacts() {}, openNewContacts() {}

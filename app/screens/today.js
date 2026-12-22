@@ -15,7 +15,7 @@
 // закриває цей і ставить наступний (через 3 робочі дні).
 
 import { api, escapeAttr, escapeHtml, onScreen, patchHtml, refreshIcons, uaPlural } from "../core.js";
-import { getCacheScope, onCacheReset, recallScreen, rememberScreen } from "../cache.js";
+import { getCacheScope, onCacheReset, recallRead, recallScreen, rememberRead, rememberScreen } from "../cache.js";
 import { segmentedHtml } from "../controls.js";
 import { connectInboxWork, renderWarmupInbox, warmupAccountsNeedingPerson, warmupThreadAiLabel, warmupThreadTotal, showWarmupInboxThread, warmupGoesOutText, warmupMessageHtml, warmupProfileUrl } from "./inbox.js";
 import { showContactCard } from "./contacts.js";
@@ -745,7 +745,7 @@ async function openToday({ keepSelection = false } = {}) {
   try {
     let data = await api(`/api/today?scope=${scope}`);
     // Частка чернеток без правок за 30 днів (таск dae44e78): лідгену своя, адміну команди.
-    void api("/api/drafts/usage?days=30").then((payload) => { today.draftUsage = payload.usage || null; render(); }).catch(() => {});
+    void api(DRAFT_USAGE).then((payload) => { today.draftUsage = payload.usage || null; rememberRead(DRAFT_USAGE, today.draftUsage); render(); }).catch(() => {});
     // Поки читалось, перемкнули «Мої / Усі»: ту чергу вже читає інший виклик.
     if (scope !== today.scope) return;
     showQueue(data, { ask, scope });
@@ -1545,8 +1545,10 @@ async function saveStatus() {
 }
 
 /** «Без правок 4 з 10»: скільки чернеток моделі пішло слово в слово за 30 днів. */
+const DRAFT_USAGE = "/api/drafts/usage?days=30";
 function draftUsageHtml() {
-  const usage = today.draftUsage;
+  // Минулі числа одразу: пізній напис переносив кнопки шапки на новий рядок і зсував список на телефоні.
+  const usage = today.draftUsage === undefined ? recallRead(DRAFT_USAGE) : today.draftUsage;
   if (!usage || !usage.withDraft) return "";
   const share = Math.round((usage.unchanged / usage.withDraft) * 100);
   const title = `За ${usage.days} днів надіслано з чернеткою моделі ${usage.withDraft}: без правок ${usage.unchanged}, дрібні правки ${usage.minorEdits}, переписано ${usage.rewritten}. Без чернетки ${usage.withoutDraft}.`;
