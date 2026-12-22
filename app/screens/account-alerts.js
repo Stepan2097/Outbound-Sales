@@ -3,7 +3,7 @@
 // акаунтів лідгена, що чекають людину (потрібен вхід, капча); клік — панель з кроками й кнопкою
 // «Перевірити вхід» (той самий запит, що посилання з Telegram-групи). Сервер: /api/account-alerts.
 
-import { api, escapeAttr, escapeHtml, onWorkspaceEnter, refreshIcons } from "../core.js";
+import { api, escapeAttr, escapeHtml, onWorkspaceEnter, patchHtml, refreshIcons } from "../core.js";
 
 const POLL_MS = 5 * 60000;
 const WAIT_POLL_MS = 15000;
@@ -85,7 +85,7 @@ function render() {
   const items = shownAlerts().map((account) => {
     const name = account.identity ? `${account.identity} (${account.label})` : account.label;
     if (account.recovered) {
-      return `<li class="account-alert is-recovered">
+      return `<li class="account-alert is-recovered" data-key="${escapeAttr(account.id)}">
       <button type="button" class="icon-button account-alert-close" data-alerts-dismiss="${escapeAttr(account.id)}" aria-label="Закрити це сповіщення" title="Закрити це сповіщення: про цей акаунт і цю причину воно більше не з'явиться"><i data-lucide="x"></i></button>
       <p class="account-alert-head"><b>${escapeHtml(name || "Акаунт")}</b> — вхід є${account.recheck?.doneAt ? ` (перевірено о ${escapeHtml(time(account.recheck.doneAt))})` : ""}.</p>
       <p class="account-alert-state is-ok">Акаунт повертається в роботу: нові повідомлення знову підтягуватимуться, відповіді з нього підуть.</p>
@@ -95,7 +95,7 @@ function render() {
     // Що показав LinkedIn за знімком екрана (warmup/diagnose.mjs); сирий запис агента («LinkedIn: … at https://…») — ні.
     const read = account.note && !/^LinkedIn: |^Agent: /.test(account.note) ? account.note.replace(/[.\s]+$/, "") : "";
     const what = read || (account.health === "captcha" ? "LinkedIn показав капчу" : "LinkedIn просить увійти");
-    return `<li class="account-alert">
+    return `<li class="account-alert" data-key="${escapeAttr(account.id)}">
       <button type="button" class="icon-button account-alert-close" data-alerts-dismiss="${escapeAttr(account.id)}" aria-label="Закрити це сповіщення" title="Закрити це сповіщення: про цей акаунт і цю причину воно більше не з'явиться"><i data-lucide="x"></i></button>
       <p class="account-alert-head"><b>${escapeHtml(name || "Акаунт")}</b> — ${escapeHtml(what)}${account.since ? (read ? ` (з ${escapeHtml(day(account.since))})` : ` з ${escapeHtml(day(account.since))}`) : ""}. Нові повідомлення з нього не підтягуються, відповіді з нього не йдуть.</p>
       ${stepsHtml(account)}
@@ -104,15 +104,15 @@ function render() {
     </li>`;
   }).join("");
   const title = !count ? "Сповіщення" : allGood ? "Вхід відновлено" : count === 1 ? "Акаунт потребує уваги" : "Акаунти потребують уваги";
-  root.innerHTML = `<button type="button" class="account-alerts-bell${allGood ? " is-ok" : ""}${count ? " has-news" : ""}" data-alerts="toggle" aria-expanded="${alerts.open}" aria-label="${escapeAttr(count ? `${title}: ${count}` : "Сповіщень немає")}" title="${escapeAttr(count ? title : "Сповіщень немає")}">
+  patchHtml(root, `<button type="button" class="account-alerts-bell${allGood ? " is-ok" : ""}${count ? " has-news" : ""}" data-alerts="toggle" aria-expanded="${alerts.open}" aria-label="${escapeAttr(count ? `${title}: ${count}` : "Сповіщень немає")}" title="${escapeAttr(count ? title : "Сповіщень немає")}">
       <i data-lucide="bell"></i>${count ? `<b>${count}</b>` : ""}<span>${title}</span>
-    </button>`;
+    </button>`);
   const layer = panelHost();
-  layer.innerHTML = alerts.open ? `<section class="account-alerts-panel" role="dialog" aria-label="${escapeAttr(title)}">
+  patchHtml(layer, alerts.open ? `<section class="account-alerts-panel" role="dialog" aria-label="${escapeAttr(title)}">
       <header><h2>${escapeHtml(title)}</h2><button type="button" class="icon-button" data-alerts="close" aria-label="Закрити" title="Закрити: ці сповіщення більше не з'являться, нова проблема акаунта з'явиться знову"><i data-lucide="x"></i></button></header>
       ${alerts.notice ? `<p class="account-alert-state is-bad">${escapeHtml(alerts.notice)}</p>` : ""}
       ${count ? `<ul>${items}</ul>` : '<p class="account-alerts-empty">Усі акаунти LinkedIn працюють. Тут з\'явиться акаунт, який чекає на тебе: вхід, капча.</p>'}
-    </section>` : "";
+    </section>` : "");
   refreshIcons(root);
   refreshIcons(layer);
 }

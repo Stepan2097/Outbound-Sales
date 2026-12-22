@@ -6,7 +6,7 @@ import {
   autoFeedFor, inviteAttentionText, queueAnswerIsCurrent
 } from "../warmup-view.js";
 import {
-  api, escapeAttr, escapeHtml, onScreen, refreshIcons, uaPlural
+  answerTurn, api, escapeAttr, escapeHtml, onScreen, patchHtml, refreshIcons, uaPlural
 } from "../core.js";
 import { onCacheReset, recallScreen, rememberScreen } from "../cache.js";
 import { segmentedHtml, switchHtml } from "../controls.js";
@@ -25,6 +25,12 @@ onScreen("warmup", { open: () => loadWarmup() });
 let detailHome = null;
 // The last card read for each account: shown at once when it is opened again.
 const warmupDetailCache = new Map();
+// Запізніла відповідь не лягає поверх новішої: окремо для таблиці й для картки.
+const profilesTurn = answerTurn();
+const detailTurn = answerTurn();
+// Перемикачі, чий запис ще в дорозі: акаунт → { agent, invites }. Читання таблиці, що
+// прийшло раніше за запис, не повертає їх назад (і не чіпає перемикачів інших рядків).
+const warmupSwitching = new Map();
 
 export const warmupState = {
   // Вимкнені, з тегами й Ban — згорнуті під робочими (аудит 16.10); розгортаються кнопкою.
@@ -32,11 +38,18 @@ export const warmupState = {
   config: null,
   dashboard: null,
   profiles: [],
+  // «Ще не читали», «порожньо» й «не вдалося прочитати» — три різні речі на екрані.
+  profilesRead: false,
+  profilesError: "",
   selectedAccountId: null,
   selectedProfileId: null,
   detail: null,
+  // Картку показано, але свіже читання не вдалося.
+  detailError: "",
   busy: false,
   error: "",
+  // Помилка — від читання екрана (тоді поруч «Повторити»), а не від натиснутої дії.
+  errorFromRead: false,
   // The warm-up schedule itself: one strategy for every account, held as the
   // server sends it and edited as `strategyDraft`, day by day. The draft is
   // null until somebody opens the editor, so an open panel with no edits and a
@@ -102,6 +115,14 @@ function resetWarmupScreen() {
   warmupRecalled = false;
   warmupInboxRecalled = false;
   Object.assign(warmupState, JSON.parse(WARMUP_INITIAL));
+  profilesTurn.next();
+  detailTurn.next();
+  warmupSwitching.clear();
+  warmupDetailCache.clear();
+  warmupHealthDraft = null;
+  Object.assign(tagsEdit, { profileId: null, draft: [], typed: "", busy: false, error: "" });
+  warmupPeople = { accountId: null, rows: null, error: "", search: "", filter: "friends" };
+  warmupNetwork = { accountId: null, data: null, error: "", busy: false, shown: 50 };
   // The shell can become visible before new reads settle. Erase old account
   // names and campaign text now, while the previous session is being closed.
   // The campaign panel's own markup (and the listeners bound to it) is built
@@ -127,6 +148,70 @@ export function warmupApi(path, options) {
 /** Дії прогріву й стани акаунта — українською, однаково в картці й у сесіях. */
 const WARMUP_KIND_UA = { profile_view: "Перегляди профілів", like: "Лайки", connect: "Запити в друзі", post_comment: "Коментарі", follow: "Підписки", message: "Повідомлення" };
 const WARMUP_HEALTH_LABEL = { ok: "Усе гаразд", needs_login: "Потрібен вхід", captcha: "Капча", blocked: "Заблоковано" };
+
+const WARMUP_SERVER_HEALTH = { OK: "усе гаразд", "Needs login": "потрібен вхід", Captcha: "капча", Blocked: "заблоковано", ok: "усе гаразд", needs_login: "потрібен вхід", captcha: "капча", blocked: "заблоковано" };
+const WARMUP_SERVER_ACTIONS = { "Profile views": "Перегляди профілів", Likes: "Лайки", "Connection requests": "Запити в друзі", Comments: "Коментарі", Follows: "Підписки" };
+
+/**
+ * Сервер пише причини черги й лог англійською; на екрані вони українською з тим самим змістом.
+ * Порядок важливий лише для однакових початків. Невідоме речення показується як є.
+ */
+const WARMUP_SERVER_UA = [
+  [/^Excluded from warm-up$/, () => "Акаунт виключено з прогріву"],
+  [/^Excluded from warm-up — the run in progress was stopped$/, () => "Акаунт виключено з прогріву, поточний прогрів зупинено"],
+  [/^Back in the warm-up list$/, () => "Акаунт повернуто в список прогріву"],
+  [/^No warm-up in progress$/, () => "Прогрів не запущено"],
+  [/^Paused until (\S+)$/, (date) => `На паузі до ${date} включно`],
+  [/^Account health: (.+)$/, (health) => `Стан акаунта: ${WARMUP_SERVER_HEALTH[health] || health}`],
+  [/^Health: (.+?)( — .+)?$/, (health, note = "") => `Стан акаунта: ${WARMUP_SERVER_HEALTH[health] || health}${note}`],
+  [/^Agent: (\w+)( — .+)?$/, (health, note = "") => `Агент побачив: ${WARMUP_SERVER_HEALTH[health] || health}${note}`],
+  [/^The warm-up is finished — day (\d+) of (\d+)$/, (day, total) => `Прогрів завершено — день ${day} з ${total}`],
+  [/^(?:Day (\d+) of (\d+)|Working mode, day (\d+)) — (?:connection requests start on day (\d+)|(no connection requests are planned for today)|today's (\d+) connection requests are already spent)$/,
+    (day, total, working, starts, none, spent) => `${working ? `Робочий режим, день ${working}` : `День ${day} з ${total}`} — ${starts
+      ? `запити в друзі починаються з ${starts}-го дня` : none ? "на сьогодні запитів у друзі не заплановано" : `сьогоднішні запити в друзі вже використано: ${spent}`}`],
+  [/^(\d+) already claimed and today allows (\d+) — work through the queue first$/, (queued, quota) => `Уже закріплено: ${queued}, а на сьогодні дозволено ${quota} — спершу має пройти черга`],
+  [/^Nothing is claimed to this account right now$/, () => "Зараз за акаунтом нікого не закріплено"],
+  [/^No running campaign works this account$/, () => "Акаунт не веде жодна запущена кампанія"],
+  [/^LinkedIn warning — all actions stopped for (\d+) days$/, (days) => `Попередження LinkedIn — усі дії зупинено, днів: ${days}`],
+  [/^LinkedIn warning again — the pause now runs to (\S+)$/, (date) => `Знову попередження LinkedIn — пауза тепер до ${date}`],
+  [/^LinkedIn warning again — already paused until (\S+)$/, (date) => `Знову попередження LinkedIn — акаунт уже на паузі до ${date}`],
+  [/^LinkedIn limited invitations — none more today, tried again tomorrow; everything else goes on$/, () => "LinkedIn обмежив запрошення — сьогодні більше не шлемо, спробуємо завтра; решта роботи триває"],
+  [/^The pause after the warning is over — back to work on day (\d+)(?: \((\d+) more day\(s\) .+\))?$/, (day, stalled) => `Пауза після попередження скінчилась — акаунт знову працює, день ${day}${stalled ? ` (ще днів без роботи зараховано як паузу: ${stalled})` : ""}`],
+  [/^Warm-up started on "(.+)"$/, (name) => `Прогрів запущено за стратегією «${name}»`],
+  [/^Warm-up resumed early — (\d+) paused day\(s\) given back to the count$/, (days) => `Прогрів продовжено раніше — повернуто в рахунок днів паузи: ${days}`],
+  [/^Warm-up resumed$/, () => "Прогрів продовжено"],
+  [/^Warm-up stopped$/, () => "Прогрів зупинено"],
+  [/^Connection requests switched on for this account$/, () => "Запити в друзі для акаунта ввімкнено"],
+  [/^Connection requests switched off for this account — nothing else changes$/, () => "Запити в друзі для акаунта вимкнено — решта без змін"],
+  [/^Messages sync again for this account$/, () => "Повідомлення акаунта знову синхронізуються"],
+  [/^Messages stop syncing for this account — a person writes from it by hand$/, () => "Повідомлення акаунта більше не синхронізуються — людина пише з нього сама"],
+  [/^The session did not finish — not handed out again for (\d+) min( \(.+\))?$/, (minutes, note = "") => `Сесія не завершилась — наступна не раніше ніж за ${minutes} хв${note}`],
+  [/^Handed out (\d+) min ago and never reported back — available again$/, (minutes) => `Агент узяв акаунт ${minutes} хв тому й не відзвітував — акаунт знову вільний`],
+  [/^Agent session closed after (\d+) min without the agent reporting back$/, (minutes) => `Сесію агента закрито через ${minutes} хв: агент не відзвітував`],
+  [/^Worker finished the session( — .+)?$/, (note = "") => `Агент завершив сесію${note}`],
+  [/^Agent opened the profile$/, () => "Агент відкрив профіль"],
+  [/^Agent finished after (\d+) min — nothing done$/, (minutes) => `Агент завершив за ${minutes} хв — нічого не зроблено`],
+  [/^Agent finished after (\d+) min — (.+)$/, (minutes, did) => `Агент завершив за ${minutes} хв — ${did.replace(/(Profile views|Likes|Connection requests|Comments|Follows)(?=: )/g, (kind) => WARMUP_SERVER_ACTIONS[kind])}`],
+  [/^Profile opened(?: on (.+))?$/, (where) => `Профіль відкрито${where ? ` на ${where}` : ""}`],
+  [/^Profile closed after (\d+) min$/, (minutes) => `Профіль закрито через ${minutes} хв`],
+  [/^Handed to a worker — (working mode, )?day (\d+), (\d+) action\(s\) left today$/, (working, day, left) => `Агент узяв акаунт — ${working ? "робочий режим, " : ""}день ${day}, дій на сьогодні лишилось: ${left}`],
+  [/^Handed to a worker out of turn — (\d+) approved message\(s\) to send now, nothing else$/, (count) => `Агент узяв акаунт поза чергою — лише надіслати схвалені повідомлення: ${count}`],
+  [/^Handed to a worker because a person asked to refresh the conversations — .+$/, () => "Агент узяв акаунт, бо людина попросила оновити розмови — прочитати їх і надіслати схвалене, більше нічого"],
+  [/^Handed to a worker for a look into the inbox — .+$/, () => "Агент узяв акаунт, щоб прочитати розмови й надіслати схвалене, більше нічого"],
+  [/^A person asked to refresh the conversations now$/, () => "Людина попросила оновити розмови зараз"],
+  [/^(Profile views|Likes|Connection requests|Comments|Follows): (\d+) of (\d+) \(day (\d+)\)( — .+)?$/, (kind, done, quota, day, note = "") => `${WARMUP_SERVER_ACTIONS[kind]}: ${done} з ${quota} (день ${day})${note}`],
+  [/^Invitation accepted$/, () => "Запит у друзі прийнято"],
+  [/^Checked (\d+) sent invitations?: (\d+) accepted, (\d+) gone$/, (count, accepted, gone) => `Перевірено надісланих запитів: ${count}; прийнято ${accepted}, зникло ${gone}`]
+];
+
+export function warmupUa(text) {
+  const said = String(text || "");
+  for (const [pattern, words] of WARMUP_SERVER_UA) {
+    const match = pattern.exec(said);
+    if (match) return words(...match.slice(1)).replace(/\b(\d{4})-(\d{2})-(\d{2})\b/g, "$3.$2.$1");
+  }
+  return said;
+}
 
 const WARMUP_STATUS_TONE = {
   warming: "tone-live",
@@ -226,9 +311,31 @@ function warmupSyncSwitchHtml(profile) {
   });
 }
 
+/** Показане людиною тримається, доки сервер не відповів на її перемикання. */
+function keepWarmupSwitches(profiles) {
+  for (const profile of profiles) {
+    const kept = warmupSwitching.get(profile.account?.id);
+    if (!kept) continue;
+    if ("agent" in kept) profile.agentOff = kept.agent ? null : profile.agentOff || { since: new Date().toISOString() };
+    if ("invites" in kept) profile.connections = { ...(profile.connections || {}), off: !kept.invites };
+  }
+  return profiles;
+}
+
+function holdWarmupSwitch(accountId, name, value) {
+  const kept = { ...(warmupSwitching.get(accountId) || {}) };
+  if (value === undefined) delete kept[name];
+  else kept[name] = value;
+  if (Object.keys(kept).length) warmupSwitching.set(accountId, kept);
+  else warmupSwitching.delete(accountId);
+}
+
+const warmupProfileOf = (accountId) => warmupState.profiles.find((row) => row.account?.id === accountId);
+
 async function setWarmupAgent(accountId, enabled) {
-  const profile = warmupState.profiles.find((row) => row.account?.id === accountId);
+  const profile = warmupProfileOf(accountId);
   const before = profile?.agentOff ?? null;
+  holdWarmupSwitch(accountId, "agent", enabled);
   if (profile) {
     profile.agentOff = enabled ? null : { since: new Date().toISOString() };
     renderWarmupProfiles();
@@ -236,24 +343,16 @@ async function setWarmupAgent(accountId, enabled) {
   try {
     await warmupApi("/accounts/agent", { method: "POST", body: JSON.stringify({ accountId, enabled }) });
   } catch (error) {
-    if (profile) profile.agentOff = before;
+    holdWarmupSwitch(accountId, "agent");
+    // Таблицю могли перечитати, поки запит ішов: повертаємо на тому рядку, що зараз на екрані.
+    const row = warmupProfileOf(accountId);
+    if (row) row.agentOff = before;
     renderWarmupProfiles();
     window.alert?.(error?.message || "Не вдалося перемкнути синхронізацію повідомлень.");
     return;
   }
+  holdWarmupSwitch(accountId, "agent");
   await loadWarmupProfiles().catch(() => {});
-}
-
-/**
- * On a phone the day and today's requests do not get columns of their own —
- * the table would not fit 390px — so they ride under the name.
- */
-function warmupPhoneLine(profile) {
-  const { today = 0, quota = 0 } = profile.connections || {};
-  const parts = [];
-  if (profile.day) parts.push(`день ${profile.day}`);
-  if (quota > 0) parts.push(`запити ${today} з ${quota}`);
-  return parts.join(" · ");
 }
 
 /** Запити в друзі сьогодні: скільки з дозволених, смужка і перемикач поруч. */
@@ -313,7 +412,8 @@ function warmupInvitesSwitchHtml(profile) {
 }
 
 async function setWarmupInvites(accountId, enabled) {
-  const profile = warmupState.profiles.find((row) => row.account?.id === accountId);
+  const profile = warmupProfileOf(accountId);
+  holdWarmupSwitch(accountId, "invites", enabled);
   if (profile) {
     profile.connections = { ...(profile.connections || {}), off: !enabled, ...(enabled ? {} : { quota: 0 }) };
     renderWarmupProfiles();
@@ -321,11 +421,14 @@ async function setWarmupInvites(accountId, enabled) {
   try {
     await warmupApi("/accounts/invites", { method: "POST", body: JSON.stringify({ accountId, enabled }) });
   } catch (error) {
-    if (profile) profile.connections = { ...(profile.connections || {}), off: enabled };
+    holdWarmupSwitch(accountId, "invites");
+    const row = warmupProfileOf(accountId);
+    if (row) row.connections = { ...(row.connections || {}), off: enabled };
     renderWarmupProfiles();
     window.alert?.(error?.message || "Не вдалося змінити запити в друзі.");
     return;
   }
+  holdWarmupSwitch(accountId, "invites");
   await loadWarmupProfiles().catch(() => {});
 }
 
@@ -335,7 +438,13 @@ function renderWarmupConfigNote() {
   const config = warmupState.config;
   const problems = [];
 
-  if (warmupState.error) problems.push(escapeHtml(warmupState.error));
+  // Коли таблиці нема зовсім, помилка й «Повторити» стоять у ній самій.
+  const saidInTable = warmupState.error && warmupState.error === warmupState.profilesError && !warmupState.profiles.length;
+  if (warmupState.error && !saidInTable) {
+    problems.push(warmupState.errorFromRead
+      ? `Не все вдалося оновити: ${escapeHtml(warmupState.error)} <button class="text-button" type="button" data-warmup-retry>Повторити</button>`
+      : escapeHtml(warmupState.error));
+  }
   if (config && !config.configured) {
     problems.push(`База Anty не налаштована — задай на сервері ${escapeHtml(config.missing.join(", "))}.`);
   }
@@ -350,7 +459,14 @@ function renderWarmupConfigNote() {
   }
 
   note.hidden = problems.length === 0;
-  note.innerHTML = problems.map((problem) => `<p>${problem}</p>`).join("");
+  patchHtml(note, problems.map((problem) => `<p>${problem}</p>`).join(""));
+}
+
+/** Натиснута дія не вдалась: речення сервера над таблицею, без «Повторити». */
+function showWarmupError(error) {
+  warmupState.error = error.message;
+  warmupState.errorFromRead = false;
+  renderWarmupConfigNote();
 }
 
 /**
@@ -363,7 +479,7 @@ function renderWarmupStats() {
   if (!line) return;
   const dashboard = warmupState.dashboard;
   if (!dashboard) {
-    line.textContent = "";
+    line.textContent = "Сьогодні зроблено — з —";
     return;
   }
   const { totals, todayProgress } = dashboard;
@@ -442,14 +558,14 @@ function warmupCardCampaignHtml(accountId) {
  * question. The manual half of that panel (claim people, mark a request as sent
  * by hand) is gone: every one of the 41 requests so far came from the folder.
  */
-function warmupAccountQueueHtml(accountId) {
+function warmupAccountQueueHtml(accountId, open = null) {
   const queue = warmupQueueState(accountId);
   if (!queue) return "";
-  if (queue.error) return `<p class="warmup-queue-reason is-bad">${escapeHtml(queue.error)}</p>`;
+  if (queue.error) return `<p class="warmup-queue-reason is-bad">${escapeHtml(warmupUa(queue.error))}</p>${queue.retry ? '<div><button class="text-button" type="button" data-warmup-queue-retry>Повторити</button></div>' : ""}`;
   if (queue.unavailable) return "";
   const feedLine = warmupAutoFeedHtml(autoFeedFor(queue, warmupState.selectedCampaignId || ""));
-  const waiting = warmupQueueWaitingHtml(queue.waiting || []);
-  const reason = !waiting && !feedLine && queue.reason ? `<p class="warmup-queue-reason">${escapeHtml(queue.reason)}</p>` : "";
+  const waiting = warmupQueueWaitingHtml(queue.waiting || [], open);
+  const reason = !waiting && !feedLine && queue.reason ? `<p class="warmup-queue-reason">${escapeHtml(warmupUa(queue.reason))}</p>` : "";
   if (!feedLine && !waiting && !reason) return "";
   return `<section class="warmup-card-queue"><h3>Черга запитів</h3>${feedLine}${waiting}${reason}</section>`;
 }
@@ -458,7 +574,7 @@ function warmupAccountQueueHtml(accountId) {
  * Хто чекає, поки агент надішле запит, — і хто з них із папки, а кого
  * поставили вручну. Кнопок тут немає: це черга агента, не людини.
  */
-function warmupQueueWaitingHtml(rows) {
+function warmupQueueWaitingHtml(rows, open = null) {
   if (!rows.length) return "";
   const fromFolder = rows.filter((row) => row.fromFolder).length;
   const items = rows.map((row) => {
@@ -472,7 +588,7 @@ function warmupQueueWaitingHtml(rows) {
     const attention = row.parked
       ? `<span class="pill tone-warn" title="${escapeAttr(inviteAttentionText({ status: "waiting", parked: true }))}">потребує уваги</span>`
       : "";
-    return `<li>
+    return `<li${row.id ? ` data-key="${escapeAttr(row.id)}"` : ""}>
       <div class="warmup-lead-who">
         <strong>${escapeHtml(row.name || "Контакт без імені")}</strong>
         ${where ? `<span class="warmup-subtle">${escapeHtml(where)}</span>` : ""}
@@ -483,7 +599,7 @@ function warmupQueueWaitingHtml(rows) {
     </li>`;
   }).join("");
   const parked = rows.filter((row) => row.parked).length;
-  return `<details class="warmup-queue-waiting"${parked ? " open" : ""}>
+  return `<details class="warmup-queue-waiting"${(open ?? parked > 0) ? " open" : ""}>
     <summary>Чекають агента: ${warmupCount(rows.length)}${fromFolder ? ` · з папки ${warmupCount(fromFolder)}` : ""}${parked ? ` · потребують уваги ${warmupCount(parked)}` : ""}</summary>
     <ul class="warmup-leads warmup-queue-list">${items}</ul>
   </details>`;
@@ -514,7 +630,7 @@ function warmupAccountUnreadHtml(accountId) {
 // ── теги профілю Anty (власник 16.10: «додай в табличці статуси tags … і
 // можливість їх редагувати») ──────────────────────────────────────────────
 // The same tags the Anty app shows on the profile; saved straight into it.
-const tagsEdit = { profileId: null, draft: [], busy: false, error: "" };
+const tagsEdit = { profileId: null, draft: [], typed: "", busy: false, error: "" };
 
 function warmupTagTone(tag) {
   if (/ban|бан|мертв|dead|блок/i.test(tag)) return "tone-warn";
@@ -550,7 +666,7 @@ function warmupTagsCell(profile) {
   return `<div class="warmup-tags-editor" data-warmup-tags-editor>
     <div class="warmup-tags">${tagsEdit.draft.map((tag, index) => `<span class="pill ${warmupTagTone(tag)}">${escapeHtml(tag)}<button type="button" data-warmup-tag-drop="${index}" aria-label="Прибрати ${escapeAttr(tag)}">×</button></span>`).join("") || '<span class="warmup-subtle">тегів немає</span>'}</div>
     ${known.length ? `<div class="warmup-tags warmup-tags-known">${known.map((tag) => `<button type="button" class="pill tone-muted" data-warmup-tag-add="${escapeAttr(tag)}">+ ${escapeHtml(tag)}</button>`).join("")}</div>` : ""}
-    <form class="warmup-tags-form" data-warmup-tags-form><input name="tag" maxlength="40" placeholder="Новий тег" autocomplete="off" />
+    <form class="warmup-tags-form" data-warmup-tags-form><input name="tag" maxlength="40" placeholder="Новий тег" autocomplete="off" value="${escapeAttr(tagsEdit.typed)}" />
       <button type="submit" class="primary-button"${tagsEdit.busy ? " disabled" : ""}>${tagsEdit.busy ? "Зберігаю..." : "Зберегти"}</button>
       <button type="button" class="text-button" data-warmup-tags-cancel>Скасувати</button></form>
     ${tagsEdit.error ? `<small class="warmup-tags-error">${escapeHtml(tagsEdit.error)}</small>` : ""}
@@ -564,18 +680,22 @@ function addDraftTag(value) {
 
 async function saveWarmupTags(profileId, typed) {
   addDraftTag(typed);
+  tagsEdit.typed = "";
   tagsEdit.busy = true;
   tagsEdit.error = "";
+  const tags = [...tagsEdit.draft];
   renderWarmupProfiles();
+  // Поки зберігалось, могли відкрити теги іншого профілю: його чернетку не чіпаємо.
+  const stillOpen = () => tagsEdit.profileId === profileId;
   try {
-    await warmupApi("/profiles", { method: "PATCH", body: JSON.stringify({ id: profileId, tags: tagsEdit.draft }) });
+    await warmupApi("/profiles", { method: "PATCH", body: JSON.stringify({ id: profileId, tags }) });
     const profile = warmupState.profiles.find((row) => row.id === profileId);
-    if (profile) profile.tags = [...tagsEdit.draft];
-    for (const tag of tagsEdit.draft) if (!(warmupState.knownTags || []).some((item) => item.toLowerCase() === tag.toLowerCase())) (warmupState.knownTags ||= []).push(tag);
-    Object.assign(tagsEdit, { profileId: null, draft: [], busy: false });
+    if (profile) profile.tags = tags;
+    for (const tag of tags) if (!(warmupState.knownTags || []).some((item) => item.toLowerCase() === tag.toLowerCase())) (warmupState.knownTags ||= []).push(tag);
+    if (stillOpen()) Object.assign(tagsEdit, { profileId: null, draft: [], typed: "", busy: false });
   } catch (error) {
-    tagsEdit.busy = false;
-    tagsEdit.error = error?.message || "Теги не збереглися.";
+    if (stillOpen()) Object.assign(tagsEdit, { busy: false, error: error?.message || "Теги не збереглися." });
+    else window.alert?.(error?.message || "Теги не збереглися.");
   }
   renderWarmupProfiles();
 }
@@ -592,29 +712,54 @@ function parkWarmupDetail() {
   return panel;
 }
 
-function placeWarmupDetail(body) {
-  const panel = document.getElementById("warmupDetailPanel");
-  const row = warmupState.selectedProfileId ? body.querySelector(`tr[data-warmup-profile="${CSS.escape(warmupState.selectedProfileId)}"]`) : null;
-  if (!panel || !row || !warmupState.selectedAccountId) return;
-  const holder = document.createElement("tr");
-  holder.className = "warmup-detail-row";
-  const cell = document.createElement("td");
-  cell.colSpan = 7;
-  cell.appendChild(panel);
-  holder.appendChild(cell);
-  row.after(holder);
+/** Місце картки під її рядком; саму картку сюди переносить renderWarmupProfiles. */
+function warmupDetailHolderHtml(profile) {
+  if (!warmupState.selectedAccountId || profile.id !== warmupState.selectedProfileId) return "";
+  return `<tr class="warmup-detail-row" data-key="detail:${escapeAttr(profile.id)}"><td colspan="7" data-patch-skip></td></tr>`;
+}
+
+/** Рядок акаунта. `data-label` — підпис клітинки на телефоні, де рядок стає карткою. */
+function warmupProfileRowHtml(profile) {
+  const account = profile.account;
+  // The person the browser is actually signed in as, which is not the same
+  // string as the profile label somebody typed in Anty.
+  const identity = profile.identity || account?.identity || null;
+  const adopt = warmupProfileRank(profile) === 3
+    // Тег Ban: основна зелена кнопка тут підштовхувала прогрівати забанений акаунт (аудит 16.10, P1).
+    ? '<button class="text-button" type="button" data-warmup-adopt title="Тег Ban — акаунт забанено в LinkedIn. Прогрівати, лише якщо його розбанили.">Прогріти</button>'
+    : '<button class="primary-button" type="button" data-warmup-adopt>Прогріти</button>';
+  const sync = warmupSyncSwitchHtml(profile);
+  return `
+    <tr data-key="${escapeAttr(profile.id)}" data-warmup-profile="${escapeAttr(profile.id)}" class="${profile.id === warmupState.selectedProfileId ? "is-selected" : ""}">
+      <td class="warmup-profile-cell">
+        <strong title="${escapeHtml(identity?.name ? "Ім'я профілю LinkedIn · хто веде акаунт" : "Назва профілю в Anty: агент ще не прочитав ім'я в LinkedIn")}">${escapeHtml(profile.accountName || profile.name)}</strong>
+        ${account ? warmupAccountUnreadHtml(account.id) : ""}
+        ${profile.proxy ? "" : '<div class="warmup-subtle warmup-no-proxy" title="LinkedIn бачить справжню адресу цього профілю">без проксі</div>'}
+      </td>
+      <td class="warmup-tags-cell" data-label="Теги">${warmupTagsCell(profile)}</td>
+      <td class="warmup-sync-cell" data-label="${account ? "Синхронізація" : "Прогрів"}">${account ? (sync ? `${sync}${warmupSyncedLine(profile) ? `<div class="warmup-state-next">${escapeHtml(warmupSyncedLine(profile))}</div>` : ""}` : '<span class="warmup-subtle">—</span>') : adopt}</td>
+      <td class="warmup-state-cell" data-label="Стан">${account ? `${warmupStatusPill(profile)}<div class="warmup-state-next">${warmupNextSessionCell(profile)}</div>` : '<span class="warmup-subtle">не на прогріві</span>'}</td>
+      <td class="warmup-day-cell" data-label="День">${account && profile.day ? escapeHtml(profile.day) : '<span class="warmup-subtle">—</span>'}</td>
+      <td class="warmup-invites-col" data-label="Запити в друзі">${account ? warmupConnectionsCell(profile) : '<span class="warmup-subtle">—</span>'}</td>
+      <td class="warmup-campaign-cell" data-label="Кампанія">${account ? warmupCampaignCellHtml(account.id) : ""}</td>
+    </tr>`;
+}
+
+/** Таблиця без жодного рядка: ще не прочитано, не вдалося прочитати чи справді порожньо. */
+function warmupNoProfilesHtml() {
+  if (warmupState.profilesRead) {
+    return '<tr data-key="profiles:empty"><td colspan="7"><div class="empty-state">Акаунтів LinkedIn в Anty немає.</div></td></tr>';
+  }
+  if (warmupState.profilesError) {
+    return `<tr data-key="profiles:failed"><td colspan="7"><div class="empty-state">Не вдалося прочитати акаунти: ${escapeHtml(warmupState.profilesError)} <button class="text-button" type="button" data-warmup-retry>Повторити</button></div></td></tr>`;
+  }
+  return [1, 2, 3, 4].map((row) => `<tr class="warmup-row-waiting" data-key="profiles:waiting-${row}">${
+    ["Акаунт", "Теги", "Синхронізація", "Стан", "День", "Запити в друзі", "Кампанія"].map((label) => `<td data-label="${label}"><span class="warmup-subtle">—</span></td>`).join("")}</tr>`).join("");
 }
 
 export function renderWarmupProfiles() {
   const body = document.getElementById("warmupProfileTableBody");
   if (!body) return;
-  parkWarmupDetail();
-
-  if (!warmupState.profiles.length) {
-    body.innerHTML = '<tr><td colspan="7"><div class="empty-state">Акаунтів LinkedIn в Anty немає.</div></td></tr>';
-    renderWarmupCampaignDetail();
-    return;
-  }
 
   // Робочі акаунти — зверху; решта (вимкнені, з тегами, Ban) — згорнута групою під ними,
   // якщо серед них не відкрито той, на який дивляться (аудит 16.10, P2).
@@ -623,41 +768,42 @@ export function renderWarmupProfiles() {
   const showIdle = warmupState.showIdleProfiles || idle.some((profile) => profile.id === warmupState.selectedProfileId);
   const shown = showIdle ? sorted : sorted.filter((profile) => warmupProfileRank(profile) === 0);
   const idleToggle = idle.length && idle.length < sorted.length
-    ? `<tr class="warmup-idle-toggle"><td colspan="7"><button class="text-button" type="button" data-warmup-idle-toggle aria-expanded="${showIdle}"><i data-lucide="${showIdle ? "chevron-up" : "chevron-down"}"></i><span>${showIdle ? "Сховати" : "Показати"} ще ${idle.length} — вимкнені, з тегами, Ban</span></button></td></tr>`
+    ? `<tr class="warmup-idle-toggle" data-key="profiles:idle"><td colspan="7"><button class="text-button" type="button" data-warmup-idle-toggle aria-expanded="${showIdle}"><i data-lucide="${showIdle ? "chevron-up" : "chevron-down"}"></i><span>${showIdle ? "Сховати" : "Показати"} ще ${idle.length} — вимкнені, з тегами, Ban</span></button></td></tr>`
     : "";
+  // Усі вимкнені — групи нема, показуються всі: інакше таблиця стояла б порожньою.
+  const listed = shown.length ? shown : sorted;
   const firstIdle = idle[0]?.id;
+  const html = listed.length
+    ? listed.map((profile) => (profile.id === firstIdle ? idleToggle : "") + warmupProfileRowHtml(profile) + warmupDetailHolderHtml(profile)).join("")
+      + (!showIdle ? idleToggle : "")
+    : warmupNoProfilesHtml();
 
-  body.innerHTML = shown
-    .map((profile) => (profile.id === firstIdle ? idleToggle : "") + (() => {
-      const account = profile.account;
-      // The person the browser is actually signed in as, which is not the same
-      // string as the profile label somebody typed in Anty.
-      const identity = profile.identity || account?.identity || null;
-      const adopt = warmupProfileRank(profile) === 3
-        // Тег Ban: основна зелена кнопка тут підштовхувала прогрівати забанений акаунт (аудит 16.10, P1).
-        ? '<button class="text-button" type="button" data-warmup-adopt title="Тег Ban — акаунт забанено в LinkedIn. Прогрівати, лише якщо його розбанили.">Прогріти</button>'
-        : '<button class="primary-button" type="button" data-warmup-adopt>Прогріти</button>';
-      return `
-        <tr data-warmup-profile="${escapeHtml(profile.id)}" class="${profile.id === warmupState.selectedProfileId ? "is-selected" : ""}">
-          <td class="warmup-profile-cell">
-            <strong title="${escapeHtml(identity?.name ? "Ім'я профілю LinkedIn · хто веде акаунт" : "Назва профілю в Anty: агент ще не прочитав ім'я в LinkedIn")}">${escapeHtml(profile.accountName || profile.name)}</strong>
-            ${account ? warmupAccountUnreadHtml(account.id) : ""}
-            ${profile.proxy ? "" : '<div class="warmup-subtle warmup-no-proxy" title="LinkedIn бачить справжню адресу цього профілю">без проксі</div>'}
-            <div class="warmup-row-phone">${warmupSyncSwitchHtml(profile)}${warmupStatusPill(profile)}${account && warmupPhoneLine(profile) ? ` <span class="warmup-subtle">${escapeHtml(warmupPhoneLine(profile))}</span>` : ""}</div>
-          </td>
-          <td class="warmup-tags-cell">${warmupTagsCell(profile)}</td>
-          <td class="warmup-sync-cell">${account ? (warmupSyncSwitchHtml(profile) ? `${warmupSyncSwitchHtml(profile)}${warmupSyncedLine(profile) ? `<div class="warmup-state-next">${escapeHtml(warmupSyncedLine(profile))}</div>` : ""}` : '<span class="warmup-subtle">—</span>') : adopt}</td>
-          <td class="warmup-state-cell">${account ? `${warmupStatusPill(profile)}<div class="warmup-state-next">${warmupNextSessionCell(profile)}</div>` : '<span class="warmup-subtle">не на прогріві</span>'}</td>
-          <td class="warmup-day-cell">${account && profile.day ? escapeHtml(profile.day) : '<span class="warmup-subtle">—</span>'}</td>
-          <td class="warmup-invites-col">${account ? warmupConnectionsCell(profile) : '<span class="warmup-subtle">—</span>'}</td>
-          <td class="warmup-campaign-cell">${account ? warmupCampaignCellHtml(account.id) : ""}</td>
-        </tr>`;
-    })())
-    .join("") + (!showIdle && idleToggle ? idleToggle : "");
+  // Картка — один вузол зі своїми обробниками. Вона лишається на місці, доки її рядок є;
+  // інакше спершу вертається додому, щоб не зникнути разом із рядком.
+  const panel = document.getElementById("warmupDetailPanel");
+  const holder = panel?.closest(".warmup-detail-row");
+  const held = listed.some((profile) => warmupDetailHolderHtml(profile) && holder?.dataset.key === `detail:${profile.id}`);
+  if (!held) parkWarmupDetail();
+  patchHtml(body, html);
+  const place = body.querySelector(".warmup-detail-row > td");
+  if (panel && place && panel.parentElement !== place) place.appendChild(panel);
 
-  placeWarmupDetail(body);
   renderWarmupCampaignDetail();
   refreshIcons();
+}
+
+/** Набране у «Стані акаунта» й ще не збережене: { accountId, health, note }. */
+let warmupHealthDraft = null;
+
+/** Картка до першої відповіді: ті самі розділи, у кожному «—». */
+function warmupDetailWaitingHtml() {
+  return ["Сьогодні", "Кампанія й черга", "Друзі й запрошення", "Стан акаунта", "Сесії"]
+    .map((title) => `<section class="wa-section"><h3>${title}</h3><p class="wa-muted">—</p></section>`).join("");
+}
+
+function warmupDetailErrorHtml(message) {
+  return `<p class="warmup-queue-reason is-bad">Не вдалося прочитати акаунт: ${escapeHtml(message)}</p>
+    <div class="wa-controls"><button class="text-button" type="button" data-warmup-detail-retry>Повторити</button></div>`;
 }
 
 function renderWarmupDetail() {
@@ -672,14 +818,15 @@ function renderWarmupDetail() {
   const panel = document.getElementById("warmupDetailPanel");
   if (panel) panel.hidden = !detail;
   if (!detail) {
-    body.innerHTML = "";
+    patchHtml(body, "");
     return;
   }
+  const card = (html) => patchHtml(body, `<div data-key="card:${escapeAttr(warmupState.selectedAccountId || "")}">${html}</div>`);
   // Opened, not read yet: the card stands under the row at once and fills in.
   if (detail.loading) {
     title.textContent = detail.label || "Акаунт";
-    subtitle.textContent = "";
-    body.innerHTML = '<div class="empty-state">Завантажую…</div>';
+    subtitle.textContent = warmupState.detailError ? "" : "Читаю…";
+    card(warmupState.detailError ? warmupDetailErrorHtml(warmupState.detailError) : warmupDetailWaitingHtml());
     return;
   }
 
@@ -715,29 +862,31 @@ function renderWarmupDetail() {
 
   const controls = [];
   if (account.status === "excluded") {
-    controls.push('<button class="text-button" type="button" data-warmup-control="include">Повернути в список</button>');
+    controls.push('<button class="text-button" type="button" data-key="include" data-warmup-control="include">Повернути в список</button>');
   } else if (!warmup || warmup.state === "completed" || !warmup.runId) {
-    controls.push('<button class="primary-button" type="button" data-warmup-control="start">Почати прогрів</button>');
-    controls.push('<button class="text-button" type="button" data-warmup-control="exclude">Виключити</button>');
+    controls.push('<button class="primary-button" type="button" data-key="start" data-warmup-control="start">Почати прогрів</button>');
+    controls.push('<button class="text-button" type="button" data-key="exclude" data-warmup-control="exclude">Виключити</button>');
   } else if (warmup.state === "paused") {
     // The pause ends by itself; this is for ending it early.
-    controls.push('<button class="primary-button" type="button" data-warmup-control="resume" title="Продовжити зараз, не чекаючи кінця паузи">Продовжити</button>');
-    controls.push('<button class="danger-button" type="button" data-warmup-control="stop">Зупинити</button>');
+    controls.push('<button class="primary-button" type="button" data-key="resume" data-warmup-control="resume" title="Продовжити зараз, не чекаючи кінця паузи">Продовжити</button>');
+    controls.push('<button class="danger-button" type="button" data-key="stop" data-warmup-control="stop">Зупинити</button>');
   } else {
-    controls.push('<button type="button" data-warmup-control="warning"><i data-lucide="triangle-alert"></i><span>Прилетіло попередження</span></button>');
-    controls.push('<button class="danger-button" type="button" data-warmup-control="stop"><i data-lucide="square"></i><span>Зупинити</span></button>');
+    controls.push('<button type="button" data-key="warning" data-warmup-control="warning"><i data-lucide="triangle-alert"></i><span>Прилетіло попередження</span></button>');
+    controls.push('<button class="danger-button" type="button" data-key="stop" data-warmup-control="stop"><i data-lucide="square"></i><span>Зупинити</span></button>');
   }
 
   // 12.10, the owner: a blocked account is put away by one button, and from
   // then on it raises nothing anywhere; the same button brings it back.
   if (account.status !== "excluded") {
     controls.push(account.health === "blocked"
-      ? '<button class="text-button" type="button" data-warmup-block="ok">Розблокувати</button>'
-      : '<button class="danger-button" type="button" data-warmup-block="blocked" title="LinkedIn заблокував акаунт: агент його більше не відкриває, і він ніде не висить жовтим"><i data-lucide="ban"></i><span>Позначити заблокованим</span></button>');
+      ? '<button class="text-button" type="button" data-key="unblock" data-warmup-block="ok">Розблокувати</button>'
+      : '<button class="danger-button" type="button" data-key="block" data-warmup-block="blocked" title="LinkedIn заблокував акаунт: агент його більше не відкриває, і він ніде не висить жовтим"><i data-lucide="ban"></i><span>Позначити заблокованим</span></button>');
   }
 
+  const draft = warmupHealthDraft?.accountId === account.id ? warmupHealthDraft : null;
+  const shownHealth = draft?.health ?? account.health;
   const healthOptions = (warmupState.config?.healthValues || [])
-    .map(({ value, label }) => `<option value="${escapeHtml(value)}" ${account.health === value ? "selected" : ""}>${escapeHtml(WARMUP_HEALTH_LABEL[value] || label)}</option>`)
+    .map(({ value, label }) => `<option value="${escapeHtml(value)}" ${shownHealth === value ? "selected" : ""}>${escapeHtml(WARMUP_HEALTH_LABEL[value] || label)}</option>`)
     .join("");
 
   const rules = warmup?.rules?.length
@@ -749,7 +898,7 @@ function renderWarmupDetail() {
   const sessions = detail.sessions.length
     ? `<div class="table-wrap"><table class="wa-sessions">
         <thead><tr><th>Коли</th><th>Тривалість</th><th>Хто</th><th>Що зроблено</th></tr></thead>
-        <tbody>${detail.sessions.slice(0, 8).map((session) => `<tr>
+        <tbody>${detail.sessions.slice(0, 8).map((session) => `<tr${session.id ? ` data-key="${escapeAttr(session.id)}"` : ""}>
           <td>${escapeHtml(new Date(session.startedAt).toLocaleString("uk-UA", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" }))}</td>
           <td>${session.endedAt ? `${session.durationMin} хв` : '<span class="pill tone-live">іде зараз</span>'}</td>
           <td>${escapeHtml(session.source === "agent" ? "агент" : session.source === "manual" ? "вручну" : session.source || "")}</td>
@@ -760,52 +909,58 @@ function renderWarmupDetail() {
   const events = detail.events.length
     ? detail.events
         .slice(0, 12)
-        .map((event) => `<li class="level-${escapeHtml(event.level)}"><span>${new Date(event.created_at).toLocaleString("uk-UA", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" })}</span> ${escapeHtml(event.message)}</li>`)
+        .map((event) => `<li${event.id ? ` data-key="${escapeAttr(event.id)}"` : ""} class="level-${escapeHtml(event.level)}"><span>${new Date(event.created_at).toLocaleString("uk-UA", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" })}</span> ${escapeHtml(warmupUa(event.message))}</li>`)
         .join("")
     : "<li>У лозі ще порожньо.</li>";
 
-  const queue = warmupAccountQueueHtml(account.id);
-  const campaignTick = warmupCardCampaignHtml(account.id);
+  // Розгорнуте людиною лишається розгорнутим: оновлення картки не закриває логу й черги.
+  const shownCard = body.querySelector(`[data-key="card:${CSS.escape(account.id)}"]`);
+  const logOpen = Boolean(shownCard?.querySelector(".wa-log")?.open);
+  const queueState = warmupQueueState(account.id);
+  const queue = warmupAccountQueueHtml(account.id, shownCard?.querySelector(".warmup-queue-waiting")?.open ?? null)
+    || `<p class="wa-muted">${queueState ? escapeHtml(queueState.unavailable || "У черзі нікого.") : "Черга: читаю…"}</p>`;
 
-  body.innerHTML = `
+  card(`
+    ${warmupState.detailError ? `<div data-key="failed">${warmupDetailErrorHtml(warmupState.detailError)}</div>` : ""}
     <div class="warmup-detail-controls wa-controls">${controls.join("")}</div>
-    ${warmupAccountRepliesHtml(account.id)}
+    <div data-key="replies">${warmupAccountRepliesHtml(account.id)}</div>
     ${warmup?.state === "paused" && warmup.pausedUntil
       ? warmup.pauseCause === "invite_limit"
         ? `<p class="warmup-paused">Ліміт LinkedIn: з цього акаунта LinkedIn тиждень не приймає нових запитів у друзі («${escapeHtml(warmup.pauseNote || "запрошення не надіслано")}»). Ліміт рахує всі запити за останні 7 днів, зокрема надіслані поза цією системою. До ${escapeHtml(warmup.pausedUntil)} включно акаунт нічого не робить, далі прогрів продовжиться сам, а ці дні в нього не рахуються.</p>`
         : `<p class="warmup-paused">На паузі після попередження: до ${escapeHtml(warmup.pausedUntil)} включно акаунт нічого не робить. Далі прогрів продовжиться сам, а дні паузи в нього не рахуються.</p>`
       : ""}
-    ${tiles ? `<section class="wa-section">
+    ${tiles ? `<section class="wa-section" data-key="today">
       <h3>Сьогодні</h3>
       <div class="wa-tiles warmup-actions">${tiles}</div>
       ${rules}
     </section>` : ""}
-    ${campaignTick || queue ? `<section class="wa-section">
+    <section class="wa-section" data-key="queue">
       <h3>Кампанія й черга</h3>
-      ${campaignTick}
+      ${warmupCardCampaignHtml(account.id)}
       ${queue}
-    </section>` : ""}
+    </section>
     ${warmupPeople.accountId === account.id ? warmupPeopleSectionHtml() : ""}
-    <section class="wa-section">
+    <section class="wa-section" data-key="health">
       <h3>Стан акаунта</h3>
       <div class="warmup-health wa-health">
         <select id="warmupHealthSelect" aria-label="Стан акаунта">${healthOptions}</select>
-        <input id="warmupHealthNote" type="text" placeholder="Що ти побачив?" value="${escapeHtml(account.healthNote || "")}" />
+        <input id="warmupHealthNote" type="text" placeholder="Що ти побачив?" value="${escapeAttr(draft?.note ?? account.healthNote ?? "")}" />
         <button type="button" data-warmup-health><i data-lucide="save"></i><span>Зберегти</span></button>
       </div>
     </section>
-    ${accountLeadgenSlot(account.id)}
-    <section class="wa-section">
+    <div data-key="leadgen" data-patch-skip>${accountLeadgenSlot(account.id)}</div>
+    <section class="wa-section" data-key="sessions">
       <h3>Сесії</h3>
       ${sessions}
     </section>
-    <details class="wa-section wa-log">
+    <details class="wa-section wa-log" data-key="log"${logOpen ? " open" : ""}>
       <summary><h3>Лог</h3><span class="wa-muted">${detail.events.length ? `останні: ${Math.min(12, detail.events.length)}` : "порожньо"}</span></summary>
       <ul class="warmup-events">${events}</ul>
     </details>
-  `;
+  `);
   refreshIcons();
-  void fillAccountLeadgen();
+  // Хто веде акаунт, пише свій модуль — один раз на картку, далі він сам міняє своє місце.
+  if (!body.querySelector("[data-account-leadgen] :is(p, select)")) void fillAccountLeadgen();
 }
 
 /**
@@ -846,7 +1001,8 @@ async function loadWarmupQueue(accountId) {
       error: error.status === 404 ? "" : error.message,
       unavailable: error.status === 404
         ? "Цей сервер ще не тримає черги закріплень, тож звідси нічого не закріпити."
-        : ""
+        : "",
+      retry: error.status !== 404 && error.status !== 409
     };
   }
 }
@@ -854,8 +1010,21 @@ async function loadWarmupQueue(accountId) {
 async function loadWarmupProfiles() {
   // This workspace warms LinkedIn accounts and nothing else; Anty's other
   // profiles are not ours to show.
-  const payload = await warmupApi("/profiles?platform=linkedin");
-  warmupState.profiles = payload.profiles;
+  const mine = profilesTurn.next();
+  let payload;
+  try {
+    payload = await warmupApi("/profiles?platform=linkedin");
+  } catch (error) {
+    if (!profilesTurn.is(mine)) return;
+    // Показані рядки лишаються; без жодного рядка таблиця каже про помилку сама.
+    warmupState.profilesError = error?.message || "сервер не відповів";
+    renderWarmupProfiles();
+    throw error;
+  }
+  if (!profilesTurn.is(mine)) return;
+  warmupState.profiles = keepWarmupSwitches(payload.profiles || []);
+  warmupState.profilesRead = true;
+  warmupState.profilesError = "";
   warmupState.knownTags = payload.knownTags || [];
   renderWarmupProfiles();
   // Картка автозапитів називає акаунти іменами — перемалювати, щойно імена прийшли.
@@ -863,34 +1032,46 @@ async function loadWarmupProfiles() {
 }
 
 async function loadWarmupAccountDetail(accountId) {
+  const mine = detailTurn.next();
+  warmupState.detailError = "";
   if (!accountId) {
     warmupState.detail = null;
     renderWarmupDetail();
     return;
   }
   // Власник 16.10: «додаткова інформація довго відкривається». The card opens
-  // at once — with what was read last time for this account, or «Завантажую…» —
-  // and the queue (the slow CRM read) no longer holds the rest back.
+  // at once — with what was read last time for this account, or its empty
+  // sections — and the queue (the slow CRM read) no longer holds the rest back.
   const label = warmupState.profiles.find((row) => row.account?.id === accountId)?.name || "";
   warmupState.detail = warmupDetailCache.get(accountId) || { loading: true, label };
+  if (warmupPeople.accountId !== accountId) warmupPeople = { accountId, rows: null, error: "", search: "", filter: "friends" };
   renderWarmupDetail();
   void loadWarmupQueue(accountId).then(() => {
     if (warmupState.selectedAccountId === accountId && !warmupState.detail?.loading) renderWarmupDetail();
   });
-  const [accountPayload, sessionsPayload, eventsPayload] = await Promise.all([
-    warmupApi(`/accounts?id=${encodeURIComponent(accountId)}`),
-    warmupApi(`/sessions?accountId=${encodeURIComponent(accountId)}`),
-    warmupApi(`/events?accountId=${encodeURIComponent(accountId)}&limit=30`)
-  ]);
+  let answers;
+  try {
+    answers = await Promise.all([
+      warmupApi(`/accounts?id=${encodeURIComponent(accountId)}`),
+      warmupApi(`/sessions?accountId=${encodeURIComponent(accountId)}`),
+      warmupApi(`/events?accountId=${encodeURIComponent(accountId)}&limit=30`)
+    ]);
+  } catch (error) {
+    if (!detailTurn.is(mine) || warmupState.selectedAccountId !== accountId) return;
+    warmupState.detailError = error?.message || "сервер не відповів";
+    renderWarmupDetail();
+    if (!warmupState.detail?.loading) void loadWarmupPeople(accountId);
+    return;
+  }
   // Another account was opened (or this one closed) while these were on their way.
-  if (warmupState.selectedAccountId !== accountId) return;
+  if (!detailTurn.is(mine) || warmupState.selectedAccountId !== accountId) return;
+  const [accountPayload, sessionsPayload, eventsPayload] = answers;
   warmupState.detail = {
     account: accountPayload.account,
     sessions: sessionsPayload.sessions,
     events: eventsPayload.events
   };
   warmupDetailCache.set(accountId, warmupState.detail);
-  if (warmupPeople.accountId !== accountId) warmupPeople = { accountId, rows: null, error: "", search: "", filter: "friends" };
   renderWarmupDetail();
   void loadWarmupPeople(accountId);
 }
@@ -940,11 +1121,16 @@ export async function loadWarmupPeople(accountId) {
   } catch (error) {
     if (warmupPeople.accountId !== accountId) return;
     warmupPeople.error = error.status === 404 ? "" : error.message;
-    warmupPeople.rows = warmupPeople.rows || [];
+    // Не прочитали — не те саме, що «нікому не надсилав»: порожній список лише тоді, коли сервер його не має.
+    if (error.status === 404) warmupPeople.rows = warmupPeople.rows || [];
   }
+  renderWarmupPeople();
+}
+
+/** Лише розділ «Друзі й запрошення»: решта картки, пошук і прокрутка лишаються. */
+function renderWarmupPeople() {
   const section = document.getElementById("warmupPeopleSection");
-  if (section) section.outerHTML = warmupPeopleSectionHtml();
-  else if (warmupState.detail?.account?.id === accountId) renderWarmupDetail();
+  if (section) patchHtml(section, warmupPeopleInnerHtml());
   refreshIcons();
 }
 
@@ -971,12 +1157,13 @@ function warmupNetworkListHtml() {
     ? '<span class="wa-muted">Оновлення замовлено — агент перечитає в найближчій сесії.</span>'
     : `<button type="button" class="text-button" data-warmup-network-refresh${warmupNetwork.busy ? " disabled" : ""}><i data-lucide="refresh-cw"></i><span>Оновити</span></button>`;
   const head = `<div class="wa-network-status"><span class="wa-muted">${status}</span>${refresh}</div>${warmupNetwork.error ? `<p class="warmup-queue-reason is-bad">${escapeHtml(warmupNetwork.error)}</p>` : ""}`;
+  if (!data && warmupNetwork.error) return `<p class="warmup-queue-reason is-bad">Не вдалося прочитати друзів: ${escapeHtml(warmupNetwork.error)}</p><div><button class="text-button" type="button" data-warmup-people-retry>Повторити</button></div>`;
   if (!shown.length) return `${head}${people.length ? '<p class="wa-muted">Нікого не знайдено — змініть пошук.</p>' : ""}`;
   return `${head}<div class="table-wrap"><table class="wa-people">
     <thead><tr><th>Людина</th><th>У друзях з</th><th>Звідки</th><th></th></tr></thead>
     <tbody>${shown.slice(0, warmupNetwork.shown).map((person) => {
       const row = ours.get(person.slug);
-      return `<tr>
+      return `<tr${person.slug ? ` data-key="${escapeAttr(person.slug)}"` : ""}>
       <td>${row?.crmContactId
         ? `<button type="button" class="wa-person-link" data-warmup-person="${escapeAttr(row.crmContactId)}">${escapeHtml(person.name)}</button>`
         : `<strong>${escapeHtml(person.name)}</strong>`}<small>${escapeHtml(person.headline || "")}</small></td>
@@ -997,7 +1184,7 @@ function warmupPeopleListHtml() {
   }
   return `<div class="table-wrap"><table class="wa-people">
     <thead><tr><th>Людина</th><th>Стан</th><th>Запит</th><th>Прийняв(ла)</th><th></th></tr></thead>
-    <tbody>${shown.slice(0, 300).map((row) => `<tr>
+    <tbody>${shown.slice(0, 300).map((row) => `<tr${row.id ? ` data-key="${escapeAttr(row.id)}"` : ""}>
       <td>${row.crmContactId
         ? `<button type="button" class="wa-person-link" data-warmup-person="${escapeAttr(row.crmContactId)}">${escapeHtml(row.personName || "без імені")}</button>`
         : `<strong>${escapeHtml(row.personName || "без імені")}</strong>`}
@@ -1010,16 +1197,21 @@ function warmupPeopleListHtml() {
 }
 
 function warmupPeopleSectionHtml() {
-  const rows = warmupPeople.rows;
-  return `<section class="wa-section" id="warmupPeopleSection">
+  return `<section class="wa-section" id="warmupPeopleSection">${warmupPeopleInnerHtml()}</section>`;
+}
+
+function warmupPeopleInnerHtml() {
+  const { rows, error } = warmupPeople;
+  return `
     <h3>Друзі й запрошення</h3>
-    ${rows === null ? '<p class="wa-muted">Читаємо...</p>' : warmupPeopleBodyHtml(rows)}
-  </section>`;
+    ${rows !== null ? warmupPeopleBodyHtml(rows) : error
+      ? `<p class="warmup-queue-reason is-bad">Не вдалося прочитати: ${escapeHtml(error)}</p><div><button class="text-button" type="button" data-warmup-people-retry>Повторити</button></div>`
+      : '<p class="wa-muted">Читаємо...</p>'}`;
 }
 
 function warmupPeopleBodyHtml(rows) {
   return `
-    ${warmupPeople.error ? `<p class="warmup-queue-reason is-bad">${escapeHtml(warmupPeople.error)}</p>` : ""}
+    ${warmupPeople.error ? `<p class="warmup-queue-reason is-bad">Не оновилось: ${escapeHtml(warmupPeople.error)}</p><div><button class="text-button" type="button" data-warmup-people-retry>Повторити</button></div>` : ""}
     <div class="wa-people-tools">
       ${segmentedHtml([
         ...WARMUP_PEOPLE_FILTERS.map(([key, label, test]) => [key, label, String(rows.filter(test).length)]),
@@ -1077,6 +1269,7 @@ export function recallWarmup() {
   const saved = recallScreen("warmup")?.value;
   if (!saved?.config) return false;
   for (const key of WARMUP_REMEMBERED) if (key in saved) warmupState[key] = saved[key];
+  if (warmupState.profiles.length) warmupState.profilesRead = true;
   return true;
 }
 
@@ -1105,11 +1298,19 @@ export async function loadWarmup({ full = true } = {}) {
   if (warmupState.busy) return;
   warmupState.busy = true;
   warmupState.error = "";
+  warmupState.errorFromRead = false;
+  if (!warmupState.profilesRead) warmupState.profilesError = "";
   if (recallWarmup()) {
     renderWarmupConfigNote();
     renderWarmupStats();
     renderWarmupStrategy();
     renderWarmupCampaigns({ resetForm: true });
+    renderWarmupProfiles();
+  } else if (!warmupState.profilesRead) {
+    // Нічого ще не бачили: каркас із «—» стоїть одразу, відповіді лягають на свої місця.
+    renderWarmupConfigNote();
+    renderWarmupStats();
+    renderWarmupCampaigns();
     renderWarmupProfiles();
   }
   renderWarmupRefreshing(true);
@@ -1141,6 +1342,10 @@ export async function loadWarmup({ full = true } = {}) {
       // draws over the sentences below.
       await reading;
       warmupState.profiles = [];
+      warmupState.folders = [];
+      warmupState.campaigns = [];
+      warmupState.profilesRead = false;
+      warmupState.profilesError = "сервер не підключений до бази Anty.";
       warmupState.foldersReady = false;
       warmupState.campaignsReady = false;
       warmupState.campaignsError = "Прогрів на цьому сервері не налаштований, тож немає папок, на яких будувати кампанію.";
@@ -1162,16 +1367,20 @@ export async function loadWarmup({ full = true } = {}) {
     }
 
     const parts = await reading;
+    // Відкрита картка перечитується, навіть коли інша частина екрана не прочиталась.
+    if (warmupState.selectedAccountId) await loadWarmupAccountDetail(warmupState.selectedAccountId);
     const failed = parts.find((part) => part.status === "rejected");
     if (failed) throw failed.reason;
-    if (warmupState.selectedAccountId) await loadWarmupAccountDetail(warmupState.selectedAccountId);
     rememberWarmup();
-    if (await synced) {
+    // Друге читання таблиці — лише коли звірка справді відкрила чи закрила сесію.
+    const reconciled = await synced;
+    if (reconciled?.opened > 0 || reconciled?.closed > 0) {
       await loadWarmupProfiles();
       rememberWarmup();
     }
   } catch (error) {
     warmupState.error = error.message;
+    warmupState.errorFromRead = true;
     renderWarmupConfigNote();
   } finally {
     warmupState.busy = false;
@@ -1189,8 +1398,7 @@ async function warmupControl(action, extra = {}) {
     });
     await loadWarmup({ full: false });
   } catch (error) {
-    warmupState.error = error.message;
-    renderWarmupConfigNote();
+    showWarmupError(error);
   }
 }
 
@@ -1201,7 +1409,9 @@ async function selectWarmupProfile(profileId, { keepOpen = false } = {}) {
   if (!keepOpen && warmupState.selectedProfileId === profileId && warmupState.detail) {
     warmupState.selectedProfileId = null;
     warmupState.selectedAccountId = null;
+    detailTurn.next();
     warmupState.detail = null;
+    warmupState.detailError = "";
     renderWarmupDetail();
     renderWarmupProfiles();
     return;
@@ -1225,12 +1435,19 @@ async function adoptWarmupProfile(profileId) {
     warmupState.selectedAccountId = created.account.id;
     await warmupControl("start");
   } catch (error) {
-    warmupState.error = error.message;
-    renderWarmupConfigNote();
+    showWarmupError(error);
   }
 }
 
 document.getElementById("warmupRefreshBtn")?.addEventListener("click", () => loadWarmup());
+
+document.getElementById("warmupConfigNote")?.addEventListener("click", (event) => {
+  if (event.target.closest("[data-warmup-retry]")) void loadWarmup();
+});
+
+document.getElementById("warmupProfileTableBody")?.addEventListener("input", (event) => {
+  if (event.target.closest("[data-warmup-tags-form]")) tagsEdit.typed = event.target.value;
+});
 
 document.getElementById("warmupProfileTableBody")?.addEventListener("change", (event) => {
   // The account's card sits inside the table now; its own listeners answer for it.
@@ -1246,6 +1463,7 @@ document.getElementById("warmupProfileTableBody")?.addEventListener("change", (e
 
 document.getElementById("warmupProfileTableBody")?.addEventListener("click", (event) => {
   if (event.target.closest("#warmupDetailPanel")) return;
+  if (event.target.closest("[data-warmup-retry]")) return void loadWarmup();
   if (event.target.closest("[data-warmup-idle-toggle]")) {
     warmupState.showIdleProfiles = !warmupState.showIdleProfiles;
     renderWarmupProfiles();
@@ -1257,7 +1475,7 @@ document.getElementById("warmupProfileTableBody")?.addEventListener("click", (ev
   const editTags = event.target.closest("[data-warmup-tags-edit]");
   if (editTags) {
     const profile = warmupState.profiles.find((row) => row.id === editTags.dataset.warmupTagsEdit);
-    Object.assign(tagsEdit, { profileId: profile?.id || null, draft: [...(profile?.tags || [])], busy: false, error: "" });
+    Object.assign(tagsEdit, { profileId: profile?.id || null, draft: [...(profile?.tags || [])], typed: "", busy: false, error: "" });
     renderWarmupProfiles();
     document.querySelector("[data-warmup-tags-form] input")?.focus();
     return;
@@ -1267,12 +1485,10 @@ document.getElementById("warmupProfileTableBody")?.addEventListener("click", (ev
     const add = event.target.closest("[data-warmup-tag-add]");
     if (drop) tagsEdit.draft.splice(Number(drop.dataset.warmupTagDrop), 1);
     else if (add) addDraftTag(add.dataset.warmupTagAdd);
-    else if (event.target.closest("[data-warmup-tags-cancel]")) Object.assign(tagsEdit, { profileId: null, draft: [], error: "" });
+    else if (event.target.closest("[data-warmup-tags-cancel]")) Object.assign(tagsEdit, { profileId: null, draft: [], typed: "", error: "" });
     else return;
-    const typed = document.querySelector("[data-warmup-tags-form] input")?.value || "";
     renderWarmupProfiles();
-    const input = document.querySelector("[data-warmup-tags-form] input");
-    if (input) { input.value = typed; input.focus(); }
+    document.querySelector("[data-warmup-tags-form] input")?.focus();
     return;
   }
   // Перемикач сам відповідає подією change (нижче); клік по ньому не відкриває рядок акаунта.
@@ -1298,7 +1514,25 @@ document.getElementById("warmupProfileTableBody")?.addEventListener("click", (ev
   selectWarmupProfile(profileId);
 });
 
+/** Вибране й набране у «Стані акаунта» — у чернетку цього акаунта, поки не збережено. */
+function keepWarmupHealthDraft(event) {
+  if (event.target.id !== "warmupHealthSelect" && event.target.id !== "warmupHealthNote") return;
+  warmupHealthDraft = {
+    accountId: warmupState.selectedAccountId,
+    health: document.getElementById("warmupHealthSelect")?.value,
+    note: document.getElementById("warmupHealthNote")?.value || ""
+  };
+}
+
+/** Записане сервером стає станом картки; чернетка йде, лише якщо відтоді її не міняли. */
+function warmupHealthSaved(accountId, health, note, draft) {
+  const known = warmupDetailCache.get(accountId);
+  if (known) Object.assign(known.account, { health, healthNote: note });
+  if (warmupHealthDraft === draft) warmupHealthDraft = null;
+}
+
 document.getElementById("warmupDetailBody")?.addEventListener("change", (event) => {
+  keepWarmupHealthDraft(event);
   const tick = event.target.closest("[data-warmup-account-tick]");
   if (!tick) return;
   toggleWarmupAccount(tick.dataset.warmupAccountTick, tick.checked);
@@ -1312,6 +1546,9 @@ document.getElementById("warmupDetailBody")?.addEventListener("click", (event) =
     showWarmupInboxThread(thread.dataset.warmupThreadAccount, thread.dataset.warmupThread);
     return;
   }
+  if (event.target.closest("[data-warmup-detail-retry]")) return void loadWarmupAccountDetail(warmupState.selectedAccountId);
+  if (event.target.closest("[data-warmup-queue-retry]")) return void refreshWarmupAccountQueue();
+  if (event.target.closest("[data-warmup-people-retry]")) return void loadWarmupPeople(warmupPeople.accountId);
   const control = event.target.closest("[data-warmup-control]");
   if (control) {
     warmupControl(control.dataset.warmupControl);
@@ -1320,15 +1557,13 @@ document.getElementById("warmupDetailBody")?.addEventListener("click", (event) =
   const peopleFilter = event.target.closest("[data-warmup-people-filter]");
   if (peopleFilter) {
     warmupPeople.filter = peopleFilter.dataset.warmupPeopleFilter;
-    const section = document.getElementById("warmupPeopleSection");
-    if (section) section.outerHTML = warmupPeopleSectionHtml();
-    refreshIcons();
+    renderWarmupPeople();
     return;
   }
   if (event.target.closest("[data-warmup-network-more]")) {
     warmupNetwork.shown += 50;
     const list = document.getElementById("warmupPeopleList");
-    if (list) { list.innerHTML = warmupPeopleListHtml(); refreshIcons(list); }
+    if (list) { patchHtml(list, warmupPeopleListHtml()); refreshIcons(list); }
     return;
   }
   const networkRefresh = event.target.closest("[data-warmup-network-refresh]");
@@ -1340,9 +1575,7 @@ document.getElementById("warmupDetailBody")?.addEventListener("click", (event) =
       .catch((error) => { warmupNetwork.error = error.message; })
       .finally(() => {
         warmupNetwork.busy = false;
-        const section = document.getElementById("warmupPeopleSection");
-        if (section) section.outerHTML = warmupPeopleSectionHtml();
-        refreshIcons();
+        renderWarmupPeople();
       });
     return;
   }
@@ -1359,29 +1592,28 @@ document.getElementById("warmupDetailBody")?.addEventListener("click", (event) =
   if (block) {
     const health = block.dataset.warmupBlock;
     if (health === "blocked" && !window.confirm("Позначити акаунт заблокованим? Агент перестане його відкривати, а нагадування про нього зникнуть з Workspace і «Головної».")) return;
+    const accountId = warmupState.selectedAccountId;
+    const said = health === "blocked" ? "Заблоковано в LinkedIn" : "";
+    const draft = warmupHealthDraft;
     warmupApi("/accounts/health", {
       method: "POST",
-      body: JSON.stringify({ accountId: warmupState.selectedAccountId, health, note: health === "blocked" ? "Заблоковано в LinkedIn" : "" })
+      body: JSON.stringify({ accountId, health, note: said })
     })
-      .then((payload) => { announceReassigned(payload?.reassigned); return loadWarmup({ full: false }); })
-      .catch((error) => {
-        warmupState.error = error.message;
-        renderWarmupConfigNote();
-      });
+      .then((payload) => { warmupHealthSaved(accountId, health, said, draft); announceReassigned(payload?.reassigned); return loadWarmup({ full: false }); })
+      .catch(showWarmupError);
     return;
   }
   if (event.target.closest("[data-warmup-health]")) {
     const health = document.getElementById("warmupHealthSelect")?.value;
     const note = document.getElementById("warmupHealthNote")?.value || "";
+    const accountId = warmupState.selectedAccountId;
+    const draft = warmupHealthDraft;
     warmupApi("/accounts/health", {
       method: "POST",
-      body: JSON.stringify({ accountId: warmupState.selectedAccountId, health, note })
+      body: JSON.stringify({ accountId, health, note })
     })
-      .then((payload) => { announceReassigned(payload?.reassigned); return loadWarmup({ full: false }); })
-      .catch((error) => {
-        warmupState.error = error.message;
-        renderWarmupConfigNote();
-      });
+      .then((payload) => { warmupHealthSaved(accountId, health, note, draft); announceReassigned(payload?.reassigned); return loadWarmup({ full: false }); })
+      .catch(showWarmupError);
   }
 });
 
@@ -1424,11 +1656,12 @@ export const WARMUP_OUTREACH_TONE = {
 };
 
 document.getElementById("warmupDetailBody")?.addEventListener("input", (event) => {
+  keepWarmupHealthDraft(event);
   if (event.target.id !== "warmupPeopleSearch") return;
   warmupPeople.search = event.target.value;
   warmupNetwork.shown = 50;
   const list = document.getElementById("warmupPeopleList");
-  if (list) { list.innerHTML = warmupPeopleListHtml(); refreshIcons(list); }
+  if (list) { patchHtml(list, warmupPeopleListHtml()); refreshIcons(list); }
 });
 
 // Enter in the tag field, or «Зберегти»: what is typed is added, then all is saved into Anty.

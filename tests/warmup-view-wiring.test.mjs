@@ -155,6 +155,7 @@ test("the campaign detail shows the state note only when there is one to say", (
       warmupForecastHtml: () => ({ tone: "", html: "" }),
       warmupTickedAccountsLine: () => "",
       planSummaryHtml: () => "",
+      patchHtml: (target, html) => { target.innerHTML = html; },
       refreshIcons: () => {}
     });
     detail.get("renderWarmupCampaignDetail")();

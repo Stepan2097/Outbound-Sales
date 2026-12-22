@@ -118,6 +118,7 @@ function panel({ api, strategy = serverStrategy(), open = true, extra = {} } = {
     warmupState,
     warmupApi: api || (async () => { throw new Error("warmupApi не мав викликатись"); }),
     document: { getElementById: (id) => els[id] || null },
+    patchHtml: (target, html) => { target.innerHTML = html; },
     refreshIcons: () => {}
   });
   return { els, warmupState, main, label, render: main.get("renderWarmupStrategy"), edit: main.get("editWarmupStrategyDay") };

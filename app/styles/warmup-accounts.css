@@ -319,35 +319,62 @@
   margin: 4px 0 14px;
 }
 
-/* On a phone: «Веде», the account and its next session. The status, the day
-   and today's requests move under the name, so the table fits 390px with
-   nothing to scroll sideways. */
-.warmup-row-phone {
-  display: none;
-}
-
+/* Телефон (таск 8aa7ef3a): рядок акаунта стає карткою з підписаними клітинками, тож
+   «Прогріти», теги й обидва перемикачі лишаються під рукою. Правила — лише для самої
+   таблиці акаунтів (через «>»): таблиці сесій і друзів у картці показують усі колонки. */
 @media (max-width: 720px) {
-  .warmup-list-panel table {
+  .warmup-list-panel > .table-wrap > table,
+  .warmup-list-panel > .table-wrap > table > tbody,
+  .warmup-list-panel > .table-wrap > table > tbody > tr > td {
+    display: block;
     min-width: 0;
   }
 
-  .warmup-list-panel th:nth-child(n+2),
-  .warmup-list-panel td:nth-child(n+2):not([colspan]) {
+  .warmup-list-panel > .table-wrap > table > thead {
     display: none;
   }
 
-  .warmup-list-panel th,
-  .warmup-list-panel td {
-    padding-left: 8px;
-    padding-right: 8px;
+  .warmup-list-panel > .table-wrap > table > tbody > tr {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px 12px;
+    padding: 12px;
+    border-bottom: 1px solid var(--line);
   }
 
-  .warmup-row-phone {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 4px 6px;
-    margin-top: 4px;
+  .warmup-list-panel > .table-wrap > table > tbody > tr > td {
+    padding: 0;
+    border: 0;
+  }
+
+  .warmup-list-panel > .table-wrap > table > tbody > tr > td:is(:first-child, [colspan], .warmup-tags-cell, .warmup-campaign-cell) {
+    grid-column: 1 / -1;
+  }
+
+  .warmup-list-panel > .table-wrap > table > tbody > tr > td:empty {
+    display: none;
+  }
+
+  .warmup-list-panel > .table-wrap > table > tbody > tr > td[data-label]::before {
+    content: attr(data-label);
+    display: block;
+    margin-bottom: 3px;
+    color: var(--muted);
+    font-size: 11px;
+  }
+
+  .warmup-list-panel > .table-wrap > table > tbody > tr.warmup-detail-row {
+    padding: 0;
+  }
+
+  .warmup-list-panel .warmup-state-next,
+  .warmup-list-panel .warmup-invites-health {
+    white-space: normal;
+  }
+
+  /* Відкрита картка гортається разом зі сторінкою, а не у власному віконці. */
+  .warmup-list-panel > .table-wrap:has(.warmup-detail-row) {
+    max-height: none;
   }
 
   /* An e-mail as an account name has no space to break at. */
@@ -684,7 +711,14 @@
   background: var(--accent);
 }
 @media (max-width: 720px) {
-  .warmup-list-panel table {
+  /* Таблиці всередині картки акаунта читаються цілком і гортаються вбік у своєму контейнері. */
+  .wa-section .table-wrap > table.wa-sessions,
+  .wa-section .table-wrap > table.wa-people {
+    min-width: 520px;
+  }
+
+  .wa-people-search {
+    flex: 1 1 100%;
     min-width: 0;
   }
 }

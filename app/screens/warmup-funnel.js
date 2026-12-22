@@ -3,7 +3,8 @@
 // «Головної» (12.10, власник: «це перенести в розділ прогрів лінкедін»).
 // Ті самі числа, що й раніше, з того самого /api/warmup/home.
 
-import { escapeHtml, onScreen, refreshIcons } from "../core.js";
+import { onCacheReset, recallScreen, rememberScreen } from "../cache.js";
+import { answerTurn, escapeHtml, onScreen, patchHtml, refreshIcons } from "../core.js";
 import { warmupApi, warmupCount } from "./warmup-accounts.js";
 
 // Конвеєр автозапитів прогріву — на «Прогріві» (з кампаніями лідгенів не пов'язаний, Марко 16.10).
@@ -22,7 +23,9 @@ const HOME_STEPS = [
   { key: "replied", label: "Відповіли", hint: "написали у відповідь" }
 ];
 
+/** Без даних — ті самі п'ять плиток із «—»: блок одразу має свою висоту. */
 export function homeFunnelHtml(data) {
+  if (!data) data = {};
   const funnel = data.funnel || {};
   const today = data.today || {};
   const extra = {
@@ -34,21 +37,37 @@ export function homeFunnelHtml(data) {
   return `<ol class="home-funnel">${HOME_STEPS.map((step) => `
     <li class="home-step is-${step.key}">
       <span class="home-step-label">${escapeHtml(step.label)}</span>
-      <strong class="home-step-value">${warmupCount(Number(funnel[step.key]) || 0)}</strong>
+      <strong class="home-step-value">${data.funnel ? warmupCount(Number(funnel[step.key]) || 0) : "—"}</strong>
       <span class="home-step-hint">${escapeHtml(extra[step.key] || step.hint)}</span>
     </li>`).join("")}</ol>`;
 }
 
-
 let funnel = { data: null, error: "" };
+const turn = answerTurn();
+onCacheReset(() => {
+  turn.next();
+  funnel = { data: null, error: "" };
+  renderWarmupFunnel();
+});
+
+/** У пам'ять вкладки йдуть лише числа: людей, яким час писати, відповідь теж несе. */
+const funnelNumbers = ({ funnel: steps, today, toWriteTotal }) => ({ funnel: steps, today, toWriteTotal });
 
 export async function loadWarmupFunnel() {
   const root = document.getElementById("warmupFunnelPanel");
   if (!root) return;
-  if (!funnel.data) renderWarmupFunnel();
+  if (!funnel.data) {
+    funnel = { data: recallScreen("warmup-funnel")?.value || null, error: "" };
+    renderWarmupFunnel();
+  }
+  const mine = turn.next();
   try {
-    funnel = { data: await warmupApi("/home"), error: "" };
+    const data = funnelNumbers(await warmupApi("/home"));
+    if (!turn.is(mine)) return;
+    funnel = { data, error: "" };
+    rememberScreen("warmup-funnel", data);
   } catch (error) {
+    if (!turn.is(mine)) return;
     funnel = { ...funnel, error: error?.message || "Не вдалося прочитати." };
   }
   renderWarmupFunnel();
@@ -60,14 +79,17 @@ export function renderWarmupFunnel() {
   const data = funnel.data;
   const subtitle = data?.today
     ? `Сьогодні: ${warmupCount(data.today.invited || 0)} запрошень, ${warmupCount(data.today.replied || 0)} відповідей`
-    : funnel.error || "Рахуємо...";
+    : funnel.error ? "" : "Рахуємо...";
+  const failed = funnel.error
+    ? `<span>Не оновилось: ${escapeHtml(funnel.error)}</span><button class="text-button" type="button" data-warmup-funnel-refresh>Повторити</button>`
+    : "";
   // Без свого заголовка: це конвеєр автозапитів, і стоїть під їхнім заголовком (власник 25.11).
-  root.innerHTML = `
+  patchHtml(root, `
     <div class="warmup-funnel-head">
-      <span>${escapeHtml(subtitle)}</span>
+      ${subtitle ? `<span>${escapeHtml(subtitle)}</span>` : ""}${failed}
       <button class="icon-button" type="button" data-warmup-funnel-refresh title="Оновити числа" aria-label="Оновити числа"><i data-lucide="refresh-cw"></i></button>
     </div>
-    ${data ? homeFunnelHtml(data) : ""}`;
+    ${homeFunnelHtml(data)}`);
   refreshIcons(root);
 }
 

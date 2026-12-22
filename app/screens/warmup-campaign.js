@@ -10,11 +10,11 @@ import {
   autoFeedLine, campaignFeedStart, campaignStateNote
 } from "../warmup-view.js";
 import {
-  escapeAttr, escapeHtml, refreshIcons, uaPlural
+  escapeAttr, escapeHtml, patchHtml, refreshIcons, uaPlural
 } from "../core.js";
 import { switchHtml } from "../controls.js";
 import {
-  WARMUP_CAMPAIGN_STATE_LABEL, WARMUP_CAMPAIGN_TONE, WARMUP_DEFAULT_FROM_DAY, WARMUP_EDITABLE_KINDS, WARMUP_EMPTY_FILTERS, WARMUP_KIND_LABEL, refreshWarmupAccountQueue, renderWarmupProfiles, warmupApi, warmupCount, warmupDuration, warmupState, warmupStatusPill
+  WARMUP_CAMPAIGN_STATE_LABEL, WARMUP_CAMPAIGN_TONE, WARMUP_DEFAULT_FROM_DAY, WARMUP_EDITABLE_KINDS, WARMUP_EMPTY_FILTERS, WARMUP_KIND_LABEL, refreshWarmupAccountQueue, renderWarmupProfiles, warmupApi, warmupCount, warmupDuration, warmupState, warmupStatusPill, warmupUa
 } from "./warmup-accounts.js";
 // «Як іде розсилка» — панель «Прогріву»; WorkSpace (кампанії лідгенів) підтягується звідси ж,
 // бо main.js уже на межі в 12 рядків.
@@ -397,7 +397,7 @@ function warmupCampaignRowHtml(campaign, rank) {
     </div>`;
 
   return `
-    <article class="warmup-campaign-row feed-card ${tone} ${selected ? "is-selected" : ""}" data-warmup-campaign="${escapeAttr(campaign.id)}">
+    <article class="warmup-campaign-row feed-card ${tone} ${selected ? "is-selected" : ""}" data-key="${escapeAttr(campaign.id)}" data-warmup-campaign="${escapeAttr(campaign.id)}">
       <header class="feed-card-head">
         <div class="warmup-campaign-name">
           <button class="warmup-campaign-select" type="button" data-warmup-campaign-select aria-pressed="${selected}">${escapeHtml(campaign.name || "Кампанія без назви")}</button>
@@ -410,33 +410,46 @@ function warmupCampaignRowHtml(campaign, rank) {
     </article>`;
 }
 
+/** Картка автозапитів до першої відповіді: ті самі підписи й висота, замість даних — «—». */
+function warmupCampaignWaitingHtml() {
+  return `<article class="warmup-campaign-row feed-card is-muted" data-key="campaigns:waiting">
+      <header class="feed-card-head"><div class="warmup-campaign-name">—</div></header>
+      <dl class="kv">${["Папка CRM", "Акаунти", "Старт", "Межа людей"].map((label) => `<div><dt>${label}</dt><dd>—</dd></div>`).join("")}</dl>
+      <div class="progress"><div class="progress-bar"><span style="width:0%"></span></div><div class="progress-label"><span>—</span></div></div>
+    </article>`;
+}
+
 function renderWarmupCampaignList() {
   const host = document.getElementById("warmupCampaignList");
   if (!host) return;
 
+  let rank = 0;
+  const rows = () => warmupState.campaigns
+    .map((campaign) => warmupCampaignRowHtml(campaign, campaign.state === "running" ? ++rank : 0))
+    .join("");
+
   if (warmupState.campaignsError) {
-    host.innerHTML = `<div class="warmup-leads-prompt is-bad"><strong>${escapeHtml(warmupState.campaignsError)}</strong>
-      <span>Поки сервер не відповідає, ніщо на цій панелі не зберігається, і акаунти далі закріплюють людей звідти, куди їх спрямували раніше.</span></div>`;
+    // Прочитане раніше лишається під поясненням: збій читання не стирає кампаній.
+    patchHtml(host, `<div class="warmup-leads-prompt is-bad" data-key="campaigns:failed"><strong>${escapeHtml(warmupState.campaignsError)}</strong>
+      <span>Поки сервер не відповідає, ніщо на цій панелі не зберігається, і акаунти далі закріплюють людей звідти, куди їх спрямували раніше.</span>
+      <div><button class="text-button" type="button" data-warmup-campaigns-retry>Повторити</button></div></div>${rows()}`);
     refreshIcons();
     return;
   }
 
   if (!warmupState.campaignsReady) {
-    host.innerHTML = '<div class="empty-state">Завантажуємо кампанії...</div>';
+    patchHtml(host, warmupCampaignWaitingHtml());
     return;
   }
 
   if (!warmupState.campaigns.length) {
-    host.innerHTML = `<div class="warmup-leads-prompt"><strong>Кампаній поки немає.</strong>
-      <span>Кампанія — це одна папка, акаунти, які її ведуть, і продукт. Створи одну, і ця панель скаже, у що вона насправді виллється, ще до першого надсилання.</span></div>`;
+    patchHtml(host, `<div class="warmup-leads-prompt" data-key="campaigns:empty"><strong>Кампаній поки немає.</strong>
+      <span>Кампанія — це одна папка, акаунти, які її ведуть, і продукт. Створи одну, і ця панель скаже, у що вона насправді виллється, ще до першого надсилання.</span></div>`);
     refreshIcons();
     return;
   }
 
-  let rank = 0;
-  host.innerHTML = warmupState.campaigns
-    .map((campaign) => warmupCampaignRowHtml(campaign, campaign.state === "running" ? ++rank : 0))
-    .join("");
+  patchHtml(host, rows());
   refreshIcons();
 }
 
@@ -450,9 +463,9 @@ export function renderWarmupCampaignDetail() {
 
   const campaign = warmupSelectedCampaign();
   if (!campaign) {
-    host.innerHTML = warmupState.campaignsReady && warmupState.campaigns.length
+    patchHtml(host, warmupState.campaignsReady && warmupState.campaigns.length
       ? '<div class="empty-state">Обери кампанію, щоб побачити, у що вона виллється.</div>'
-      : "";
+      : "");
     return;
   }
 
@@ -469,11 +482,11 @@ export function renderWarmupCampaignDetail() {
   const problem = tone === "is-bad" ? (html.match(/<p class="warmup-forecast-hint">([\s\S]*?)<\/p>/) || [])[1] || "" : "";
   const note = campaignStateNote(campaign, WARMUP_DEFAULT_FROM_DAY);
 
-  host.innerHTML = `
+  patchHtml(host, `
     ${problem ? `<p class="warmup-campaign-problem">${problem}</p>` : ""}${stale}
     ${warmupState.campaignNotice ? `<p class="warmup-campaign-problem">${escapeHtml(warmupState.campaignNotice)}</p>` : ""}
     ${note ? `<p class="warmup-campaign-state-note">${escapeHtml(note)}</p>` : ""}
-    ${campaign.maxPeople && campaign.distribution ? warmupScenarioLine(campaign) : ""}`;
+    ${campaign.maxPeople && campaign.distribution ? warmupScenarioLine(campaign) : ""}`.trim());
   refreshIcons();
 }
 
@@ -513,22 +526,22 @@ function renderWarmupCampaignAccounts(selected, { force = false } = {}) {
   if (!force && host.dataset.signature === signature) return;
   host.dataset.signature = signature;
   if (!profiles.length) {
-    host.innerHTML = '<p class="campaign-form-hint">Акаунтів на прогріві ще немає — їх додають на вкладці «Прогрів».</p>';
+    patchHtml(host, '<p class="campaign-form-hint">Акаунтів на прогріві ще немає — їх додають на вкладці «Прогрів».</p>');
     return;
   }
-  host.innerHTML = profiles.map((profile) => {
+  patchHtml(host, profiles.map((profile) => {
     const account = profile.account;
     const retired = account.status === "excluded" || account.health === "blocked";
     const other = warmupState.campaigns.find((campaign) => campaign.id !== editingId && campaign.state === "running" && (campaign.accountIds || []).includes(account.id));
     const checked = selected.has(account.id);
     const hint = retired ? "заблокований або виключений" : other ? `веде «${other.name || "іншу кампанію"}»` : "";
-    return `<label class="campaign-account ${checked ? "is-on" : ""} ${retired ? "is-retired" : ""}">
+    return `<label data-key="${escapeAttr(account.id)}" class="campaign-account ${checked ? "is-on" : ""} ${retired ? "is-retired" : ""}">
       <input type="checkbox" data-campaign-account value="${escapeAttr(account.id)}" ${checked ? "checked" : ""} ${retired && !checked ? "disabled" : ""} />
       <span class="campaign-account-name">${escapeHtml(profile.name)}</span>
       ${warmupStatusPill(profile)}
       ${hint ? `<small>${escapeHtml(hint)}</small>` : ""}
     </label>`;
-  }).join("");
+  }).join(""));
 }
 
 function renderWarmupCampaignForm({ resetForm = false } = {}) {
@@ -629,7 +642,7 @@ export function renderWarmupCampaigns({ resetForm = false } = {}) {
 
 /** Чи годує ця кампанія акаунт сама — одним реченням; слова в `autoFeedLine`. */
 export function warmupAutoFeedHtml(feed) {
-  const line = autoFeedLine(feed, WARMUP_DEFAULT_FROM_DAY);
+  const line = autoFeedLine(feed?.blocked ? { ...feed, blocked: warmupUa(feed.blocked) } : feed, WARMUP_DEFAULT_FROM_DAY);
   if (!line) return "";
   return `<p class="warmup-queue-feed ${line.tone}"><i data-lucide="${line.icon}"></i><span>${escapeHtml(line.text)}</span></p>`;
 }
@@ -650,7 +663,8 @@ export async function loadWarmupCampaigns({ resetForm = true } = {}) {
     warmupState.folders = folders.value.folders || [];
     warmupState.foldersReady = true;
   } else {
-    warmupState.foldersReady = false;
+    // Папки, прочитані раніше, лишаються: інакше відкрита форма губила б вибрану.
+    warmupState.foldersReady = warmupState.folders.length > 0;
     problems.push(folders.reason?.status === 404
       ? "Цей сервер ще не віддає список папок, тож тут не вибрати папку."
       : `Список папок не вдалося прочитати: ${folders.reason?.message}`);
@@ -660,8 +674,7 @@ export async function loadWarmupCampaigns({ resetForm = true } = {}) {
     warmupState.campaigns = campaigns.value.campaigns || [];
     warmupState.campaignsReady = true;
   } else {
-    warmupState.campaignsReady = false;
-    warmupState.campaigns = [];
+    warmupState.campaignsReady = warmupState.campaigns.length > 0;
     problems.push(campaigns.reason?.status === 404
       ? "Цей сервер ще не тримає кампаній, тож створене тут не збережеться."
       : `Кампанії не вдалося прочитати: ${campaigns.reason?.message}`);
@@ -993,7 +1006,7 @@ function warmupStrategyRowHtml(day, previous) {
   const note = day.connectionNote && typeof day.connectionNote === "object";
   const allowsConnect = (day.quotas?.connect || [0, 0])[1] > 0;
 
-  return `<tr class="${opens ? "is-phase-start" : ""}">
+  return `<tr class="${opens ? "is-phase-start" : ""}" data-key="day:${day.day}">
     <th scope="row">
       <strong>День ${day.day}</strong>
       ${opens ? `<span class="warmup-subtle">${escapeHtml(day.label || "без назви")}</span>` : ""}
@@ -1024,17 +1037,18 @@ export function renderWarmupStrategy() {
 
   if (toggle) {
     toggle.hidden = !strategy;
-    toggle.innerHTML = warmupState.strategyOpen
+    patchHtml(toggle, warmupState.strategyOpen
       ? '<i data-lucide="chevron-up"></i><span>Згорнути</span>'
-      : '<i data-lucide="chevron-down"></i><span>Відкрити деталі</span>';
+      : '<i data-lucide="chevron-down"></i><span>Відкрити деталі</span>');
   }
 
   if (warmupState.strategyError && !strategy) {
     pill.className = "pill tone-bad";
     pill.textContent = "недоступно";
     body.hidden = false;
-    body.innerHTML = `<div class="warmup-leads-prompt is-bad"><strong>${escapeHtml(warmupState.strategyError)}</strong>
-      <span>Доки так, розклад звідси не змінити. Акаунти, які вже прогріваються, працюють за тим, з яким почали.</span></div>`;
+    patchHtml(body, `<div class="warmup-leads-prompt is-bad"><strong>${escapeHtml(warmupState.strategyError)}</strong>
+      <span>Доки так, розклад звідси не змінити. Акаунти, які вже прогріваються, працюють за тим, з яким почали.</span>
+      <div><button class="text-button" type="button" data-warmup-strategy-retry>Повторити</button></div></div>`);
     refreshIcons();
     return;
   }
@@ -1043,7 +1057,7 @@ export function renderWarmupStrategy() {
     pill.className = "pill tone-muted";
     pill.textContent = "завантаження";
     body.hidden = true;
-    body.innerHTML = "";
+    patchHtml(body, "");
     return;
   }
 
@@ -1051,14 +1065,16 @@ export function renderWarmupStrategy() {
   pill.className = "pill tone-live";
   pill.textContent = `${days.length} ${uaPlural(days.length, "день", "дні", "днів")} · ${phases} ${uaPlural(phases, "фаза", "фази", "фаз")}`;
   if (subtitle) {
-    subtitle.textContent = strategy.name
+    subtitle.textContent = warmupState.strategyError && !warmupState.strategyOpen
+      ? `Не оновилось: ${warmupState.strategyError}`
+      : strategy.name
       ? `${strategy.name} — одна на всі акаунти: скільки чого дозволено кожного дня`
       : "Одна на всі акаунти: скільки чого дозволено кожного дня";
   }
 
   body.hidden = !warmupState.strategyOpen;
   if (!warmupState.strategyOpen) {
-    body.innerHTML = "";
+    patchHtml(body, "");
     return;
   }
 
@@ -1070,7 +1086,7 @@ export function renderWarmupStrategy() {
     ? `<p class="warmup-strategy-problem">${escapeHtml(warmupState.strategyError)}</p>`
     : "";
 
-  body.innerHTML = `
+  patchHtml(body, `
     <p class="warmup-strategy-lead">Кожна цифра — це діапазон: агент щодня бере число всередині нього, окреме для кожного акаунта, щоб чотири акаунти не робили щоранку однакові п'ять переглядів. Нуль означає, що цього дня така дія заборонена.</p>
     <div class="table-wrap">
       <table class="warmup-strategy-table">
@@ -1090,7 +1106,7 @@ export function renderWarmupStrategy() {
         <i data-lucide="undo-2"></i><span>Скасувати зміни розкладу</span>
       </button>
       <p class="warmup-strategy-warning">Зберігається кнопкою «Зберегти розклад» нижче. Зміни діють на прогони, які почнуться після збереження. Акаунт, який уже прогрівається, доживе свої дні за тим розкладом, з яким стартував, — інакше правки сьогодні переписували б те, під що він уже працював.</p>
-    </div>`;
+    </div>`);
   renderWarmupPanelSave();
   refreshIcons();
 }
@@ -1117,7 +1133,7 @@ export async function loadWarmupStrategy({ keepDraft = false } = {}) {
     warmupState.strategy = list.find((row) => row.isDefault) || list[0] || null;
     warmupState.strategyError = warmupState.strategy ? "" : "Цей сервер не має жодної стратегії прогріву.";
   } catch (error) {
-    warmupState.strategy = null;
+    // Показаний розклад лишається; без нього панель каже, чому його нема.
     warmupState.strategyError = error.message || "Стратегію не вдалося прочитати.";
   }
   // Edits in progress survive a refresh of the same schedule; a different one
@@ -1186,6 +1202,8 @@ document.getElementById("warmupStrategyBody")?.addEventListener("change", (event
   const kind = field.dataset.warmupKind;
   const bound = field.dataset.warmupBound;
   const value = Math.max(0, Math.min(99, Math.round(Number(field.value) || 0)));
+  // Поле з фокусом береже набране (patch.js): обрізане до 0–99 число показуємо одразу.
+  field.value = String(value);
   editWarmupStrategyDay(day, (row) => {
     const [low = 0, high = 0] = row.quotas?.[kind] || [];
     const next = bound === "low" ? [value, Math.max(value, high)] : [Math.min(low, value), value];
@@ -1201,6 +1219,7 @@ document.getElementById("warmupStrategyBody")?.addEventListener("change", (event
 });
 
 document.getElementById("warmupStrategyBody")?.addEventListener("click", (event) => {
+  if (event.target.closest("[data-warmup-strategy-retry]")) return void loadWarmupStrategy({ keepDraft: true });
   if (event.target.closest("#warmupStrategyResetBtn")) {
     warmupState.strategyDraft = null;
     warmupState.strategyError = "";
@@ -1283,6 +1302,7 @@ document.getElementById("warmupCampaignDeleteBtn")?.addEventListener("click", ()
 for (const input of Object.values(warmupFilterInputs())) input?.addEventListener("input", renderWarmupFiltersSummary);
 
 document.getElementById("warmupCampaignList")?.addEventListener("click", (event) => {
+  if (event.target.closest("[data-warmup-campaigns-retry]")) return void loadWarmupCampaigns({ resetForm: false });
   const row = event.target.closest("[data-warmup-campaign]");
   if (!row) return;
   const campaignId = row.dataset.warmupCampaign;
