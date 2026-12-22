@@ -186,6 +186,9 @@ export function renderTopbar() {
 }
 
 export async function bootApplication() {
+  // Усі файли на місці: перезапуск із index.html (bootGuard) більше не потрібен.
+  globalThis.outboundStarted = true;
+  try { window.sessionStorage.removeItem("outboundBootTries"); } catch { /* лише лічильник */ }
   const hash = new URLSearchParams(window.location.hash.replace(/^#/, ""));
   if (hash.get("type") === "recovery" && hash.get("access_token")) {
     authMode = "reset";

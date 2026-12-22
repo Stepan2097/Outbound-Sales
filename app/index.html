@@ -46,7 +46,21 @@
     <link rel="stylesheet" href="/styles/stelemind.css" />
     <link rel="stylesheet" href="/styles/controls.css" />
     <script async id="lucideScript" src="https://unpkg.com/lucide@1.74.0/dist/umd/lucide.min.js"></script>
-    <script defer type="module" src="/main.js"></script>
+    <!-- Під час викатки сервер пів хвилини віддає то старі, то нові файли, і сторінка могла застрягнути без меню
+         й даних. Не запустилась — перезавантажується сама, до 5 разів (таск 8aa7ef3a). -->
+    <script id="bootGuard">
+      addEventListener("error", function (event) {
+        const failed = event.target === window ? /import|export|module/i.test(event.message || "") : event.target?.id === "mainScript";
+        if (window.outboundStarted || window.outboundRetry || !failed) return;
+        try {
+          const tries = Number(sessionStorage.getItem("outboundBootTries") || 0);
+          if (tries >= 5) return;
+          sessionStorage.setItem("outboundBootTries", String(tries + 1));
+          window.outboundRetry = setTimeout(() => location.reload(), 3000 + tries * 3000);
+        } catch { /* Без пам'яті вкладки не перезапускаємо, щоб не крутитись колом. */ }
+      }, true);
+    </script>
+    <script defer type="module" id="mainScript" src="/main.js"></script>
   </head>
   <body>
     <section class="auth-gate" id="authGate" hidden>
