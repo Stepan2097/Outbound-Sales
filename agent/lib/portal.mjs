@@ -97,6 +97,11 @@ export class Portal {
     const answer = await this.#post({ action: 'explain', shot, error, record, done }, 60000);
     return answer?.success ? answer.explanation ?? null : null;
   }
+  /** Which button leads past an in-between page: { index, why } or null. Waits for the model. */
+  async screenStep(screen, accountId = this.accountId) {
+    const answer = await this.#post({ action: 'screen.step', accountId, ...screen }, 60000);
+    return answer?.success ? answer.step ?? null : null;
+  }
   /** The saved sign-in of this account: { login, password } (either may be null). */
   async credentials(accountId = this.accountId) {
     const answer = await this.#post({ action: 'login.credentials', accountId });

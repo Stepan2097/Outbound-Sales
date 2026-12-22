@@ -80,3 +80,13 @@ test("модель відмовила поясненню — ще раз без 
   assert.equal(calls, 3);
   assert.equal(await explainFailure({ error: "e" }, { ...quiet, fetchImpl: async () => refuse }), null);
 });
+
+// Власник 22.12: проміжне вікно LinkedIn ШІ проходить сама, а не лише описує.
+test("chooseStep: номер кнопки з відповіді моделі; поза списком чи не JSON — нічого", async () => {
+  const { chooseStep } = await import("../warmup/diagnose.mjs");
+  const ask = (text) => chooseStep({ shot: "x", choices: ["Learn more", "Connect none"] }, { key: "k", onFail: () => {},
+    fetchImpl: async () => new Response(JSON.stringify({ content: [{ type: "text", text }] })) });
+  assert.deepEqual(await ask('{"index": 1, "why": "Згода ЄС, відмова"}'), { index: 1, why: "Згода ЄС, відмова" });
+  assert.equal((await ask('{"index": 7, "why": ""}')).index, null);
+  assert.equal(await ask("не знаю"), null);
+});

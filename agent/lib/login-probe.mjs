@@ -15,6 +15,7 @@
  * account is fine, the agent says it is not".
  */
 import { REACTION_BUTTON } from './reactions.mjs';
+import { passScreens } from './screen-step.mjs';
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -71,6 +72,14 @@ export async function settle(page, timeoutMs = 40000) {
   };
 }
 
+/** Signed in, but another LinkedIn page stands before the feed: the model's step, then the feed judged again. */
+export async function pastScreens(page, state, decide) {
+  const clicked = await passScreens(page, decide, { isDone: async () => /\/feed/.test(page.url()) });
+  if (!clicked.length) return state;
+  if (!/\/feed/.test(page.url())) await page.goto('https://www.linkedin.com/feed/', { waitUntil: 'domcontentloaded', timeout: 60000 });
+  return { ...await settle(page), clicked };
+}
+
 /**
  * Open one profile in the runtime, look at the feed, close it.
  *
@@ -78,7 +87,7 @@ export async function settle(page, timeoutMs = 40000) {
  * running is a profile the next visit is refused, and the account would then
  * look broken for a reason that has nothing to do with LinkedIn.
  */
-export async function probeLogin({ api, chromium, profileRemoteId, timeoutMs = 40000, credentials = null }) {
+export async function probeLogin({ api, chromium, profileRemoteId, timeoutMs = 40000, credentials = null, decide = null }) {
   const session = await api.open(profileRemoteId, chromium);
   try {
     const page = session.context.pages()[0] || await session.context.newPage();
@@ -88,6 +97,7 @@ export async function probeLogin({ api, chromium, profileRemoteId, timeoutMs = 4
     if (!state.signedIn && credentials && /login form|сторінка входу/.test(state.reason)) {
       if (await signInWithPassword(page, credentials).catch(() => false)) state = await settle(page, timeoutMs);
     }
+    if (!state.signedIn && decide) state = await pastScreens(page, state, decide).catch(() => state);
     session.signedIn?.(state.signedIn);
     // Не ввійшли — що саме на екрані (власник 23.10: «чіткіше формулюй чому
     // заблокований, а краще скрін відправляй»): заголовок сторінки і знімок.

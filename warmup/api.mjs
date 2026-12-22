@@ -2,7 +2,7 @@ import { accountLabel } from "./account-names.mjs";
 import { FOREIGN_ACCOUNT_WRITE } from "./account-owner.mjs";
 import { LABELS as INBOX_LABELS, LABEL_ORDER as INBOX_LABEL_ORDER } from "./inbox-labels.mjs";
 import { scenarioForPrompt } from "./scenarios.mjs";
-import { diagnoseScreen, explainFailure } from "./diagnose.mjs";
+import { chooseStep, diagnoseScreen, explainFailure } from "./diagnose.mjs";
 import { cachedAnswer, forgetAnswers } from "../state/answer-cache.mjs";
 import { LIVE_ACCOUNT_STATUSES, withAccountQuota } from "./store.mjs";
 import { applyResolved, profilesToResolve } from "./profile-resolve.mjs";
@@ -4241,6 +4241,17 @@ export async function handleWarmupApi({ request, response, url, sendJson, readJs
       // Why a session failed, in a person's words: the worker hands over the
       // error, the session's record and the screenshot, the model answers
       // before the report goes to the group (власник 03.11).
+      // An in-between LinkedIn page (consent, offer, tip): the model picks the button
+      // that leads to the feed, or none (власник 22.12). What it picked stays in the events.
+      if (action === "screen.step") {
+        const choices = Array.isArray(body.choices) ? body.choices.map(String) : [];
+        const step = await chooseStep({ shot: typeof body.shot === "string" ? body.shot : null, text: body.text, url: body.url, choices }, { timeoutMs: 40000 });
+        if (step) await logEvent({ accountId: account.id, level: step.index === null ? "warn" : "info", type: "agent.screen_step",
+          message: step.index === null ? `ШІ не натискав нічого: ${step.why}` : `ШІ вибрав «${choices[step.index].slice(0, 80)}»: ${step.why}`, meta: { url: String(body.url || "").slice(0, 300) } });
+        sendJson(response, 200, { success: true, step });
+        return true;
+      }
+
       // The saved password of this one account, for the sign-in page the agent
       // lands on when LinkedIn has logged the profile out (власник 21.12). The
       // value never goes to a log or an event; that it was handed out does — and

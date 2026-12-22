@@ -29,7 +29,7 @@ import { AntyApi } from './lib/anty-api.mjs';
 import { Telegram } from './lib/telegram.mjs';
 import { cloudFromEnv } from './lib/anty-cloud.mjs';
 import { fileURLToPath } from 'node:url';
-import { settle, signInWithPassword } from './lib/login-probe.mjs';
+import { pastScreens, settle, signInWithPassword } from './lib/login-probe.mjs';
 import { UNREACTED_BUTTON, isUnreacted } from './lib/reactions.mjs';
 import { TAB_HEAP_LIMIT_MB, describeMemory, freshTab, isTabCrash, oneTab, tabMemory } from './lib/tab.mjs';
 import { resolveProfiles } from './lib/profiles.mjs';
@@ -320,6 +320,15 @@ log(`сесію відкрито (${session.sessionId}${session.resumed ? ', п�
       }
     } catch (error) {
       log(`   вхід паролем не вийшов: ${error.message}`);
+    }
+  }
+  if (!signedIn) {
+    try {
+      const passed = await pastScreens(page, { signedIn, url, reason, seen }, (screen) => portal.screenStep(screen));
+      if (passed.clicked) log(`🤖 проміжне вікно LinkedIn: ШІ натиснув «${passed.clicked.join('» → «')}»`);
+      ({ signedIn, url, reason, seen } = passed);
+    } catch (error) {
+      log(`   проміжне вікно пройти не вийшло: ${error.message}`);
     }
   }
   // The bounce can still be in flight for a moment after the feed paints;
