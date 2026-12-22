@@ -33,7 +33,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   harvestConversations, harvestThread,
-  parseStamp, conversationRow, pickConversations, buildThread, skeletonOf, externalIdFor, trimBody, personNameFrom,
+  parseStamp, conversationRow, pickConversations, buildThread, skeletonOf, externalIdFor, trimBody, personNameFrom, headerName,
 } from './lib/inbox-dom.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -558,6 +558,31 @@ describe('service cards', () => {
     assert.deepEqual(built.payload.messages.map((m) => m.direction), ['out', 'in', 'in']);
     assert.equal(built.payload.participant.name, 'Tom Fake');
     assert.equal(built.inbound, 2);
+  });
+
+  test('the presence line and a read receipt at the top are not a name, and our first name is us', () => {
+    // 22.12, Mary live: threads she did all the talking in were filed under
+    // «Gabriel Fake Статус «доступний» Мобільний • 8 хв тому», «Ким переглянуто: …» or «Mary».
+    assert.equal(headerName('Gabriel Fake Статус «доступний» Мобільний • 8 хв тому'), 'Gabriel Fake');
+    assert.equal(headerName('Anna Fake Статус «онлайн»'), 'Anna Fake');
+    assert.equal(headerName('Oleh Petrenko'), 'Oleh Petrenko');
+    const self = { slug: 'mary-lindsay-432275304', name: 'Mary Lindsay' };
+    const items = [{ index: 0, slug: 'ACoAAselfFake', linkText: 'Mary', alts: ['Переглянути профіль учасника Mary Lindsay'], paragraphs: ['Hello there'], stampText: '9:12 AM' }];
+    const header = [
+      { slug: 'ACoAAselfFake', text: 'Mary' },
+      { slug: 'ACoAAreceipt', text: 'Ким переглянуто: Gabriel Fake о 15:34.' },
+      { slug: 'ACoAAgabFake', text: 'Gabriel Fake Статус «доступний» Мобільний • 8 хв тому' },
+    ];
+    const built = buildThread({ threadKey: '2-HDR', harvest: { items, header }, self, nowMs: NOW });
+    assert.deepEqual(built.payload.messages.map((m) => m.direction), ['out']);
+    assert.equal(built.payload.participant.name, 'Gabriel Fake');
+    assert.equal(built.payload.participant.slug, 'ACoAAgabFake');
+  });
+
+  test('the whole name from the avatar wins over a first name on the link', () => {
+    const items = [{ index: 0, slug: 'ACoAArodFake', linkText: 'Rodolfo', alts: ['Переглянути профіль учасника Rodolfo Fake'], paragraphs: ['Hi'], stampText: '9:12 AM' }];
+    const built = buildThread({ threadKey: '2-FULL', harvest: { items }, self: { slug: 'mary-lindsay-432275304', name: 'Mary Lindsay' }, nowMs: NOW });
+    assert.equal(built.payload.participant.name, 'Rodolfo Fake');
   });
 
   test('a card does not decide who the next grouped bubble belongs to', () => {

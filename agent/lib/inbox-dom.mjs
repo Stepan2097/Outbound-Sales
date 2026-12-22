@@ -449,6 +449,14 @@ export function personNameFrom(value) {
   return text.replace(/^(?:переглянути\s+профіль(?:\s+(?:учасника|користувача))?|view\s+(?:the\s+)?profile\s+of|view\s+profile)(?:\s+|$)/i, '').trim();
 }
 
+/** A name as a link at the top of a thread says it: without the presence line after it. */
+export function headerName(value) {
+  return personNameFrom(value)
+    .replace(/\s+(?:статус|status)(?=[\s«"]|$).*$/i, '')
+    .replace(/\s+(?:мобільний|mobile|онлайн|online)(?=[\s•]|$).*$/i, '')
+    .trim();
+}
+
 /**
  * A conversation list row, read into something with a name and an age.
  *
@@ -629,7 +637,10 @@ export function buildThread({ threadKey, harvest, self, listRow = null, nowMs = 
     if (item.slug || item.linkText || item.alts?.length) {
       author = {
         slug: item.slug ?? null,
-        name: personNameFrom(item.linkText || item.alts?.[0] || '') || null,
+        // 22.12 (таск 2d65d058): the new messenger's name link says only «Rodolfo», while the
+        // avatar's alt has the whole name. The longer of the two is the name.
+        name: [item.linkText, ...(item.alts ?? [])].map((n) => headerName(n)).filter(Boolean)
+          .sort((a, b) => b.length - a.length)[0] || null,
         self: isSelf(item),
       };
     }
@@ -707,10 +718,17 @@ export function buildThread({ threadKey, harvest, self, listRow = null, nowMs = 
   // top of the page is the only place their name is. It has to skip *us* by
   // both slug and name: when the account's own slug is unknown — which is the
   // normal state — a slug-only filter hands back our own profile link.
+  // 22.12 (таск 2d65d058): in the new messenger a link at the top carries the presence line
+  // («… Статус «доступний» Мобільний • 8 хв тому»), a read receipt is a link too («Ким
+  // переглянуто: … о 15:34.»), and our own link can say only our first name. Without this a
+  // thread we did all the talking in was filed under that whole line, or under us.
   const fromHeader = (harvest.header ?? []).find((h) => {
     if (!h.slug) return false;
     if (selfSlug && h.slug.toLowerCase() === selfSlug) return false;
-    if (selfName && String(h.text ?? '').toLowerCase().replace(/\s+/g, ' ').trim() === selfName) return false;
+    if (/^\s*(?:ким\s+переглянуто|переглянуто|seen\s+by)(?=[\s:]|$)/i.test(String(h.text ?? ''))) return false;
+    const name = headerName(h.text).toLowerCase();
+    if (!name) return false;
+    if (selfName && (name === selfName || selfName.startsWith(`${name} `))) return false;
     return true;
   });
   // A conversation that had only cards in it is not a conversation: nobody said
@@ -730,7 +748,7 @@ export function buildThread({ threadKey, harvest, self, listRow = null, nowMs = 
   const rowIsThread = !threadSlug || (listRow?.slug && String(listRow.slug).toLowerCase() === String(threadSlug).toLowerCase());
   const rowName = rowIsThread ? listRow?.name : null;
   const participant = {
-    name: [ranked[0]?.name, personNameFrom(fromHeader?.text), rowName].find(Boolean) ?? 'Unknown',
+    name: [ranked[0]?.name, headerName(fromHeader?.text), rowName].find(Boolean) ?? 'Unknown',
     slug: threadSlug ?? listRow?.slug ?? null,
     headline: headlineFrom(harvest, ranked[0]?.name ?? rowName ?? null),
   };
