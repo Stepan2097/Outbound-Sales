@@ -978,7 +978,7 @@ function reviewHtml(campaign) {
   const sample = sampleLead();
   return `<section class="mc-step-page">
     <div class="mc-step-intro"><h2>Перевірка перед запуском</h2><p>Нічого не надсилається звідси: запуск лише дозволяє ланцюжку на сервері брати людей цієї кампанії у вікна відправки.</p></div>
-    <ul class="mc-checklist">${checks.map(([ok, label, step]) => `<li class="${ok === null ? "is-wait" : ok ? "is-ok" : "is-bad"}"><i data-lucide="${ok === null ? "clock" : ok ? "circle-check" : "circle-alert"}"></i><span>${escapeHtml(label)}</span>${ok === false && step ? `<button type="button" class="text-button" data-mc-step="${step}">Виправити</button>` : ""}</li>`).join("")}</ul>
+    <ul class="mc-checklist">${checks.map(([ok, label, step], index) => `<li data-key="check-${index}" class="${ok === null ? "is-wait" : ok ? "is-ok" : "is-bad"}"><i data-lucide="${ok === null ? "clock" : ok ? "circle-check" : "circle-alert"}"></i><span>${escapeHtml(label)}</span>${ok === false && step ? `<button type="button" class="text-button" data-mc-step="${step}">Виправити</button>` : ""}</li>`).join("")}</ul>
     <div class="mc-review-actions">
       ${campaign.state === "draft" || campaign.state === "paused" ? `<button type="button" class="primary-button" data-mc-state="running" data-id="${escapeAttr(campaign.id)}" ${ready && !page.busy ? "" : "disabled"}><i data-lucide="play"></i><span>${campaign.state === "draft" ? "Запустити кампанію" : "Продовжити кампанію"}</span></button>` : ""}
       ${campaign.state === "running" ? `<button type="button" data-mc-state="paused" data-id="${escapeAttr(campaign.id)}"><i data-lucide="pause"></i><span>Пауза</span></button>` : ""}
@@ -988,7 +988,7 @@ function reviewHtml(campaign) {
     ${planHtml()}
     <div class="mc-preview-block">
       <div class="mc-preview-head"><h3>Як листи прийдуть людині</h3>
-        ${people().length ? `<select data-mc-input="sample" aria-label="Одержувач для перегляду">${people().slice(0, 200).map((person) => `<option value="${escapeAttr(person.email)}" ${person.email === sample.email ? "selected" : ""}>${escapeHtml(person.name ? `${person.name} · ${person.email}` : person.email)}</option>`).join("")}</select>` : '<span class="mc-subtle">Додайте одержувачів — перегляд піде на першого; поки — на приклад.</span>'}
+        ${people().length ? `<select data-mc-input="sample" aria-label="Одержувач для перегляду">${people().slice(0, 200).map((person) => `<option value="${escapeAttr(person.email)}" ${person.email === sample.email ? "selected" : ""}>${escapeHtml(person.name ? `${person.name} · ${person.email}` : person.email)}</option>`).join("")}</select>` : !peopleLoaded() && !page.peopleError ? `<select data-mc-input="sample" aria-label="Одержувач для перегляду" disabled><option>${escapeHtml(waitingLead(campaign))}</option></select>` : '<span class="mc-subtle">Додайте одержувачів — перегляд піде на першого; поки — на приклад.</span>'}
         <button type="button" data-mc="preview-all"><i data-lucide="eye"></i><span>Показати</span></button>
       </div>
       ${campaign.steps.map((step, index) => previewHtml(index, page.previews[step.templateId], sample, step)).join("")}
@@ -1030,6 +1030,12 @@ function keptPreview(step) {
   // Одержувачі вже відомі, і перший серед них інший: під його ім'ям чужого листа не буде.
   if (peopleLoaded() && kept.lead.email !== sampleLead().email) return null;
   return kept.previews[step.templateId] ? { preview: kept.previews[step.templateId], lead: kept.lead } : null;
+}
+
+/** Поле одержувача стоїть одразу: минула людина, доки список читається. */
+function waitingLead(campaign) {
+  const lead = campaign.steps.map(keptPreview).find(Boolean)?.lead;
+  return lead ? (lead.name ? `${lead.name} · ${lead.email}` : lead.email) : "Читаю одержувачів…";
 }
 
 function previewHtml(index, preview, sample, step) {
