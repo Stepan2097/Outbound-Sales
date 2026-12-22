@@ -190,6 +190,26 @@ test("після перезавантаження листи стоять одр
   assert.doesNotMatch(edited.before, /свіжий/, "текст листа змінили — минулий не показується");
 });
 
+test("поки одержувачі читаються, рядки стоять на своїх місцях за списком кампаній", async () => {
+  const wait = async (row, step) => {
+    const ui = screen({ hash: `#campaigns/a/${step}` });
+    ui.open();
+    await ui.load([row], { people: false });
+    return ui;
+  };
+  const begun = await wait(campaign("a", { state: "paused", sent: 40 }), "sequence");
+  assert.match(begun.root.html, /Ланцюжок уже почався/);
+  assert.doesNotMatch(begun.root.html, /data-mc-ab|mc-add-menu/);
+  const draft = await wait(campaign("a"), "sequence");
+  assert.match(draft.root.html, /data-mc-ab="0" disabled/, "кнопка стоїть, та ще не натискається");
+  assert.match(draft.root.html, /mc-add-menu">\s*<button type="button" data-mc="add-letter" disabled/);
+  draft.last("/people").resolve(PEOPLE("a"));
+  await draft.settle();
+  assert.doesNotMatch(draft.root.html, /data-mc-ab="0" disabled/);
+  const people = await wait(campaign("a", { byStatus: { stopped: 3, active: 7 } }), "recipients");
+  assert.match(people.root.html, /<b>7<\/b> у ланцюжку<\/span><span><b>3<\/b> зупинено/);
+});
+
 test("помилка читання лишає показане й дає «Повторити»; 403 ховає все", async () => {
   const ui = await opened("a");
   ui.hooks.fresh();

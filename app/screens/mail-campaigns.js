@@ -110,7 +110,8 @@ const when = (iso) => (iso ? new Date(iso).toLocaleString("uk-UA", { dateStyle: 
 /** Люди відкритої кампанії — і лише її. */
 const people = () => page.peopleOf.get(page.openId) || [];
 const peopleLoaded = () => page.peopleOf.has(page.openId);
-const started = () => people().some((person) => person.step > 0);
+/** Чи ланцюжок уже почався. Поки одержувачі читаються, каже список кампаній (надіслано): рядки стоять одразу. */
+const started = () => (peopleLoaded() ? people().some((person) => person.step > 0) : current()?.sent > 0);
 const rootEl = () => document.getElementById("mailCampaignsRoot");
 const turn = answerTurn();
 const peopleTurn = answerTurn();
@@ -720,8 +721,8 @@ function sequenceHtml(campaign) {
           </button>` : !page.known.templates ? '<div class="mc-node-body"><span>Читаю лист…</span></div>' : `<button type="button" class="mc-node-body is-empty" data-mc-edit="${index}">Лист не знайдено — відкрийте й напишіть заново</button>`}
         <div class="mc-node-tools">
           ${spin ? '<span class="pill tone-live" title="У темі або тексті є блоки {варіант|варіант}">спінтакс</span>' : ""}
-          ${locked ? "" : `<button type="button" class="text-button" data-mc-ab="${index}" title="Варіанти речень і тем: A/B через спінтакс"><i data-lucide="split"></i><span>A/B</span></button>
-          <button type="button" class="icon-button mc-danger-text" data-mc-remove="${index}" aria-label="Видалити лист ${index + 1}"><i data-lucide="trash-2"></i></button>`}
+          ${begun ? "" : `<button type="button" class="text-button" data-mc-ab="${index}" ${locked ? "disabled" : ""} title="Варіанти речень і тем: A/B через спінтакс"><i data-lucide="split"></i><span>A/B</span></button>
+          <button type="button" class="icon-button mc-danger-text" data-mc-remove="${index}" ${locked ? "disabled" : ""} aria-label="Видалити лист ${index + 1}"><i data-lucide="trash-2"></i></button>`}
         </div>
       </div>
       <div class="mc-connector"></div>
@@ -736,10 +737,10 @@ function sequenceHtml(campaign) {
         <span>Кому: <b>${total}</b> ${total === 1 ? "людина" : "людей"}</span>
         <button type="button" class="text-button" data-mc-step="recipients">${total && total !== "—" ? "Змінити одержувачів" : "Додати одержувачів"}</button></div>
       ${nodes}
-      ${!locked && campaign.steps.length < MAX_LETTERS ? `<div class="mc-connector"></div>
+      ${!begun && campaign.steps.length < MAX_LETTERS ? `<div class="mc-connector"></div>
         <div class="mc-add-menu">
-          <button type="button" data-mc="add-letter"><i data-lucide="mail"></i><span>Додати лист</span><i data-lucide="plus"></i></button>
-          <button type="button" data-mc="add-letter" data-delay="1"><i data-lucide="hourglass"></i><span>Затримка й лист</span><i data-lucide="plus"></i></button>
+          <button type="button" data-mc="add-letter" ${locked ? "disabled" : ""}><i data-lucide="mail"></i><span>Додати лист</span><i data-lucide="plus"></i></button>
+          <button type="button" data-mc="add-letter" data-delay="1" ${locked ? "disabled" : ""}><i data-lucide="hourglass"></i><span>Затримка й лист</span><i data-lucide="plus"></i></button>
           <div class="mc-add-note"><i data-lucide="target"></i><span>Ціль — відповідь: на ній ланцюжок зупиняється сам. LinkedIn-дії — у «Прогріві».</span></div>
         </div>` : campaign.steps.length >= MAX_LETTERS ? '<p class="mc-subtle">Шість листів — максимум ланцюжка.</p>' : ""}
     </div>
@@ -834,14 +835,16 @@ function shortHtml(short) {
 }
 
 function recipientsHtml(campaign) {
-  const counts = people().reduce((map, person) => ({ ...map, [person.status]: (map[person.status] || 0) + 1 }), {});
+  // Поки люди читаються, ті самі числа дає список кампаній: рядок під ними не переноситься пізніше.
+  const counts = peopleLoaded() ? people().reduce((map, person) => ({ ...map, [person.status]: (map[person.status] || 0) + 1 }), {}) : campaign.byStatus || {};
+  const states = [...new Set([...Object.keys(PERSON_STATE), ...Object.keys(counts)])].filter((status) => counts[status]);
   const result = page.peopleResult;
   const shown = people().slice(0, 300);
   return `<section class="mc-step-page">
     <div class="mc-step-intro"><h2>Одержувачі</h2><p>Кожна людина проходить перевірки ще до додавання — виключення, відписки, bounce, правило 90 днів, джерело, країна, службові адреси — і ще раз перед кожним листом.</p></div>
     <div class="mc-counts">
       <span><b>${peopleLoaded() ? people().length : campaign.people ?? "—"}</b> у кампанії</span>
-      ${Object.entries(counts).map(([status, count]) => `<span><b>${count}</b> ${escapeHtml(PERSON_STATE[status] || status)}</span>`).join("")}
+      ${states.map((status) => `<span><b>${counts[status]}</b> ${escapeHtml(PERSON_STATE[status] || status)}</span>`).join("")}
     </div>
     ${campaign.state === "done" ? "" : pickHtml()}
     ${campaign.state === "done" ? "" : `<form class="mc-import" data-mc-form="people" data-key="people">
