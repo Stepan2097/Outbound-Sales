@@ -142,6 +142,8 @@ export function rememberScreen(key, value) {
       };
     }).catch(() => {});
   }
+  // Сховище вкладки — лише запасне: з IndexedDB складати мегабайт у рядок ще раз ні до чого.
+  if (window.indexedDB) return;
   try {
     const raw = JSON.stringify({ at: Date.now(), value });
     if (raw.length > MAX_SNAPSHOT_CHARS) return;
@@ -349,7 +351,8 @@ export function rememberRead(path, value) {
     const keys = localKeys();
     for (const key of keys) if (!key.startsWith(own)) window.localStorage.removeItem(key);
     const mine = keys.filter((key) => key.startsWith(own) && key !== own + path)
-      .map((key) => { const text = window.localStorage.getItem(key) || ""; let at = 0; try { at = JSON.parse(text).at || 0; } catch {} return { key, at, size: text.length }; })
+      // Час стоїть на початку запису: розбирати заради нього до 3 МБ JSON на кожне читання задорого.
+      .map((key) => { const text = window.localStorage.getItem(key) || ""; return { key, at: Number(/^\{"at":(\d+)/.exec(text.slice(0, 40))?.[1]) || 0, size: text.length }; })
       .sort((left, right) => left.at - right.at);
     let total = mine.reduce((sum, row) => sum + row.size, 0) + raw.length;
     while (total > MAX_SAVED_READS_CHARS && mine.length) {

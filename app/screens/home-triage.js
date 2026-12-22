@@ -9,7 +9,7 @@
 // ESP з усіма перевірками (/api/esp/send-one). Сервер: /api/triage/*.
 
 import { api, escapeAttr, escapeHtml, refreshIcons } from "../core.js";
-import { getCacheScope } from "../cache.js";
+import { getCacheScope, recallScreen, rememberScreen } from "../cache.js";
 // Продукт для текстів — картки «Смислів» (16.10), як і в кампаніях.
 import { loadPitchProducts, pitchProducts } from "../pitch-products.js";
 import { pitchProductChoices } from "../pitch-options.js";
@@ -39,6 +39,8 @@ const PENDING_LABEL = { pending: "запит надіслано, ще не пр�
 
 const triage = {
   folders: null, foldersError: "", folderId: "",
+  // Папки з минулого разу — до свіжих; preview — картка зі знімка, ще не підтверджена сервером.
+  shownFolders: null, preview: false,
   item: null, loading: false, error: "", notice: "", tone: "", companyLoading: "", companyError: "",
   cursor: 0, skip: [],
   texts: { linkedin: "", subject: "", body: "" },
@@ -122,23 +124,50 @@ function readSavedFolder() {
   try { return window.localStorage.getItem(FOLDER_KEY) || ""; } catch { return ""; }
 }
 
+/**
+ * Остання картка — одразу після перезавантаження (таск a4b0fdec): поки сервер перечитує людину, сторінка
+ * стояла порожня. Знімок лише для показу: доки не прийшла свіжа відповідь, картка не натискається.
+ */
+function recallTriage() {
+  if (triage.folders || triage.item) return;
+  const saved = recallScreen("triage")?.value;
+  if (!saved?.folders) return;
+  const folderId = readSavedFolder();
+  if (folderId && (folderId === "all" || saved.folders.some((folder) => folder.id === folderId))) triage.folderId = folderId;
+  triage.warmupFolders = saved.warmupFolders || [];
+  triage.shownFolders = saved.folders;
+  // Папки ще не знаємо — місце в ній застосує openTriage, коли прийдуть свіжі папки.
+  if (!triage.folderId) return;
+  applySavedTriage();
+  const card = saved.card;
+  if (!card?.item?.contact || card.key !== cardKey()) return;
+  triage.item = card.item;
+  triage.preview = true;
+  triage.prep = card.item.prep || null;
+  triage.facebook = card.item.facebook || null;
+  fillTexts(card.item);
+  // Виправлене руками видно вже на знімку; у поля свіжої картки його поверне restoreSavedTexts.
+  if (triageSaved?.texts?.contactId === String(card.item.contact.id)) Object.assign(triage.texts, triageSaved.texts.fields);
+}
+
+const cardKey = () => JSON.stringify([triage.folderId, triage.productId || "", triage.language, triage.tactic, triage.event]);
+
+function rememberTriage(item = null) {
+  const before = recallScreen("triage")?.value || {};
+  rememberScreen("triage", {
+    folders: triage.folders || triage.shownFolders || before.folders || null, warmupFolders: triage.warmupFolders || [],
+    card: item ? (item.contact && !item.done ? { key: cardKey(), item } : null) : before.card || null
+  });
+}
+
 export async function openTriage() {
-  await loadPitchProducts();
+  recallTriage();
+  if (triage.folderId || triage.shownFolders) { triage.loading = !triage.item || triage.preview; renderTriage(); }
+  else if (!triage.folders) { const root = rootEl(); if (root && !root.innerHTML.trim()) root.innerHTML = '<div class="empty-state" role="status">Відкриваю папки…</div>'; }
+  await Promise.all([loadPitchProducts(), readFolders()]);
   if (triage.productId && pitchProducts().length && !pitchProducts().some((product) => String(product.id) === String(triage.productId))) {
     triage.productId = "";
     save(PRODUCT_KEY, "");
-  }
-  if (!triage.folders) {
-    try {
-      const payload = await api("/api/contacts/folders");
-      triage.folders = payload.folders || [];
-      triage.foldersError = payload.warning || "";
-    } catch (error) {
-      triage.folders = [];
-      triage.foldersError = error.message;
-    }
-    const saved = readSavedFolder();
-    if (saved && (saved === "all" || triage.folders.some((folder) => folder.id === saved))) triage.folderId = saved;
   }
   // What sends: our mailboxes and whether real sending is on; accounts that can still send requests.
   void Promise.all([
@@ -156,8 +185,24 @@ export async function openTriage() {
   });
   void loadRecent();
   applySavedTriage();
-  if (triage.folderId && !triage.item) await loadNext();
-  else renderTriage();
+  if (triage.folderId && (!triage.item || triage.preview)) await loadNext();
+  else { triage.loading = false; renderTriage(); }
+}
+
+async function readFolders() {
+  if (triage.folders) return;
+  const saved = readSavedFolder();
+  try {
+    const payload = await api("/api/contacts/folders");
+    triage.folders = payload.folders || [];
+    triage.foldersError = payload.warning || "";
+    rememberTriage();
+  } catch (error) {
+    triage.folders = [];
+    triage.foldersError = error.message;
+  }
+  triage.folderId = saved && (saved === "all" || triage.folders.some((folder) => folder.id === saved)) ? saved : "";
+  if (!triage.folderId && triage.preview) Object.assign(triage, { item: null, preview: false });
 }
 
 /** Today's people from this login (/api/work/day): whom we wrote to, and how each one stands now. */
@@ -217,6 +262,7 @@ async function loadNext() {
     });
     const item = await api(`/api/triage/next?${params}`);
     triage.item = item;
+    rememberTriage(item);
     triage.warmupFolders = item.warmupFolders || triage.warmupFolders || [];
     triage.cursor = item.cursor || triage.cursor;
     triage.dirty = new Set();
@@ -230,6 +276,7 @@ async function loadNext() {
     triage.error = error.message || "Не вдалося прочитати папку.";
   }
   triage.loading = false;
+  triage.preview = false;
   renderTriage();
   if (triage.item?.contact) watchPrep(triage.item.contact.id);
   if (triage.item?.contact) watchPhoto(triage.item);
@@ -471,11 +518,11 @@ function fillTexts(item) {
 
 function folderName() {
   if (triage.folderId === "all") return "Усі контакти бази";
-  return (triage.folders || []).find((folder) => folder.id === triage.folderId)?.name || "папка";
+  return (triage.folders || triage.shownFolders || []).find((folder) => folder.id === triage.folderId)?.name || "папка";
 }
 
 function foldersHtml() {
-  const folders = triage.folders || [];
+  const folders = triage.folders || triage.shownFolders || [];
   return `<div class="triage-toolbar">
     <div class="triage-field"><span>Папка бази</span>
       ${dropdownHtml({ id: "triage-folder", field: "folder", value: triage.folderId, placeholder: "Оберіть папку…", options: [
@@ -1122,7 +1169,8 @@ export function renderTriage() {
   else if (triage.error) body = `<p class="esp-notice is-bad">${escapeHtml(triage.error)}</p>`;
   else if (item?.warmupFolder) body = '<div class="triage-empty"><i data-lucide="flame"></i><strong>Ця папка лише для прогріву</strong><p>Її люди додаються в друзі заради прогріву акаунтів: у «Нових» їх немає, і на них нічого не витрачаємо. Зняти позначку можна в налаштуваннях «Нових».</p><button type="button" data-triage="warmup-folder-off">Зняти позначку з папки</button></div>';
   else if (item?.done || !item?.contact) body = '<div class="triage-empty"><i data-lucide="party-popper"></i><strong>У цій папці всіх уже опрацьовано</strong><p>Кожному або вже писали, або його позначено невалідним. Пропущені сьогодні повернуться після перезавантаження.</p><button type="button" data-triage="restart">Почати папку спочатку</button></div>';
-  else body = cardHtml(item);
+  // Знімок до свіжої відповіді: видно, але ще не натискається.
+  else body = triage.preview ? `<div class="tri-preview" inert aria-busy="true">${cardHtml(item)}</div>` : cardHtml(item);
   // Шухляда перемальовується разом з усім: прокрутка в ній не має скакати вгору після кожного перемикача.
   const drawerScroll = root.querySelector(".tri-drawer")?.scrollTop || 0;
   root.innerHTML = `${topHtml(item)}${drawerHtml()}${triage.notice ? `<p class="esp-notice ${triage.tone}" role="status">${escapeHtml(triage.notice)}</p>` : ""}${body}${recentHtml()}`;
@@ -1130,7 +1178,7 @@ export function renderTriage() {
   if (drawer && drawerScroll) drawer.scrollTop = drawerScroll;
   triage.drawerEnter = false;
   refreshIcons(root);
-  ensureTranslation();
+  if (!triage.preview) ensureTranslation();
 }
 
 // ── переклад під повідомленням ────────────────────────────────────────────────
@@ -1244,7 +1292,7 @@ async function setWarmupFolder(on) {
   } catch (error) {
     return say(error.message, "is-bad"), renderTriage();
   }
-  Object.assign(triage, { cursor: 0, skip: [], item: null });
+  Object.assign(triage, { cursor: 0, skip: [], item: null, preview: false });
   await loadNext();
 }
 
@@ -1454,7 +1502,7 @@ root?.addEventListener("change", (event) => {
   if (field === "folder") {
     triage.folderId = event.target.value;
     try { window.localStorage.setItem(FOLDER_KEY, triage.folderId); } catch {}
-    Object.assign(triage, { cursor: 0, skip: [], item: null, notice: "" });
+    Object.assign(triage, { cursor: 0, skip: [], item: null, preview: false, notice: "" });
     // Відповідь великої папки йде довго: рядок «Шукаю…» і картка — одразу в полі зору.
     void loadNext().then(() => rootEl()?.querySelector(".triage-progress, .triage-empty, .esp-notice")?.scrollIntoView?.({ block: "nearest", behavior: "smooth" }));
     rootEl()?.querySelector(".triage-searching")?.scrollIntoView?.({ block: "nearest", behavior: "smooth" });

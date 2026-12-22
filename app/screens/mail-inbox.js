@@ -53,7 +53,7 @@ function saveChannel(channel) {
   try { window.localStorage.setItem(CHANNEL_KEY, channel); } catch { /* лише зручність */ }
 }
 
-onScreen("mail-inbox", { open: () => void openUnibox() });
+onScreen("mail-inbox", { open: () => void openUnibox(), warm: () => ["/api/esp/unibox?folder=inbox&offset=0", "/api/esp/inbox"] });
 
 async function openUnibox() {
   if (!document.getElementById("unibox")) return;

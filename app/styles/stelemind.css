@@ -368,6 +368,11 @@ body {
   gap: 12px;
 }
 
+/* Знімок картки до свіжої відповіді: той самий вигляд, лише не натискається (inert). */
+.tri-preview {
+  display: contents;
+}
+
 .triage-page button {
   min-height: 34px;
   padding: 0 13px;
@@ -1487,4 +1492,7 @@ body {
 .account-assign-person span { overflow-wrap: anywhere; opacity: 0.8; }
 .accounts-scope { display: flex; align-items: center; gap: 8px; padding: 6px 10px 0; font-size: 12px; }
 .accounts-scope-label { opacity: 0.6; }
+/* На телефоні логотип і «Мої / Усі» живуть в аркуші «Ще»: у нижній панелі вони насували пункти один на одного. */
+@media (max-width: 720px) { .sidebar:not(.is-more-open) :is(.accounts-scope, .brand) { display: none; } }
+@media (max-width: 720px) { .sidebar.is-more-open .brand { flex: none; } }
 @media (max-width: 640px) { .account-assign-row, .account-assign-person { grid-template-columns: 1fr; } }

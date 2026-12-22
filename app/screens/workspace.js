@@ -29,6 +29,9 @@ const SPINE_PARTS = [
 
 const spine = { open: false, editing: false, saving: false, error: "", notice: "" };
 
+// Збережений хребет показано одразу; свіжий став на місце, якщо його саме не редагують.
+document.addEventListener("scenarios:fresh", () => { if (!spine.editing) renderSpine(); });
+
 async function openSpine() {
   await loadScenarios();
   renderSpine();

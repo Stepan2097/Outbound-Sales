@@ -16,10 +16,12 @@ const lead = {
 };
 
 export async function loadLeadCampaigns() {
+  const slot = host();
+  if (!lead.loaded && slot && !slot.innerHTML.trim()) slot.innerHTML = '<div class="empty-state" role="status">Читаю кампанії…</div>';
   try {
     const [campaigns, folders] = await Promise.all([
       api("/api/lead-campaigns", { stale: true }),
-      lead.folders.length ? { folders: lead.folders } : api("/api/warmup/folders").catch(() => ({ folders: [] })),
+      api("/api/warmup/folders", { stale: true }).catch(() => ({ folders: [] })),
       loadPitchProducts(),
       loadScenarios()
     ]);

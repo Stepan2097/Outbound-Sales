@@ -11,7 +11,7 @@
 
 import { api, escapeAttr, escapeHtml, onScreen, refreshIcons } from "../core.js";
 
-onScreen("leads", { open: () => void loadEspFilters() });
+onScreen("leads", { open: () => void loadEspFilters(), warm: () => ["/api/esp/filters"] });
 
 // ESP 17: a person erased on their own request stays excluded by a hash — not a category to pick by hand.
 const CATEGORY_EXTRA = { erased: "видалено на прохання людини" };

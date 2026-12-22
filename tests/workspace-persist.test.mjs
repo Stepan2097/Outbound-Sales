@@ -47,7 +47,7 @@ test("«Усі розмови»: відкрита розмова і ненаді
 test("«Головна»: місце в папці, пропущені й виправлені руками тексти картки переживають перезавантаження", async () => {
   const triage = await readFile(new URL("../app/screens/home-triage.js", import.meta.url), "utf8");
   assert.match(triage, /const TRIAGE_KEY = "outbound\.triage\.v1";/);
-  assert.match(triage, /applySavedTriage\(\);\n  if \(triage\.folderId && !triage\.item\) await loadNext\(\);/);
+  assert.match(triage, /applySavedTriage\(\);\n  if \(triage\.folderId && \(!triage\.item \|\| triage\.preview\)\) await loadNext\(\);/);
   assert.match(triage, /fillTexts\(item\);\n    restoreSavedTexts\(item\.contact\?\.id\);/);
   assert.match(triage, /export function renderTriage\(\) \{\n  persistTriage\(\);/);
   // Лише для тієї самої папки і того самого входу.

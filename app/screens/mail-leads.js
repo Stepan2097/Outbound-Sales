@@ -67,7 +67,7 @@ const providerWord = (key) => leadsState.check?.providers?.[key] || key;
 const CHECK_STATE_WORD = { running: "іде", done: "завершено", stopped: "зупинено", failed: "не вдалася" };
 let checkTimer = null;
 
-onScreen("leads", { open: () => void openLeads() });
+onScreen("leads", { open: () => void openLeads(), warm: () => ["/api/esp/leads/lists"] });
 
 async function openLeads() {
   if (!document.getElementById("leadsPage")) return;

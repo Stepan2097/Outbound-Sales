@@ -14,7 +14,7 @@
 
 import { api, escapeAttr, escapeHtml, onScreen, refreshIcons } from "../core.js";
 
-onScreen("pitch", { open: () => void openPitch() });
+onScreen("pitch", { open: () => void openPitch(), warm: () => ["/api/pitch"] });
 
 const root = () => document.getElementById("pitchRoot");
 const INTRO_FOLD_KEY = "outbound:pitch-intro-folded";

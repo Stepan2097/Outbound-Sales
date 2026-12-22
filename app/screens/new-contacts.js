@@ -5,6 +5,7 @@
 // (/api/today/gate); адмін може дати лідгену «До N на день» чи «Без обмеження»
 // (Налаштування → Команда). Раніше цей блок жив у WorkSpace і на Головній.
 
+import { recallScreen, rememberScreen } from "../cache.js";
 import { api, escapeHtml, refreshIcons } from "../core.js";
 import { openTriage } from "./home-triage.js";
 import { openInvitesStep } from "./invites-step.js";
@@ -17,22 +18,38 @@ export async function openNewContacts({ recheck = false } = {}) {
   shown = true;
   // «Запити в друзі» (таск 71e65fa0): перший крок, над конвеєром; від воріт не залежить.
   if (!recheck) void openInvitesStep();
-  const slot = document.getElementById("triageGate");
   const conveyor = document.getElementById("triageRoot");
   const wasAllowed = !conveyor?.hidden;
+  // Ворота сервер рахує до кількох секунд, і весь цей час сторінка була порожня (таск a4b0fdec): до свіжої
+  // відповіді діє минула. Уперше на цьому комп'ютері — не чекаємо: правило лише про порядок роботи.
+  let opening = null;
+  if (!recheck) {
+    gate = recallScreen("newContactsGate")?.value || null;
+    if (drawGate()) opening = openTriage();
+  }
   try {
     gate = await api("/api/today/gate");
+    rememberScreen("newContactsGate", gate);
   } catch {
-    gate = null; // Не прочитали — не блокуємо: правило лише про порядок роботи.
+    gate = null; // Не прочитали — не блокуємо.
   }
+  const allowed = drawGate();
+  // Перевірка після відправки не перезапускає конвеєр, що й так відкритий.
+  if (opening) await opening;
+  else if (allowed && !(recheck && wasAllowed)) await openTriage();
+}
+
+/** Ворота за тим, що зараз відомо; повертає, чи відкритий конвеєр. */
+function drawGate() {
+  const slot = document.getElementById("triageGate");
+  const conveyor = document.getElementById("triageRoot");
   const allowed = !gate || gate.allowed !== false;
   if (conveyor) conveyor.hidden = !allowed;
   if (slot) {
     slot.innerHTML = allowed ? (gate?.busy ? allowanceHtml(gate) : "") : gateHtml(gate);
     refreshIcons(slot);
   }
-  // Перевірка після відправки не перезапускає конвеєр, що й так відкритий.
-  if (allowed && !(recheck && wasAllowed)) await openTriage();
+  return allowed;
 }
 
 /** Вкладку закрили — перевіряти ворота після відправки більше нема для кого. */

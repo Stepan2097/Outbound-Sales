@@ -6,6 +6,7 @@
 // вибір шаблону заповнює поля, далі їх можна правити під себе. AI-чернетки пишуть
 // за цим сценарієм (warmup/scenarios.mjs → scenarioForPrompt).
 
+import { recallScreen, rememberScreen } from "../cache.js";
 import { api, escapeAttr, escapeHtml, refreshIcons } from "../core.js";
 
 let scenarios = { templates: [], spine: null, canEditSpine: false };
@@ -14,9 +15,12 @@ let loading = null;
 /** Шаблони й хребет — раз за сесію сторінки; `force` — після збереження хребта. */
 export function loadScenarios({ force = false } = {}) {
   if (loading && !force) return loading;
-  loading = api("/api/scenarios")
-    .then((payload) => { scenarios = { templates: payload.templates || [], spine: payload.spine || null, canEditSpine: Boolean(payload.canEditSpine) }; return scenarios; })
+  const saved = !force ? recallScreen("scenarios")?.value : null;
+  if (saved?.templates) scenarios = saved;
+  const fresh = api("/api/scenarios")
+    .then((payload) => { scenarios = { templates: payload.templates || [], spine: payload.spine || null, canEditSpine: Boolean(payload.canEditSpine) }; rememberScreen("scenarios", scenarios); if (saved?.templates) document.dispatchEvent(new Event("scenarios:fresh")); return scenarios; })
     .catch(() => scenarios);
+  loading = saved?.templates ? Promise.resolve(scenarios) : fresh;
   return loading;
 }
 

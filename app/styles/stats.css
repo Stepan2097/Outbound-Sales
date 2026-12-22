@@ -1,11 +1,11 @@
 /* «Статистика» — як у CRM (23.10): app/screens/stats.js. */
 .stats-page { display: grid; gap: 22px; min-width: 0; }
-.stats-page > * { min-width: 0; }
+.stats-page > *, .stats-head > *, .stats-controls > * { min-width: 0; max-width: 100%; }
 .stats-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 16px; }
 .stats-head h2 { margin: 0; font-size: 22px; }
 .stats-head p { margin: 4px 0 0; color: var(--muted); font-size: 13px; }
 .stats-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
-.stats-dates { display: flex; align-items: center; gap: 6px; }
+.stats-dates { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 .stats-dates input { width: auto; }
 .stats-periods { margin: 0; }
 .stats-kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 14px; margin-bottom: 22px; }

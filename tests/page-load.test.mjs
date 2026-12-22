@@ -102,7 +102,7 @@ function boot({ saved = null, answers }) {
     document: { getElementById: (id) => ({ set hidden(value) { if (id === "appShell") log.push(value ? "close" : "enter"); } }) },
     window: { location: { hash: "", origin: "https://w.example" }, clearInterval: () => {}, localStorage: { getItem: (key) => store.get(key) ?? null, setItem: (key, value) => store.set(key, value), removeItem: (key) => store.delete(key) } },
     URLSearchParams, rememberedView: () => "contacts", linkedView: () => null, setView: () => log.push(`screen ${scope ? JSON.parse(scope)[2] : "?"}`),
-    render: () => {}, renderAuthForm: () => {}, renderSidebarUser: () => {}, refreshIcons: () => {}, startActivityHeartbeat: () => {}, enterHooks: []
+    render: () => {}, renderAuthForm: () => {}, renderSidebarUser: () => {}, refreshIcons: () => {}, startActivityHeartbeat: () => {}, enterHooks: [], warmScreens: () => {}
   });
   return { run: () => main.get("bootApplication")(), log, store };
 }

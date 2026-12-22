@@ -72,12 +72,13 @@ function shownRows(data) {
 const ownTags = (row) => (row.tags || []).filter((tag) => tag !== "Розсилка" && tag !== "Прогрів");
 const tagPills = (tags = []) => tags.map((tag) => `<span class="warmup-mail-tag${tag === "Прогрів" ? " is-warm" : tag === "Розсилка" ? " is-send" : ""}">${escapeHtml(tag)}</span>`).join("");
 
-onScreen("mail-warmup", { open: () => void loadMailWarmup() });
+onScreen("mail-warmup", { open: () => void loadMailWarmup(), warm: () => ["/api/esp/warmup", "/api/esp/oauth/google"] });
 
 export async function loadMailWarmup() {
   if (!document.getElementById("mailWarmupRoot")) return;
   // The mailboxes' connections (what was the «Пошти» page) come with the table.
   readAccountsReturn();
+  if (!mailWarmupState.data) renderMailWarmup();
   try {
     [mailWarmupState.data] = await Promise.all([api("/api/esp/warmup", { stale: true }), loadAccounts()]);
     mailWarmupState.error = "";

@@ -61,7 +61,7 @@
 .panel.blk-list .blk-rows > * + * { border-top: 1px solid var(--line); }
 
 .panel.blk-ref,
-.blk-ref { background: var(--surface-sunk); box-shadow: none; border-color: transparent; color: var(--muted); }
+.blk-ref { background: var(--surface); border-color: var(--line); color: var(--muted); }
 .panel.blk-ref h2 { color: var(--ink); }
 
 /* ── поля «підпис — значення» ─────────────────────────────────────────── */
@@ -156,7 +156,7 @@
 
 /* Довідка: заглиблене тло без рамки й тіні. */
 .panel.pitch-intro,
-.work-dialog.is-empty { background: var(--surface-sunk); border-color: transparent; box-shadow: none; }
+.work-dialog.is-empty { background: var(--surface); border-color: var(--line); }
 .triage-card { padding-top: var(--sp-3); }
 .triage-card::before { grid-column: 1 / -1; }
 

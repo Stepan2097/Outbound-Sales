@@ -21,7 +21,7 @@ function harness(fetch) {
     window: { location: { hash: "", origin: "https://workspace.example" } }, URLSearchParams,
     rememberedView: () => "contacts", linkedView: () => null, setView: () => openedScopes.push(scope),
     renderSidebarUser: () => {},
-    render: () => { renders += 1; }, startActivityHeartbeat: () => {}, enterHooks: [],
+    render: () => { renders += 1; }, startActivityHeartbeat: () => {}, enterHooks: [], warmScreens: () => {},
     // Повтор після 502 від проксі (таск de89bd49) чекає 1,5 і 3 с — у тестах одразу.
     setTimeout: (fn) => setTimeout(fn, 0)
   });

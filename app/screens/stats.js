@@ -12,7 +12,7 @@ const CHANNELS = [["email", "Email", "emails_count", "emails_replied"], ["linked
 
 const stats = { preset: "this_week", from: "", to: "", user: "all", data: null, error: "", loading: false, open: null };
 
-onScreen("stats", { open: () => void loadStats() });
+onScreen("stats", { open: () => void loadStats(), warm: () => [`/api/stats?preset=${stats.preset}`] });
 
 async function loadStats() {
   stats.loading = true;

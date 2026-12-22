@@ -12,7 +12,7 @@
 import { api, authState, escapeAttr, escapeHtml, onScreen, refreshIcons } from "../core.js";
 import { openAddMailbox } from "./mail-accounts.js";
 
-onScreen("campaigns", { open: () => void openCampaignsPage() });
+onScreen("campaigns", { open: () => void openCampaignsPage(), warm: () => ["/api/esp/campaigns", "/api/esp/halt", "/api/esp/templates", "/api/esp/limits", "/api/esp/alerts"] });
 
 const STATE_LABEL = { draft: "Чернетка", running: "Працює", paused: "Пауза", done: "Завершена" };
 const STATE_TONE = { draft: "tone-muted", running: "tone-live", paused: "tone-warn", done: "tone-muted" };
@@ -108,13 +108,14 @@ async function openCampaignsPage() {
 
 export async function loadCampaignsPage() {
   if (!rootEl()) return;
+  if (!page.ready && !rootEl().innerHTML.trim()) rootEl().innerHTML = '<div class="empty-state" role="status">Читаю кампанії…</div>';
   try {
     const [campaigns, halt, templates, limits, alerts] = await Promise.all([
       api("/api/esp/campaigns", { stale: true }),
-      api("/api/esp/halt"),
+      api("/api/esp/halt", { stale: true }),
       api("/api/esp/templates", { stale: true }).catch(() => ({ templates: [], variables: [] })),
       api("/api/esp/limits", { stale: true }).catch(() => null),
-      api("/api/esp/alerts").catch(() => ({ alerts: [] }))
+      api("/api/esp/alerts", { stale: true }).catch(() => ({ alerts: [] }))
     ]);
     page.campaigns = campaigns.campaigns || [];
     page.halt = halt.halt;

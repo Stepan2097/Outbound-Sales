@@ -45,7 +45,7 @@ export async function renderAccountAssignments(user) {
   if (panel.hidden) return;
   const list = document.getElementById("accountAssignList");
   try {
-    data = await api("/api/accounts/assignments");
+    data = await api("/api/accounts/assignments", { stale: true });
   } catch (error) {
     list.innerHTML = `<p class="wa-muted">${escapeHtml(error.message || "Не вдалося прочитати акаунти.")}</p>`;
     return;

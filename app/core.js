@@ -276,6 +276,32 @@ async function enterWorkspace({ confirmed = true } = {}) {
   for (const hook of enterHooks) {
     try { hook(); } catch { /* a counter that cannot be read must not stop anybody entering */ }
   }
+  void warmScreens();
+}
+
+const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/**
+ * Екрани, яких на цьому комп'ютері ще не відкривали, читаються наперед, по одному, коли відкритий уже
+ * намальовано (таск a4b0fdec): перше натискання в меню показує дані, а не «Завантажую». Прочитане раніше
+ * не чіпаємо — воно й так з'явиться одразу. `warm` екрана дає адреси або власне читання.
+ */
+async function warmScreens() {
+  const epoch = getCacheEpoch();
+  await pause(4000);
+  for (const [view, list] of [...screenHooks]) {
+    for (const hooks of list) {
+      if (!hooks.warm || view === shownView) continue;
+      let wanted = [];
+      try { wanted = hooks.warm() || []; } catch { continue; }
+      for (const path of wanted) {
+        if (epoch !== getCacheEpoch() || document.visibilityState === "hidden") return;
+        if (staleServed.has(path) || recallRead(path) !== undefined) continue;
+        try { rememberRead(path, await api(path)); } catch { /* екран прочитає сам, коли відкриють */ }
+        await pause(300);
+      }
+    }
+  }
 }
 
 /**
