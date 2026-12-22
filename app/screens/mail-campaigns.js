@@ -547,7 +547,7 @@ function campaignsTableHtml() {
     </tr></thead>
     <tbody>${page.known.campaigns ? rows.map(campaignRowHtml).join("") : `<tr class="mc-wait-row" data-screen-pending><td colspan="8"><span class="mc-subtle" role="status">${page.error ? "—" : "Читаю кампанії…"}</span></td></tr>`}</tbody>
   </table></div>
-  <p class="mc-subtle mc-table-note">Відкриттів і кліків тут немає свідомо: листи йдуть простим текстом, без пікселя й переписаних посилань.</p>`;
+  ${page.known.campaigns ? `<p class="mc-subtle mc-table-note">Відкриттів і кліків тут немає свідомо: листи йдуть простим текстом, без пікселя й переписаних посилань.</p>` : ""}`;
 }
 
 function templatesLibraryHtml() {
