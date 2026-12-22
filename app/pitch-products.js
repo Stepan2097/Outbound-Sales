@@ -16,7 +16,7 @@ export function loadPitchProducts({ force = false } = {}) {
   if (Array.isArray(saved) && saved.length) products = saved;
   const fresh = api("/api/pitch")
     .then((book) => { products = (book?.products || []).map(({ id, name, badgeLabel, company }) => ({ id, name, badgeLabel: badgeLabel || "", company: company || "" })); rememberScreen("pitchProducts", products); return products; })
-    .catch(() => products);
+    .catch(() => { if (!products.length) loading = null; return products; }); // не прочиталось — наступне відкриття питає знову
   loading = products.length && !force ? Promise.resolve(products) : fresh;
   return loading;
 }

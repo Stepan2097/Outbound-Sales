@@ -19,7 +19,7 @@ export function loadScenarios({ force = false } = {}) {
   if (saved?.templates) scenarios = saved;
   const fresh = api("/api/scenarios")
     .then((payload) => { scenarios = { templates: payload.templates || [], spine: payload.spine || null, canEditSpine: Boolean(payload.canEditSpine) }; rememberScreen("scenarios", scenarios); if (saved?.templates) document.dispatchEvent(new Event("scenarios:fresh")); return scenarios; })
-    .catch(() => scenarios);
+    .catch(() => { if (!saved?.templates) loading = null; return scenarios; }); // не прочиталось — наступне відкриття питає знову
   loading = saved?.templates ? Promise.resolve(scenarios) : fresh;
   return loading;
 }
