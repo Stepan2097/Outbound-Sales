@@ -251,6 +251,7 @@ body {
     min-height: 50px;
     display: grid;
     place-items: center;
+    justify-content: center;
     gap: 3px;
     padding: 4px 2px;
     font: 500 10.5px/1.1 var(--sm-sans);
@@ -279,9 +280,13 @@ body {
     color: var(--sm-accent-ink);
   }
 
+  /* Лічильник над іконкою свого пункту, а не між ним і сусіднім. */
   .sidebar .nav-badge {
     position: absolute;
-    transform: translate(12px, -12px);
+    top: 2px;
+    right: auto;
+    left: calc(50% + 5px);
+    margin: 0;
     height: 16px;
     min-width: 16px;
     font-size: 9.5px;
