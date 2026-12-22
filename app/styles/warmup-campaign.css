@@ -771,3 +771,10 @@
   margin: 2px 0 0;
   font-size: 13px;
 }
+
+/* Мітка «завантаження» переносила кнопку на другий рядок, і блок підстрибував, щойно вона зникала. */
+@media (max-width: 640px) {
+  #warmupCampaignsPill {
+    display: none;
+  }
+}

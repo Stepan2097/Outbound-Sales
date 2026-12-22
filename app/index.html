@@ -524,11 +524,12 @@
           const name = localStorage.getItem("outboundActiveView.v2");
           const view = !location.hash && name ? document.getElementById("view-" + name) : null;
           if (view) {
-            view.classList.add("active");
             const last = read("outbound:preview:v1");
             const shown = last?.view === name && last.userId === saved.auth.user?.id && last.own === (localStorage.getItem("outbound.accounts.scope") === "mine");
             for (const item of document.querySelectorAll(".nav-item")) item.classList.toggle("active", item.dataset.view === name && (!shown || !last.go || item.dataset.inboxGo === last.go));
+            // Без минулого вигляду екран чекає setView: порожня заготовка на мить стояла б, а дані її зсували б.
             if (shown) {
+              view.classList.add("active");
               const box = document.createElement("div");
               box.id = "bootPreview";
               box.className = "boot-preview";

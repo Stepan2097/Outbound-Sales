@@ -171,6 +171,7 @@ test("the last look of the screen stands in the first frame — only this person
   assert.deepEqual([mine.active, mine.html, mine.inert], [true, "<p>Ліди</p>", true]);
   assert.equal(bootShell({ saved, last: { ...last, userId: "u-2" } }).html, null, "чужий вигляд не показується");
   assert.equal(bootShell({ saved, last: { ...last, view: "work" } }).html, null);
+  assert.equal(bootShell({ saved }).active, false, "без минулого вигляду порожня заготовка екрана не миготить");
   assert.equal(bootShell({ saved, last, own: true }).html, null, "«Мої» не показують минулих «Усіх»");
   assert.equal(bootShell({ saved: null, last }).html, null);
   assert.equal(bootShell({ saved, last, hash: "#campaigns/1" }).html, null, "посилання веде на свій екран");
