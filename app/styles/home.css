@@ -540,8 +540,9 @@ button.home-attention-item:hover { background: color-mix(in srgb, var(--state-wa
   .home-team table { table-layout: fixed; }
   .home-team th, .home-team td { padding: var(--sp-2) 3px; }
   .home-team th { font-size: 10.5px; text-transform: none; }
-  .home-team :is(th, td):first-child { width: 34%; padding-left: var(--sp-2); overflow-wrap: anywhere; }
-  .home-team td small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .home-team :is(th, td):first-child { width: 38%; padding-left: var(--sp-2); }
+  .home-team td b { display: block; font-size: 13px; }
+  .home-team td :is(b, small) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .home-th-full { display: none; }
   .home-th-short { display: inline; }
 

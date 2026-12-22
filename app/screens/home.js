@@ -222,7 +222,7 @@ function teamRowsHtml() {
   // Місце під таблицю, поки не відомо, хто в ній.
   if (!rows.length) return [1, 2, 3].map((index) => `<tr data-key="wait-${index}"><td><b>—</b><small>&nbsp;</small></td><td>—</td><td>—</td><td>—</td><td>—</td></tr>`).join("");
   return rows.map((entry) => `<tr data-key="${escapeAttr(entry.email)}">
-        <td><b>${escapeHtml(entry.name || entry.email.split("@")[0])}</b><small title="${escapeAttr(entry.email)}">${escapeHtml(entry.email)}</small></td>
+        <td><b title="${escapeAttr(entry.name || entry.email)}">${escapeHtml(entry.name || entry.email.split("@")[0])}</b><small title="${escapeAttr(entry.email)}">${escapeHtml(entry.email)}</small></td>
         <td class="${entry.replies ? "is-hot" : ""}">${today ? entry.replies : "—"}</td><td class="${entry.overdue ? "is-warn" : ""}">${today ? entry.overdue : "—"}</td><td>${day ? entry.people : "—"}</td><td>${day ? entry.answered : "—"}</td>
       </tr>`).join("");
 }

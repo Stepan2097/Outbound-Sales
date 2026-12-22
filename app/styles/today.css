@@ -282,7 +282,7 @@
 .today-side-box { display: grid; gap: var(--sp-2); padding: var(--sp-3); border: 1px solid var(--line); border-radius: 10px; background: var(--surface); }
 .today-side-box h4 { margin: 0; font-size: 10.5px; font-weight: 600; letter-spacing: 0.08em; text-transform: uppercase; color: var(--muted); }
 .today-side-row { display: flex; flex-wrap: wrap; gap: var(--sp-1); }
-.today-side-row button { min-height: 30px; padding: 0 var(--sp-2); }
+.today-side-row button { min-height: 32px; padding: 0 var(--sp-2); }
 .today-side input[type="date"],
 .today-side select { width: 100%; min-height: 32px; }
 .today-side-wide { width: 100%; justify-content: center; }

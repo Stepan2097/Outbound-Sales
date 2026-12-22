@@ -236,6 +236,12 @@
     flex: 0 0 auto;
     width: auto;
   }
+
+  /* Смуга папок — завжди один рядок: із назвами, що переносились, вона виростала й зсувала список. */
+  .mail-side > * {
+    flex: 0 0 auto;
+    white-space: nowrap;
+  }
 }
 
 @media (max-width: 720px) {

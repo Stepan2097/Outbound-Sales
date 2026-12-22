@@ -40,7 +40,7 @@
 .stats-table-panel h4 { margin: 0 0 10px; font-size: 14px; }
 .stats-table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; font-size: 13px; }
 .stats-table th, .stats-table td { padding: 7px 10px; border-bottom: 1px solid var(--line); text-align: left; white-space: nowrap; }
-.stats-table th { color: var(--muted); font-size: 11px; text-transform: uppercase; }
+.stats-table th { color: var(--muted); font-size: 12px; text-transform: uppercase; }
 .stats-table .is-number { text-align: right; }
 .stats-table .stats-group { border-left: 1px solid var(--line); text-align: center; }
 .stats-table [data-tip], .stats-funnel-label[data-tip] { cursor: help; }

@@ -62,7 +62,7 @@ test("кожна відповідь малює своє, не чекаючи і�
   assert.match(home.html, /<td class="is-hot">1<\/td><td class="">0<\/td><td>—<\/td><td>—<\/td>/);
   assert.doesNotMatch(home.html, /проблем нема/, "прогрів іще не прочитано");
   await home.answer("/api/work/day", DAY);
-  assert.match(home.html, /<b>Bohdan<\/b>/);
+  assert.match(home.html, /<b title="Bohdan">Bohdan<\/b>/);
   assert.match(home.html, /<td>12<\/td><td>4<\/td>/);
   await home.answer("/api/warmup/home", WARMUP);
   assert.match(home.html, /Зараз проблем нема/);
