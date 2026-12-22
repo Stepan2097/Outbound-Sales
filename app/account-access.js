@@ -3,7 +3,8 @@
  * Значення не лягають ні в кеш екрана, ні в localStorage: прочитані для одного відкритого рядка
  * й забуті, щойно вікно закрили.
  */
-import { api, escapeAttr, escapeHtml, refreshIcons } from "./core.js";
+import { api, escapeAttr, escapeHtml, patchHtml, refreshIcons } from "./core.js";
+import { onCacheReset } from "./cache.js";
 
 const FIELDS = [
   ["login", "Пошта (логін)"],
@@ -21,7 +22,7 @@ const send = (path, body) => api(`/api/warmup/credentials/${path}`, { method: "P
 function rowHtml(account) {
   const open = view.openId === account.id;
   const label = account.label === account.name ? "" : account.label;
-  return `<section class="access-row">
+  return `<section class="access-row" data-key="access:${escapeAttr(account.id)}">
     <button type="button" class="access-name" data-access-open="${escapeAttr(account.id)}" aria-expanded="${open}">
       <strong>${escapeHtml(account.name)}</strong><small>${escapeHtml([label, account.saved ? "" : "доступів ще немає"].filter(Boolean).join(" · "))}</small>
       <i data-lucide="${open ? "chevron-up" : "chevron-down"}"></i>
@@ -38,8 +39,8 @@ function rowHtml(account) {
 
 function draw() {
   if (!dialog) return;
-  dialog.innerHTML = `<header><h2>Доступи LinkedIn</h2><button type="button" class="icon-button" data-access-close aria-label="Закрити" title="Закрити"><i data-lucide="x"></i></button></header>
-    ${view.accounts ? view.accounts.map(rowHtml).join("") || '<p class="access-note">Акаунтів немає.</p>' : `<p class="access-note">${escapeHtml(view.note || "Читаю...")}</p>`}`;
+  patchHtml(dialog, `<header><h2>Доступи LinkedIn</h2><button type="button" class="icon-button" data-access-close aria-label="Закрити" title="Закрити"><i data-lucide="x"></i></button></header>
+    ${view.accounts ? view.accounts.map(rowHtml).join("") || '<p class="access-note">Акаунтів немає.</p>' : `<p class="access-note">${escapeHtml(view.note || "Читаю...")}</p>`}`);
   refreshIcons();
 }
 
@@ -71,6 +72,13 @@ async function save(form) {
   view.note = note;
   draw();
 }
+
+// Інша людина в тій самій вкладці не бачить відкритих паролів.
+onCacheReset(() => {
+  if (!dialog) return;
+  dialog.close();
+  dialog.innerHTML = "";
+});
 
 function ensureDialog() {
   if (dialog) return;

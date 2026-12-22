@@ -5,24 +5,20 @@
 //   · кошик біля людини (лише адмін)  → /api/account/users/remove: людина більше не входить;
 //   · «Створити новий акаунт» (адмін) → /api/account/users: для того, кого ще нема в CRM;
 //   · «Свій пароль»                   → /api/account/password: вхід самого себе.
-//   · «Нові, коли є розмови» (адмін)  → /api/today/new-contact-policy: скільки нових
-//     контактів лідген бере з конвеєра, поки в нього є відповіді чи прострочені пінги.
-//   · «Пінгів на день» (адмін)        → /api/today/capacity: денна ємність лідгена; звірка
-//     розкладає «перші повідомлення» й нагадування так, щоб жоден робочий день її не перевищив;
-//     прапорець «Відповіді займають місце» (таск ac8b350a): нерозібрана відповідь тримає
-//     одиницю ємності щодня, доки її не розберуть. Вмикати після розбору беклогу лідгена.
+//
+// Результат кожної дії стоїть поруч із нею: у рядку людини або під формою (таск 8aa7ef3a).
 //
 // Не тут і більше: вибір моделі, діаграми витрат і часу. У застосунку не лишилось
 // нічого, що кликало б модель, тож вибирати було нічого, а витрати стояли б на
 // нулі. Дані про активність сервер збирає далі; екрана для них нема.
 
 import {
-  api, authState, escapeAttr, escapeHtml, onScreen, refreshIcons, relativeTime, render, renderTopbar, setAuthState, setHtml, setText, setUiNotice, uaPlural
+  answerTurn, api, authState, escapeAttr, escapeHtml, onScreen, patchHtml, refreshIcons, relativeTime, setAuthState, setText, uaPlural
 } from "../core.js";
 import { getCacheEpoch, onCacheReset, recallScreen, rememberScreen } from "../cache.js";
 import { segmentedHtml } from "../controls.js";
 
-onScreen("account", { open: () => void loadSettingsScreen(), render: () => renderAccount() });
+onScreen("account", { open: () => void loadSettingsScreen(), fresh: () => loadAssignments({ refresh: true }), render: () => renderAccount() });
 
 /**
  * База користувачів одна — та, що в CRM.
@@ -34,14 +30,28 @@ onScreen("account", { open: () => void loadSettingsScreen(), render: () => rende
 const ROLE_LABEL = { admin: "Адміністратор", seller: "Продавець" };
 
 /**
- * Нові контакти, коли є живі розмови (Марко 19.10: «можемо лише додати десь в
- * налаштуваннях опцію вручну для Богдана або іншого лідгена зняти обмеження, або
- * дозволити обмежену кількість»). Без запису — як завжди: спершу розмови.
+ * Команда на екрані. `notes` — результат дії в рядку людини, `pending` — дія, що ще зберігається
+ * (для ролі — нова роль), `gone` — прибрані щойно: на місці рядка лишається, що сталося.
  */
-const POLICY_LABEL = { gate: "Ні — спершу розмови", limit: "До N на день", open: "Без обмеження" };
-let contactPolicies = {};
-/** Денна ємність лідгенів: { capacity: { email: n }, defaultCapacity }. */
-let pingCapacity = { capacity: {}, replyHold: {}, defaultCapacity: 30 };
+const team = { directory: null, readError: "", turn: answerTurn(), notes: new Map(), pending: new Map(), gone: [] };
+
+/** «Повторити» поруч із помилкою читання. */
+const retryHtml = (what) => ` <button type="button" class="text-button" data-settings-retry="${what}">Повторити</button>`;
+
+const statusHtml = (note) => `<span class="settings-status${note?.bad ? " is-bad" : ""}" role="status">${escapeHtml(note?.text || "")}</span>`;
+
+/** Результат форми — рядком під її полями. */
+function formNote(formId, text, bad = false) {
+  let node = document.getElementById(`${formId}Note`);
+  if (!node) {
+    node = document.createElement("p");
+    node.id = `${formId}Note`;
+    node.setAttribute("role", "status");
+    document.getElementById(formId).append(node);
+  }
+  node.className = `settings-status${bad ? " is-bad" : ""}`;
+  node.textContent = text;
+}
 
 /**
  * Ім'я, тільки якщо воно ім'я. Уламок адреси ним не є: «pavlo.work.101» над
@@ -76,7 +86,12 @@ export function renderAccount() {
   const initials = (displayName || user.email || "?").split(/[\s@._-]+/).filter(Boolean).slice(0, 2).map((part) => part[0].toUpperCase()).join("");
   setText("profileInitials", initials);
   document.getElementById("teamPanel").hidden = user.role !== "admin";
-  void import("../account-assign.js").then(({ renderAccountAssignments }) => renderAccountAssignments(user)).catch(() => {});
+  document.getElementById("accountAssignPanel").hidden = user.role !== "admin";
+}
+
+/** Акаунти читаються, коли відкрито «Налаштування», а не з кожним малюванням будь-якого екрана. */
+function loadAssignments(options) {
+  void import("../account-assign.js").then(({ renderAccountAssignments }) => renderAccountAssignments(authState?.user, options)).catch(() => {});
 }
 
 function teamRowHtml(person, selfEmail) {
@@ -86,58 +101,15 @@ function teamRowHtml(person, selfEmail) {
   // Один рядок про людину: чому не може увійти, або коли востаннє працювала.
   const fact = person.blocked
     || (person.lastActiveAt ? `активність ${relativeTime(person.lastActiveAt)}` : person.lastSignInAt ? `вхід ${relativeTime(person.lastSignInAt)}` : "ще не заходив");
-  const rule = contactPolicies[key] || { mode: "gate" };
-  const capacity = pingCapacity.capacity?.[key] ?? pingCapacity.defaultCapacity ?? 30;
-  const hold = Boolean(pingCapacity.replyHold?.[key]);
-  return `<article class="team-row${person.blocked ? " team-row-outside" : ""}" data-row-email="${escapeAttr(key)}">
+  return `<article class="team-row${person.blocked ? " team-row-outside" : ""}" data-key="${escapeAttr(key)}" data-row-email="${escapeAttr(key)}">
     <div class="team-who">
       <strong>${escapeHtml(name || person.email)}${self ? " <em>· ви</em>" : ""}</strong>
       <span>${escapeHtml(name ? `${person.email} · ${fact}` : fact)}</span>
+      ${statusHtml(team.notes.get(key))}
     </div>
-    <div class="team-cell" data-label="Роль">${segmentedHtml([["seller", "Продавець"], ["admin", "Адмін"]], person.role, "data-role", { disabled: self })}</div>
+    <div class="team-cell" data-label="Роль">${segmentedHtml([["seller", "Продавець"], ["admin", "Адмін"]], team.pending.get(key) || person.role, "data-role", { disabled: self })}</div>
     <div class="team-cell team-remove">${person.id && person.signedInHere !== false ? `<button class="icon-button" type="button" data-copy-mcp="${escapeAttr(person.id)}" title="Скопіювати адресу MCP цієї людини" aria-label="Скопіювати адресу MCP ${escapeAttr(person.email)}"><i data-lucide="link"></i></button>` : ""}${self ? "" : `<button class="icon-button" type="button" data-remove-user="${escapeAttr(person.id || "")}" data-remove-email="${escapeAttr(person.email)}" title="Прибрати акаунт назовсім" aria-label="Прибрати акаунт ${escapeAttr(person.email)}"><i data-lucide="trash-2"></i></button>`}</div>
   </article>`;
-}
-
-async function saveReplyHold(email, replyHold) {
-  let note;
-  try {
-    pingCapacity = await api("/api/today/capacity", { method: "POST", body: JSON.stringify({ email, replyHold }) });
-    note = replyHold
-      ? `${email}: нерозібрані відповіді тепер займають місце в дні; нагадування понад ємність звірка перенесе далі.`
-      : `${email}: відповіді більше не займають місце, день наповнюється до ємності як раніше.`;
-  } catch (error) {
-    note = error.message || "Не вдалося зберегти.";
-  }
-  await loadTeamDirectory();
-  setText("teamUserNote", note);
-}
-
-async function saveCapacity(email, capacity) {
-  let note;
-  try {
-    pingCapacity = await api("/api/today/capacity", { method: "POST", body: JSON.stringify({ email, capacity }) });
-    note = `${email}: ${pingCapacity.capacity?.[email] ?? pingCapacity.defaultCapacity} пінгів на день — звірка розкладе решту на наступні робочі дні.`;
-  } catch (error) {
-    note = error.message || "Не вдалося зберегти.";
-  }
-  await loadTeamDirectory();
-  setText("teamUserNote", note);
-}
-
-/** Зберегти й сказати, що тепер діє; рядок пишеться після перечитування списку, бо воно пише туди підсумок. */
-async function savePolicy(email, mode, limit) {
-  let note;
-  try {
-    const result = await api("/api/today/new-contact-policy", { method: "POST", body: JSON.stringify({ email, mode, limit }) });
-    contactPolicies = result.policies || {};
-    const rule = contactPolicies[email];
-    note = `${email}: ${rule ? (rule.mode === "limit" ? `до ${rule.limit} нових на день, навіть коли є розмови` : "нові контакти без обмеження") : "нові контакти — лише коли розмови розібрано"}.`;
-  } catch (error) {
-    note = error.message || "Не вдалося зберегти.";
-  }
-  await loadTeamDirectory();
-  setText("teamUserNote", note);
 }
 
 /**
@@ -145,116 +117,163 @@ async function savePolicy(email, mode, limit) {
  * стоять у кінці й підписані чому, але вони тут — список користувачів, який
  * когось не показує, змушує шукати зниклих деінде.
  */
-function renderTeamDirectory(directory, selfEmail) {
-  setHtml("teamUserList", directory.people.map((person) => teamRowHtml(person, selfEmail)).join(""));
-  const total = directory.people.length;
-  const blocked = total - directory.canSignIn;
-  setText("teamUserNote", `${total} ${uaPlural(total, "людина", "людини", "людей")}${blocked ? ` · ${blocked} ${uaPlural(blocked, "не може", "не можуть", "не можуть")} увійти` : ""}`);
+function renderTeam() {
+  const people = team.directory?.people || [];
+  const selfEmail = String(authState?.user?.email || "").toLowerCase();
+  const rows = people.map((person) => teamRowHtml(person, selfEmail));
+  for (const gone of team.gone) {
+    if (people.some((person) => String(person.email || "").toLowerCase() === gone.email)) continue;
+    rows.splice(gone.at, 0, `<div class="team-gone" data-key="gone:${escapeAttr(gone.email)}">${statusHtml(gone)}</div>`);
+  }
+  patchHtml(document.getElementById("teamUserList"), rows.join(""));
+  const total = people.length;
+  const blocked = people.filter((person) => person.blocked).length;
+  const summary = `${total} ${uaPlural(total, "людина", "людини", "людей")}${blocked ? ` · ${blocked} ${uaPlural(blocked, "не може", "не можуть", "не можуть")} увійти` : ""}`;
+  const text = !team.directory
+    ? (team.readError ? `Список команди зараз недоступний: ${team.readError}` : "Читаю список…")
+    : `${summary}${team.readError ? ` · не вдалося оновити: ${team.readError}` : ""}`;
+  patchHtml(document.getElementById("teamUserNote"), `${escapeHtml(text)}${team.readError ? retryHtml("team") : ""}`);
   refreshIcons();
 }
 
-async function loadTeamDirectory() {
+/** `keepOrder` — після дії: рядки лишаються на своїх місцях, нові стають у кінець. */
+async function loadTeamDirectory({ keepOrder = false } = {}) {
   const user = authState?.user;
   if (!user || user.role !== "admin") return;
   const selfEmail = String(user.email || "").toLowerCase();
+  const epoch = getCacheEpoch();
+  const mine = team.turn.next();
   // Останній список цієї вкладки — одразу, поки CRM відповідає (`app/cache.js`).
-  const remembered = recallScreen("team")?.value;
-  if (remembered?.people && remembered.selfEmail === selfEmail) renderTeamDirectory(remembered, selfEmail);
+  if (!team.directory) {
+    const remembered = recallScreen("team")?.value;
+    if (remembered?.people && remembered.selfEmail === selfEmail) team.directory = remembered;
+  }
+  team.readError = "";
+  renderTeam();
   try {
-    const [directory, policy, capacity] = await Promise.all([
-      api("/api/account/directory"),
-      api("/api/today/new-contact-policy").catch(() => ({ policies: {} })),
-      api("/api/today/capacity").catch(() => ({ capacity: {}, replyHold: {}, defaultCapacity: 30 }))
-    ]);
-    contactPolicies = policy.policies || {};
-    pingCapacity = capacity;
-    renderTeamDirectory(directory, selfEmail);
+    const directory = await api("/api/account/directory");
+    if (!team.turn.is(mine) || epoch !== getCacheEpoch()) return;
+    if (keepOrder && team.directory) {
+      const places = new Map(team.directory.people.map((person, index) => [person.email, index]));
+      const place = (person) => places.get(person.email) ?? places.size;
+      directory.people.sort((left, right) => place(left) - place(right));
+    }
+    team.directory = directory;
     rememberScreen("team", { ...directory, selfEmail });
   } catch (error) {
-    // Список приходить із Supabase; без нього тут було б порожньо, і про це
-    // сказано, а не промовчано.
-    setHtml("teamUserList", "");
-    setText("teamUserNote", `Список команди зараз недоступний: ${error.message}`);
+    if (!team.turn.is(mine) || epoch !== getCacheEpoch()) return;
+    // Показаний список лишається; про збій сказано поруч.
+    team.readError = error.message || "немає відповіді";
   }
-  refreshIcons();
+  renderTeam();
 }
 
 export async function loadSettingsScreen() {
+  team.notes.clear();
+  team.gone = [];
+  chatgpt.copied = "";
+  chatgpt.note = "";
+  formNote("accountPasswordForm", "");
+  formNote("teamUserForm", "");
   renderAccount();
   renderChatgpt();
+  loadAssignments();
   await Promise.all([loadTeamDirectory(), loadChatgpt(), loadMcpLog()]);
 }
 
+function noteTeamRow(email, text, bad = false) {
+  team.notes.set(email, { text, bad });
+  renderTeam();
+}
+
 async function removeTeamUser(button) {
-  button.disabled = true;
+  const email = String(button.dataset.removeEmail || "").toLowerCase();
+  if (team.pending.has(email)) return;
+  const epoch = getCacheEpoch();
+  team.pending.set(email, "");
+  noteTeamRow(email, "Прибираю…");
   try {
     const result = await api("/api/account/users/remove", {
       method: "POST",
       body: JSON.stringify({ userId: button.dataset.removeUser, email: button.dataset.removeEmail })
     });
-    await loadTeamDirectory();
+    if (epoch !== getCacheEpoch()) return;
     // Рядок у CRM цей застосунок не чіпає: то чужа система обліку. Якщо він
     // лишився — про це сказано прямо, бо піввидалення, про яке мовчать, потім
-    // виглядає як «воно не спрацювало». Нотатка пишеться після перечитування
-    // списку, бо перечитування пише в той самий рядок свій підсумок.
-    setText("teamUserNote", result.crmProfileRemains
+    // виглядає як «воно не спрацювало».
+    const text = result.crmProfileRemains
       ? `Акаунт ${result.email || ""} прибрано. Рядок у CRM лишився — прибери його там, якщо він більше не потрібен.`
-      : `Акаунт ${result.email || ""} прибрано.`);
+      : `Акаунт ${result.email || ""} прибрано.`;
+    const people = team.directory?.people || [];
+    const at = people.findIndex((person) => String(person.email || "").toLowerCase() === email);
+    if (at >= 0) people.splice(at, 1);
+    team.gone.push({ email, at: Math.max(0, at), text });
+    team.pending.delete(email);
+    noteTeamRow(email, text);
+    await loadTeamDirectory({ keepOrder: true });
   } catch (error) {
-    setText("teamUserNote", error.message || "Не вдалося прибрати акаунт.");
-    button.disabled = false;
+    if (epoch !== getCacheEpoch()) return;
+    team.pending.delete(email);
+    noteTeamRow(email, error.message || "Не вдалося прибрати акаунт.", true);
   }
-  refreshIcons();
 }
 
-document.getElementById("teamUserList")?.addEventListener("change", (event) => {
-  const capacity = event.target.closest("[data-capacity-email]");
-  if (capacity?.dataset?.capacityEmail) return void saveCapacity(capacity.dataset.capacityEmail, Number(capacity.value));
-  const limit = event.target.closest("[data-policy-limit]");
-  if (limit?.dataset?.policyLimit) return void savePolicy(limit.dataset.policyLimit, "limit", Number(limit.value));
-});
+async function changeTeamRole(email, role) {
+  if (team.pending.has(email)) return;
+  const epoch = getCacheEpoch();
+  team.pending.set(email, role);
+  noteTeamRow(email, "Зберігаю…");
+  let note = { text: "Роль змінено." };
+  try {
+    await api("/api/account/role", { method: "POST", body: JSON.stringify({ email, role }) });
+    const person = team.directory?.people.find((row) => String(row.email || "").toLowerCase() === email);
+    if (person) person.role = role;
+  } catch (error) {
+    note = { text: error.message || "Не вдалося змінити роль.", bad: true };
+  }
+  if (epoch !== getCacheEpoch()) return;
+  team.pending.delete(email);
+  noteTeamRow(email, note.text, note.bad);
+  await loadTeamDirectory({ keepOrder: true });
+}
 
-// Роль, «нові, коли є розмови» й «відповіді в дні» — кнопками, без випадних списків (30.11).
+async function copyTeamMcp(email, userId) {
+  const epoch = getCacheEpoch();
+  try {
+    const { links, person } = await api(`/api/account/tokens?user=${encodeURIComponent(userId)}`);
+    const url = links?.[0]?.key ? chatgptUrl(links[0].key) : "";
+    if (!url) throw new Error("Адреси немає.");
+    try { await navigator.clipboard.writeText(url); } catch { window.prompt("Адреса MCP", url); }
+    noteTeamRow(email, `Адресу MCP ${person} скопійовано. Дії з нею журнал запише на ${person}.`);
+  } catch (error) {
+    if (epoch === getCacheEpoch()) noteTeamRow(email, error.message || "Не вдалося скопіювати.", true);
+  }
+}
+
+// Роль — кнопками, без випадних списків (30.11).
 document.getElementById("teamUserList")?.addEventListener("click", async (event) => {
+  const email = event.target.closest("[data-row-email]")?.dataset.rowEmail || "";
+  const copy = event.target.closest("[data-copy-mcp]");
+  if (copy?.dataset?.copyMcp) return void copyTeamMcp(email, copy.dataset.copyMcp);
   // Єдина незворотна кнопка в цьому списку, тож вона питає — і питає адресою,
   // а не «ви впевнені?»: підтверджувати треба те, що саме зникне.
-  const copy = event.target.closest("[data-copy-mcp]");
-  if (copy?.dataset?.copyMcp) {
-    try {
-      const { links, person } = await api(`/api/account/tokens?user=${encodeURIComponent(copy.dataset.copyMcp)}`);
-      const url = links?.[0]?.key ? chatgptUrl(links[0].key) : "";
-      if (!url) throw new Error("Адреси немає.");
-      try { await navigator.clipboard.writeText(url); } catch { window.prompt("Адреса MCP", url); }
-      setText("teamUserNote", `Адресу MCP ${person} скопійовано. Дії з нею журнал запише на ${person}.`);
-    } catch (error) {
-      setText("teamUserNote", error.message || "Не вдалося скопіювати.");
-    }
-    return;
-  }
   const remove = event.target.closest("[data-remove-user]");
   if (remove) {
-    const email = remove.dataset.removeEmail || "цей акаунт";
-    if (!window.confirm(`Прибрати акаунт ${email} назовсім? Це не відкотити.`)) return;
+    if (!window.confirm(`Прибрати акаунт ${remove.dataset.removeEmail || "цей акаунт"} назовсім? Це не відкотити.`)) return;
     return void removeTeamUser(remove);
   }
-  const row = event.target.closest("[data-row-email]");
-  if (!row) return;
-  const email = row.dataset.rowEmail;
-  const policy = event.target.closest("[data-policy]");
-  if (policy) return void savePolicy(email, policy.dataset.policy, Number(contactPolicies[email]?.limit) || 5);
-  const hold = event.target.closest("[data-hold]");
-  if (hold) return void saveReplyHold(email, hold.dataset.hold === "1");
   const role = event.target.closest("[data-role]");
-  if (!role || role.classList.contains("is-on")) return;
-  for (const button of row.querySelectorAll("[data-role]")) button.disabled = true;
-  try {
-    await api("/api/account/role", { method: "POST", body: JSON.stringify({ email, role: role.dataset.role }) });
-  } catch (error) {
-    setText("teamUserNote", error.message);
-  }
-  await loadTeamDirectory();
+  if (!email || !role || role.classList.contains("is-on")) return;
+  await changeTeamRole(email, role.dataset.role);
 });
 
+document.getElementById("view-account")?.addEventListener("click", (event) => {
+  const what = event.target.closest("[data-settings-retry]")?.dataset.settingsRetry;
+  if (what === "team") void loadTeamDirectory();
+  else if (what === "mcp") void loadChatgpt();
+  else if (what === "log") void loadMcpLog();
+  else if (what === "assign") loadAssignments({ refresh: true });
+});
 
 document.getElementById("accountPasswordForm").addEventListener("submit", async (event) => {
   event.preventDefault();
@@ -264,24 +283,26 @@ document.getElementById("accountPasswordForm").addEventListener("submit", async 
   const form = event.currentTarget;
   const password = document.getElementById("accountPasswordInput").value;
   if (password !== document.getElementById("accountPasswordConfirmInput").value) {
-    setUiNotice("Паролі не збігаються.");
-    renderTopbar();
+    formNote("accountPasswordForm", "Паролі не збігаються.", true);
     return;
   }
+  const epoch = getCacheEpoch();
+  formNote("accountPasswordForm", "Зберігаю…");
   try {
     await api("/api/account/password", { method: "POST", body: JSON.stringify({ password }) });
     form.reset();
-    setUiNotice("Пароль змінено.");
+    formNote("accountPasswordForm", "Пароль змінено.");
   } catch (error) {
-    setUiNotice(error.message || "Не вдалося змінити пароль.");
+    if (epoch === getCacheEpoch()) formNote("accountPasswordForm", error.message || "Не вдалося змінити пароль.", true);
   }
-  renderTopbar();
 });
 
 document.getElementById("teamUserForm").addEventListener("submit", async (event) => {
   event.preventDefault();
   // Те саме, що з паролем: форма береться до await.
   const form = event.currentTarget;
+  const epoch = getCacheEpoch();
+  formNote("teamUserForm", "Створюю…");
   try {
     const result = await api("/api/account/users", {
       method: "POST",
@@ -293,26 +314,44 @@ document.getElementById("teamUserForm").addEventListener("submit", async (event)
       })
     });
     form.reset();
-    setAuthState(await api("/api/auth/status"));
-    setUiNotice(result.existingAccount
+    formNote("teamUserForm", result.existingAccount
       ? "Наявний робочий акаунт додано. Продавець заходить своїм поточним паролем або відновлює його."
       : "Акаунт продавця створено.");
-    render();
-    // Новий користувач має з'явитися в списку одразу, а не після повернення на екран.
-    await loadTeamDirectory();
   } catch (error) {
-    setUiNotice(error.message || "Не вдалося створити акаунт.");
-    renderTopbar();
+    if (epoch === getCacheEpoch()) formNote("teamUserForm", error.message || "Не вдалося створити акаунт.", true);
+    return;
   }
+  // Акаунт уже є: збій перечитування не робить створення невдалим.
+  const fresh = await api("/api/auth/status").catch(() => null);
+  if (epoch !== getCacheEpoch()) return;
+  if (fresh) setAuthState(fresh);
+  // Новий користувач має з'явитися в списку одразу, а не після повернення на екран.
+  loadAssignments({ refresh: true });
+  await loadTeamDirectory({ keepOrder: true });
 });
 
 /* ── ChatGPT і Claude (власник 27.11, 30.11): у кожної людини — своя постійна адреса для кожного,
    завжди видно; «Нова адреса» — старий ключ перестає працювати. Повідомлення йдуть через чергу агента. */
-const chatgpt = { links: [], error: "", busy: "", loaded: false };
-// Вихід чи інша людина в тій самій вкладці: адреса з ключем попередньої не лишається ні в пам'яті, ні на екрані.
+const chatgpt = { links: [], error: "", note: "", busy: "", copied: "", loaded: false, turn: answerTurn() };
+const mcpLog = { entries: null, error: "", turn: answerTurn() };
+// Вихід чи інша людина в тій самій вкладці: адреса з ключем, команда, журнал і набрані паролі
+// попередньої не лишаються ні в пам'яті, ні на екрані.
 onCacheReset(() => {
-  Object.assign(chatgpt, { links: [], error: "", busy: "", loaded: false });
+  chatgpt.turn.next();
+  Object.assign(chatgpt, { links: [], error: "", note: "", busy: "", copied: "", loaded: false });
   renderChatgpt();
+  team.turn.next();
+  team.notes.clear();
+  team.pending.clear();
+  Object.assign(team, { directory: null, readError: "", gone: [] });
+  renderTeam();
+  mcpLog.turn.next();
+  Object.assign(mcpLog, { entries: null, error: "" });
+  renderMcpLog();
+  for (const id of ["accountPasswordForm", "teamUserForm"]) {
+    document.getElementById(id).reset();
+    formNote(id, "");
+  }
 });
 // Два речення, що з адресою робити (власник 30.11).
 const MCP_HINT = "Додайте цю адресу як власний конектор (MCP) у ChatGPT чи Claude — без автентифікації, ключ уже в адресі. Після цього в чаті можна попросити показати розмови LinkedIn і написати людям: повідомлення стане в чергу акаунта, і агент надішле його сам.";
@@ -321,33 +360,38 @@ function chatgptUrl(key) {
   return `${window.location.origin}/mcp?key=${key}`;
 }
 
+/** Рядок стоїть одразу в остаточному вигляді: без адреси поле порожнє, а кнопки вимкнені. */
 function renderChatgpt() {
   const body = document.getElementById("chatgptBody");
   if (!body) return;
-  if (!chatgpt.loaded) {
-    body.innerHTML = '<div class="settings-row"><span class="settings-label">MCP</span><span class="settings-note">Завантажую адресу…</span></div>';
-    return;
-  }
-  body.innerHTML = chatgpt.links.map((link) => `<div class="settings-row">
+  const links = chatgpt.links.length ? chatgpt.links : [{ client: "chatgpt", label: "MCP" }];
+  const line = chatgpt.error || (chatgpt.loaded && !chatgpt.links.length ? "Адреси немає." : chatgpt.note);
+  patchHtml(body, links.map((link) => {
+    const url = link.key ? chatgptUrl(link.key) : "";
+    return `<div class="settings-row" data-key="mcp-${escapeAttr(link.client)}">
       <span class="settings-label">${escapeHtml(link.label)}</span>
       <div class="chatgpt-link">
-        <input type="text" readonly value="${escapeAttr(chatgptUrl(link.key))}" data-link-input="${escapeAttr(link.client)}" aria-label="Адреса MCP" />
-        <button type="button" class="primary-button" data-chatgpt="copy" data-client="${escapeAttr(link.client)}">Копіювати</button>
-        <button type="button" class="text-button" data-chatgpt="rotate" data-client="${escapeAttr(link.client)}" ${chatgpt.busy === link.client ? "disabled" : ""} title="Нова адреса — стара перестане працювати">Нова адреса</button>
+        <input type="text" readonly value="${escapeAttr(url)}" placeholder="${chatgpt.loaded ? "—" : "Читаю адресу…"}" data-link-input="${escapeAttr(link.client)}" aria-label="Адреса MCP" />
+        <button type="button" class="primary-button" data-chatgpt="copy" data-client="${escapeAttr(link.client)}"${url ? "" : " disabled"}>${chatgpt.copied === link.client ? "Скопійовано" : "Копіювати"}</button>
+        <button type="button" class="text-button" data-chatgpt="rotate" data-client="${escapeAttr(link.client)}"${!chatgpt.links.length || chatgpt.busy === link.client ? " disabled" : ""} title="Нова адреса — стара перестане працювати">Нова адреса</button>
         ${link.lastUsedAt ? `<span class="settings-note">працював ${escapeHtml(relativeTime(link.lastUsedAt))}</span>` : ""}
+        <p class="settings-status${chatgpt.error ? " is-bad" : ""}" role="status">${escapeHtml(line)}${chatgpt.error ? retryHtml("mcp") : ""}</p>
         <p class="settings-note chatgpt-hint">${escapeHtml(MCP_HINT)}</p>
       </div>
-    </div>`).join("") + (chatgpt.error ? `<p class="chatgpt-error">${escapeHtml(chatgpt.error)}</p>` : "");
+    </div>`;
+  }).join(""));
 }
 
 async function loadChatgpt() {
   const epoch = getCacheEpoch();
+  const mine = chatgpt.turn.next();
   try {
     const { links } = await api("/api/account/tokens");
+    if (epoch !== getCacheEpoch() || !chatgpt.turn.is(mine)) return;
     chatgpt.links = links || [];
     chatgpt.error = "";
   } catch (error) {
-    if (epoch !== getCacheEpoch()) return;
+    if (epoch !== getCacheEpoch() || !chatgpt.turn.is(mine)) return;
     chatgpt.error = error?.message || "Адреси не вдалося прочитати.";
   }
   chatgpt.loaded = true;
@@ -358,24 +402,31 @@ document.getElementById("chatgptBody")?.addEventListener("click", async (event) 
   const button = event.target.closest("[data-chatgpt]");
   if (!button) return;
   const client = button.dataset.client;
+  const epoch = getCacheEpoch();
   if (button.dataset.chatgpt === "copy") {
     const input = document.querySelector(`[data-link-input="${client}"]`);
     try { await navigator.clipboard.writeText(input.value); } catch { input.select(); document.execCommand?.("copy"); }
-    button.textContent = "Скопійовано";
+    if (epoch !== getCacheEpoch()) return;
+    chatgpt.copied = client;
+    renderChatgpt();
     return;
   }
   if (!window.confirm("Створити нову адресу? Стара одразу перестане працювати — у конекторі її треба буде замінити.")) return;
-  chatgpt.busy = client;
+  Object.assign(chatgpt, { busy: client, copied: "", note: "", error: "" });
   renderChatgpt();
   try {
-    chatgpt.links = (await api("/api/account/tokens", { method: "POST", body: JSON.stringify({ client }) })).links || [];
-    chatgpt.error = "";
+    const { links } = await api("/api/account/tokens", { method: "POST", body: JSON.stringify({ client }) });
+    if (epoch !== getCacheEpoch()) return;
+    // Читання, що почалось раніше, вже не поверне на екран старої адреси.
+    chatgpt.turn.next();
+    chatgpt.links = links || [];
+    chatgpt.note = "Нова адреса діє, стара вже ні.";
   } catch (error) {
+    if (epoch !== getCacheEpoch()) return;
     chatgpt.error = error?.message || "Не вийшло.";
-  } finally {
-    chatgpt.busy = "";
-    renderChatgpt();
   }
+  chatgpt.busy = "";
+  renderChatgpt();
 });
 
 /* Журнал дій ChatGPT і Claude — адміну (30.11). */
@@ -390,24 +441,36 @@ const MCP_TOOL_UA = {
   revoked_key: "відкликав"
 };
 
+/** Тексти журналу лишаються тільки в пам'яті вкладки: у браузер їх не пишемо. */
+function renderMcpLog() {
+  const entries = mcpLog.entries || [];
+  const writes = entries.filter((entry) => entry.tool === "send_message" || entry.tool === "send_first_message");
+  const summary = !mcpLog.entries ? (mcpLog.error ? "" : "—") : entries.length ? `${entries.length} дій, з них ${writes.length} повідомлень` : "ще нічого не робили";
+  patchHtml(document.getElementById("mcpLogNote"), `${escapeHtml([summary, mcpLog.error].filter(Boolean).join(" · "))}${mcpLog.error ? retryHtml("log") : ""}`);
+  const when = (iso) => new Date(iso).toLocaleString("uk-UA", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" });
+  patchHtml(document.getElementById("mcpLogList"), entries.slice(0, 100).map((entry) => `<div class="mcp-log-row${entry.ok ? "" : " is-bad"}" data-key="${escapeAttr(`${entry.at}|${entry.email || ""}|${entry.tool}`)}">
+    <span class="mcp-log-when">${escapeHtml(when(entry.at))}</span>
+    <span class="mcp-log-who">${escapeHtml(entry.name || entry.email || "")}</span>
+    <span class="mcp-log-what">${escapeHtml(MCP_TOOL_UA[entry.tool] || entry.tool)}${entry.text ? `: «${escapeHtml(entry.text)}»` : ""}${entry.tool === "copied_key" || entry.tool === "revoked_key" ? ` ${escapeHtml(entry.note || "")}` : ""}${entry.ok ? "" : ` — ${escapeHtml(entry.note || "не вдалося")}`}</span>
+  </div>`).join(""));
+}
+
 async function loadMcpLog() {
   const panel = document.getElementById("mcpLogPanel");
   if (!panel) return;
   panel.hidden = authState?.user?.role !== "admin";
   if (panel.hidden) return;
-  let entries = [];
+  const epoch = getCacheEpoch();
+  const mine = mcpLog.turn.next();
+  mcpLog.error = "";
+  renderMcpLog();
   try {
-    entries = (await api("/api/account/mcp-log")).entries || [];
+    const { entries } = await api("/api/account/mcp-log");
+    if (epoch !== getCacheEpoch() || !mcpLog.turn.is(mine)) return;
+    mcpLog.entries = entries || [];
   } catch (error) {
-    setText("mcpLogNote", error.message || "Журнал не вдалося прочитати.");
-    return;
+    if (epoch !== getCacheEpoch() || !mcpLog.turn.is(mine)) return;
+    mcpLog.error = error.message || "Журнал не вдалося прочитати.";
   }
-  const writes = entries.filter((entry) => entry.tool === "send_message" || entry.tool === "send_first_message");
-  setText("mcpLogNote", entries.length ? `${entries.length} дій, з них ${writes.length} повідомлень` : "ще нічого не робили");
-  const when = (iso) => new Date(iso).toLocaleString("uk-UA", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" });
-  setHtml("mcpLogList", entries.slice(0, 100).map((entry) => `<div class="mcp-log-row${entry.ok ? "" : " is-bad"}">
-    <span class="mcp-log-when">${escapeHtml(when(entry.at))}</span>
-    <span class="mcp-log-who">${escapeHtml(entry.name || entry.email || "")}</span>
-    <span class="mcp-log-what">${escapeHtml(MCP_TOOL_UA[entry.tool] || entry.tool)}${entry.text ? `: «${escapeHtml(entry.text)}»` : ""}${entry.tool === "copied_key" || entry.tool === "revoked_key" ? ` ${escapeHtml(entry.note || "")}` : ""}${entry.ok ? "" : ` — ${escapeHtml(entry.note || "не вдалося")}`}</span>
-  </div>`).join(""));
+  renderMcpLog();
 }

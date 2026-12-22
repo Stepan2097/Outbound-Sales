@@ -4,54 +4,73 @@
 // Читають усі, змінює адміністратор. Окремий модуль, щоб картка акаунта лише
 // лишала для нього місце (`accountLeadgenSlot`) і кликала `fillAccountLeadgen`.
 
-import { api, escapeAttr, escapeHtml } from "./core.js";
+import { api, escapeAttr, escapeHtml, patchHtml } from "./core.js";
+import { getCacheEpoch, onCacheReset } from "./cache.js";
 
 let loaded = null;
+// Акаунт → значення, що зберігається, і результат останньої зміни в його рядку.
+const pending = new Map();
+const notes = new Map();
+onCacheReset(() => { loaded = null; pending.clear(); notes.clear(); });
 
-async function load(force = false) {
-  if (!loaded || force) loaded = api("/api/today/leadgens").catch(() => null);
+async function load() {
+  if (!loaded) {
+    // Невдале читання не запам'ятовується: наступне відкриття картки спробує ще раз.
+    const reading = api("/api/today/leadgens").catch(() => { if (loaded === reading) loaded = null; return null; });
+    loaded = reading;
+  }
   return loaded;
 }
 
 export function accountLeadgenSlot(accountId) {
-  return `<section class="wa-section"><h3>Хто веде акаунт</h3><div class="account-leadgen" data-account-leadgen="${escapeAttr(accountId)}"><span class="wa-muted">…</span></div></section>`;
+  return `<section class="wa-section" data-key="leadgen:${escapeAttr(accountId)}"><h3>Хто веде акаунт</h3><div class="account-leadgen" data-account-leadgen="${escapeAttr(accountId)}" data-patch-skip><span class="wa-muted">…</span></div></section>`;
 }
 
 export async function fillAccountLeadgen() {
-  const slots = [...document.querySelectorAll("[data-account-leadgen]")];
-  if (!slots.length) return;
+  if (!document.querySelector("[data-account-leadgen]")) return;
   const data = await load();
-  for (const slot of slots) {
+  // Поки читали, картку могли перемалювати.
+  for (const slot of document.querySelectorAll("[data-account-leadgen]")) {
     const accountId = slot.dataset.accountLeadgen;
     if (!data) {
-      slot.innerHTML = '<span class="wa-muted">Не вдалося прочитати, хто веде акаунт.</span>';
+      patchHtml(slot, '<span class="wa-muted">Не вдалося прочитати, хто веде акаунт.</span>');
       continue;
     }
-    const current = data.leadgens?.[accountId] || "";
+    const current = pending.get(accountId) ?? (data.leadgens?.[accountId] || "");
     const who = data.people.find((person) => person.id === current)?.email || "";
     const hint = '<p class="wa-muted">Пінги з діалогів цього акаунта йдуть тому, хто його веде. Без позначки — власникові контакту в CRM.</p>';
     if (!data.canEdit) {
-      slot.innerHTML = `<p>${who ? `Веде: <b>${escapeHtml(who)}</b>` : "Не позначено"}</p>${hint}`;
+      patchHtml(slot, `<p>${who ? `Веде: <b>${escapeHtml(who)}</b>` : "Не позначено"}</p>${hint}`);
       continue;
     }
-    slot.innerHTML = `<label class="account-leadgen-row"><span>Веде</span>
-      <select data-account-leadgen-select="${escapeAttr(accountId)}">
+    const note = notes.get(accountId);
+    patchHtml(slot, `<label class="account-leadgen-row"><span>Веде</span>
+      <select data-account-leadgen-select="${escapeAttr(accountId)}"${pending.has(accountId) ? " disabled" : ""}>
         <option value="">— не позначено —</option>
         ${data.people.map((person) => `<option value="${escapeAttr(person.id)}"${person.id === current ? " selected" : ""}>${escapeHtml(person.email)}</option>`).join("")}
-      </select></label>${hint}`;
+      </select></label><p class="settings-status${note?.bad ? " is-bad" : ""}" role="status">${escapeHtml(note?.text || "")}</p>${hint}`);
   }
 }
 
 document.addEventListener("change", async (event) => {
   const select = event.target.closest?.("[data-account-leadgen-select]");
   if (!select) return;
-  select.disabled = true;
+  const accountId = select.dataset.accountLeadgenSelect;
+  const userId = select.value;
+  const epoch = getCacheEpoch();
+  pending.set(accountId, userId);
+  notes.set(accountId, { text: "Зберігаю…" });
+  await fillAccountLeadgen();
+  let note = { text: "Збережено." };
   try {
-    await api("/api/today/leadgens", { method: "POST", body: JSON.stringify({ accountId: select.dataset.accountLeadgenSelect, userId: select.value }) });
-    await load(true);
+    await api("/api/today/leadgens", { method: "POST", body: JSON.stringify({ accountId, userId }) });
+    const data = await load();
+    if (data) data.leadgens = { ...data.leadgens, [accountId]: userId };
   } catch (error) {
-    window.alert(error.message || "Не вдалося зберегти.");
-    await load(true);
+    note = { text: error.message || "Не вдалося зберегти.", bad: true };
   }
+  if (epoch !== getCacheEpoch()) return;
+  pending.delete(accountId);
+  notes.set(accountId, note);
   await fillAccountLeadgen();
 });

@@ -17,19 +17,15 @@ import { loadMain } from "./app-main-excerpt.mjs";
  */
 
 const NAMES = [
-  "ROLE_LABEL", "personDisplayName", "renderAccount", "teamRowHtml", "renderTeamDirectory", "loadTeamDirectory",
-  "loadSettingsScreen", "removeTeamUser",
-  // «Нові, коли є розмови» (19.10): налаштування лідгена в рядку команди.
-  "POLICY_LABEL", "contactPolicies", "escapeControl", "segmentedHtml", "savePolicy",
-  // «Пінгів на день» (таск cdfe0440): денна ємність лідгена в тому самому рядку.
-  "pingCapacity", "saveCapacity", "saveReplyHold",
+  "answerTurn", "ROLE_LABEL", "team", "retryHtml", "statusHtml", "formNote", "personDisplayName", "renderAccount", "loadAssignments",
+  "teamRowHtml", "renderTeam", "loadTeamDirectory", "loadSettingsScreen", "noteTeamRow", "removeTeamUser", "changeTeamRole", "copyTeamMcp",
+  "escapeControl", "segmentedHtml",
   // ChatGPT (27.11) вантажиться разом з екраном (30.11).
-  "chatgpt", "MCP_HINT", "chatgptUrl", "renderChatgpt", "loadChatgpt", "MCP_TOOL_UA", "loadMcpLog"
+  "chatgpt", "MCP_HINT", "chatgptUrl", "renderChatgpt", "loadChatgpt", "MCP_TOOL_UA", "mcpLog", "renderMcpLog", "loadMcpLog"
 ];
 
 const LISTENERS = [
   'document.getElementById("teamUserList")?.addEventListener("click"',
-  'document.getElementById("teamUserList")?.addEventListener("change"',
   'document.getElementById("accountPasswordForm").addEventListener("submit"',
   'document.getElementById("teamUserForm").addEventListener("submit"'
 ];
@@ -70,11 +66,10 @@ function screen({ user = { id: "u-1", email: "stepan@example.com", name: "Stepan
   ids.teamUserPasswordInput = element({ value: "temporary-pass-1" });
   ids.teamUserRoleInput = element({ value: "seller" });
   const calls = [];
-  const notices = [];
   const setText = (id, value) => { byId(id).textContent = value; };
   const globals = {
     document: { getElementById: byId },
-    window: { confirm: (message) => { calls.push({ confirm: message }); return confirm(message); } },
+    window: { location: { origin: "https://portal.test" }, confirm: (message) => { calls.push({ confirm: message }); return confirm(message); } },
     authState: { user },
     api: async (path, options) => {
       calls.push({ path, method: options?.method || "GET", body: options?.body ? JSON.parse(options.body) : null });
@@ -86,18 +81,16 @@ function screen({ user = { id: "u-1", email: "stepan@example.com", name: "Stepan
     relativeTime: () => "вчора",
     refreshIcons: () => {},
     setText,
-    setHtml: (id, html) => { byId(id).innerHTML = html; },
-    setUiNotice: (text) => { notices.push(text); },
-    renderTopbar: () => calls.push("renderTopbar"),
-    render: () => calls.push("render"),
+    // Що міняється лише змінене, доводить patch-html.test.mjs.
+    patchHtml: (node, html) => { node.innerHTML = html; node.textContent = html.replace(/<[^>]*>/g, ""); },
     setAuthState: (value) => calls.push({ setAuthState: value }),
     // app/cache.js, as the tab's memory.
     recallScreen: (key) => (screens.has(key) ? { at: 0, value: screens.get(key) } : null),
     getCacheEpoch: () => 0,
     rememberScreen: (key, value) => { screens.set(key, JSON.parse(JSON.stringify(value))); }
   };
-  const main = loadMain(NAMES, globals, LISTENERS);
-  return { ids, byId, handlers, calls, notices, screens, main, get: main.get };
+  const main = loadMain(NAMES, globals, LISTENERS, { first: "screens/settings.js" });
+  return { ids, byId, handlers, calls, screens, main, get: main.get, note: (form) => byId(`${form}Note`).textContent };
 }
 
 const directory = (people) => ({ people, canSignIn: people.filter((person) => !person.blocked).length, adminApi: true });
@@ -186,12 +179,18 @@ test("список, запам'ятований під іншою людиною
   await loading;
 });
 
-test("команда, яку не вдалося прочитати, каже це і не лишає старого списку", async () => {
-  const { ids, get } = screen({ api: async () => { throw new Error("Supabase не відповів"); } });
-  ids.teamUserList = element({ innerHTML: "<article>старий</article>" });
-  await get("loadTeamDirectory")();
-  assert.equal(ids.teamUserList.innerHTML, "");
-  assert.match(ids.teamUserNote.textContent, /Список команди зараз недоступний: Supabase не відповів/);
+test("команда, яку не вдалося прочитати, каже це й дає «Повторити»; показаний список лишається", async () => {
+  const empty = screen({ api: async () => { throw new Error("Supabase не відповів"); } });
+  await empty.get("loadTeamDirectory")();
+  assert.equal(empty.ids.teamUserList.innerHTML, "");
+  assert.match(empty.ids.teamUserNote.textContent, /Список команди зараз недоступний: Supabase не відповів/);
+  assert.match(empty.ids.teamUserNote.innerHTML, /data-settings-retry="team"/);
+
+  const screens = new Map([["team", { ...directory(PEOPLE), selfEmail: "stepan@example.com" }]]);
+  const shown = screen({ screens, api: async () => { throw new Error("Supabase не відповів"); } });
+  await shown.get("loadTeamDirectory")();
+  assert.equal((shown.ids.teamUserList.innerHTML.match(/<article/g) || []).length, 2);
+  assert.match(shown.ids.teamUserNote.textContent, /^2 людини · не вдалося оновити: Supabase не відповів/);
 });
 
 test("зміна пароля: форма скидається й каже «Пароль змінено» — currentTarget береться до await", async () => {
@@ -202,14 +201,14 @@ test("зміна пароля: форма скидається й каже «П�
   const post = s.calls.find((call) => call.path === "/api/account/password");
   assert.deepEqual(post.body, { password: "correct-horse-1" });
   assert.equal(form.wasReset, true, "форму не скинуто після успішної зміни");
-  assert.deepEqual(s.notices, ["Пароль змінено."]);
+  assert.equal(s.note("accountPasswordForm"), "Пароль змінено.");
 });
 
 test("паролі, що не збігаються, нічого не відправляють", async () => {
   const s = screen({ api: async () => { throw new Error("мав не питати"); } });
   s.ids.accountPasswordConfirmInput.value = "other-pass-123";
   await dispatch(s.handlers["accountPasswordForm:submit"], s.byId("accountPasswordForm"));
-  assert.deepEqual(s.notices, ["Паролі не збігаються."]);
+  assert.equal(s.note("accountPasswordForm"), "Паролі не збігаються.");
   assert.equal(s.calls.some((call) => call.path), false);
   assert.ok(!s.byId("accountPasswordForm").wasReset);
 });
@@ -218,7 +217,7 @@ test("пароль, який сервер не прийняв, не стирає
   const s = screen({ api: async () => { throw new Error("Пароль закороткий"); } });
   const form = s.byId("accountPasswordForm");
   await dispatch(s.handlers["accountPasswordForm:submit"], form);
-  assert.deepEqual(s.notices, ["Пароль закороткий"]);
+  assert.equal(s.note("accountPasswordForm"), "Пароль закороткий");
   assert.ok(!form.wasReset, "форму скинуто попри помилку");
 });
 
@@ -237,7 +236,7 @@ test("новий користувач: форма скидається, сесі
   const create = s.calls.find((call) => call.path === "/api/account/users");
   assert.deepEqual(create.body, { name: "Ira", email: "ira@example.com", password: "temporary-pass-1", role: "seller" });
   assert.equal(form.wasReset, true);
-  assert.deepEqual(s.notices, ["Акаунт продавця створено."]);
+  assert.equal(s.note("teamUserForm"), "Акаунт продавця створено.");
   assert.ok(s.calls.some((call) => call.path === "/api/auth/status"));
   assert.ok(s.calls.some((call) => call.path === "/api/account/directory"), "новий користувач не з'явився в списку одразу");
 });
@@ -246,7 +245,7 @@ test("новий користувач, якого сервер відхилив,
   const s = screen({ api: async () => { throw new Error("Такий email уже є"); } });
   const form = s.byId("teamUserForm");
   await dispatch(s.handlers["teamUserForm:submit"], form);
-  assert.deepEqual(s.notices, ["Такий email уже є"]);
+  assert.equal(s.note("teamUserForm"), "Такий email уже є");
   assert.ok(!form.wasReset);
 });
 
@@ -258,10 +257,12 @@ test("роль міняється запитом, кошик питає адре
     }
   });
   // Роль — кнопкою в рядку людини (30.11).
-  const row = { dataset: { rowEmail: "ira@example.com" }, querySelectorAll: () => [] };
+  await s.get("loadTeamDirectory")();
+  const row = { dataset: { rowEmail: "ira@example.com" } };
   const roleButton = { dataset: { role: "admin" }, classList: { contains: () => false } };
   await s.handlers["teamUserList:click"]({ target: { closest: (selector) => (selector === "[data-row-email]" ? row : selector === "[data-role]" ? roleButton : null) } });
   assert.deepEqual(s.calls.find((call) => call.path === "/api/account/role").body, { email: "ira@example.com", role: "admin" });
+  assert.match(s.ids.teamUserList.innerHTML, /Роль змінено\./, "результат — у рядку людини");
 
   const button = { dataset: { removeUser: "u-2", removeEmail: "ira@example.com" }, disabled: false };
   const clickOn = () => s.handlers["teamUserList:click"]({ target: { closest: (selector) => (selector === "[data-remove-user]" ? button : null) } });
@@ -278,7 +279,7 @@ test("роль міняється запитом, кошик питає адре
   await new Promise((resolve) => setImmediate(resolve));
   const removal = s.calls.find((call) => call.path === "/api/account/users/remove");
   assert.deepEqual(removal.body, { userId: "u-2", email: "ira@example.com" });
-  assert.match(s.ids.teamUserNote.textContent, /Акаунт ira@example\.com прибрано\. Рядок у CRM лишився/);
+  assert.match(s.ids.teamUserList.textContent, /Акаунт ira@example\.com прибрано\. Рядок у CRM лишився/);
 });
 
 // Власник 30.11: «ці стовпчики мені не потрібні — Пінгів на день, Нові, коли є розмови, Відповіді в дні».
