@@ -27,6 +27,16 @@
   flex: 0 1 240px;
 }
 
+.reports-period {
+  margin: 0;
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.reports-period b {
+  color: var(--ink);
+}
+
 .reports-cards {
   display: grid;
   grid-template-columns: minmax(250px, 1fr) minmax(0, 2fr) minmax(230px, 1fr);
@@ -154,8 +164,10 @@
 .reports-funnel-bar {
   display: flex;
   align-items: flex-end;
-  min-height: 120px;
+  min-height: 140px;
   margin-left: -12px;
+  /* Місце для позначки відсотка: на повній висоті стовпчика вона стояла на числі. */
+  padding-top: 22px;
 }
 
 .reports-funnel-bar > div {
@@ -228,10 +240,6 @@
   margin-bottom: 8px;
 }
 
-
-
-
-
 .reports-chart {
   display: block;
   width: 100%;
@@ -246,12 +254,6 @@
 .reports-axis {
   fill: var(--muted);
   font-size: 12px;
-}
-
-.reports-empty {
-  margin: 4px 0;
-  color: var(--muted);
-  font-size: 13px;
 }
 
 .reports-series {
@@ -298,4 +300,48 @@
   .reports-legend {
     grid-template-columns: minmax(0, 1fr);
   }
+
+  .reports-period {
+    flex: 1 1 100%;
+  }
+
+  /* Підпис в один чи два рядки — стовпчики однаково міряються. */
+  .reports-funnel-step > span {
+    min-height: 2.6em;
+    line-height: 1.3;
+  }
+}
+
+/* Таблиці під графіком (esp-reports.js): кампанія — рядок, деталі — у розгортанні. */
+
+.esp-report-scope {
+  margin: 0 0 8px;
+}
+
+.esp-report-campaigns > tbody > tr > td:first-child {
+  min-width: 180px;
+  white-space: normal;
+}
+
+.esp-report-open {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding-inline: 0;
+  text-align: left;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.esp-report-open svg {
+  flex: none;
+}
+
+.esp-report-open span {
+  color: inherit;
+}
+
+.esp-report-table .esp-report-details > td {
+  padding: 8px 8px 16px;
+  text-align: left;
 }
