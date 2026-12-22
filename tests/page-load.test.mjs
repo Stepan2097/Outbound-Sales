@@ -32,8 +32,10 @@ test("the page asks for one stylesheet and for every module at once, and nothing
   await withServer(async (get) => {
     const html = (await get("/")).body.toString();
     const release = await appRelease(appRoot);
-    const own = [...html.matchAll(/<link rel="stylesheet" href="(\/[^"]+)"/g)].map((match) => match[1]);
-    assert.deepEqual(own, [`/r/${release}${STYLES_BUNDLE}`]);
+    assert.deepEqual([...html.matchAll(/<link rel="stylesheet" href="(\/[^"]+)"/g)], [], "жодного свого файлу стилів перед першим кадром");
+    const css = html.match(/<style>([\s\S]*?)<\/style>/)[1];
+    const bundle = (await get(STYLES_BUNDLE)).body.toString().replace(/\/\*[\s\S]*?\*\//g, "");
+    assert.ok(css.replace(/\s+/g, "") === bundle.replace(/\s+/g, ""), "у сторінці ті самі стилі, без коментарів");
     const preloaded = [...html.matchAll(/<link rel="modulepreload" href="([^"]+)"/g)].map((match) => match[1]);
     assert.deepEqual(preloaded.sort(), (await pageModules(appRoot)).map((path) => `/r/${release}${path}`).sort());
     for (const path of ["/core.js", "/cache.js", "/controls.js", "/screens/today.js", "/screens/mail-leads.js"]) assert.ok(preloaded.includes(`/r/${release}${path}`), path);
@@ -137,4 +139,19 @@ test("another person on the same browser gets their own workspace; an old confir
   await old.run();
   assert.ok(old.log.indexOf("ask /api/auth/status") < old.log.indexOf("screen u-1"));
   assert.equal(JSON.stringify([...old.store.values()]).includes("oken"), false, "жодного токена в браузері");
+});
+
+test("the menu is shown by the page itself, by the same rules core.js lets a known person in", () => {
+  const html = readFileSync(`${appRoot}/index.html`, "utf8");
+  const code = html.match(/id="appShell" hidden>[\s\S]*?<script>([\s\S]*?)<\/script>/)[1];
+  const shown = (saved, hash = "") => {
+    const shell = { hidden: true };
+    new Function("localStorage", "location", "document", code)({ getItem: (key) => key === "outbound:session:v1" ? saved && JSON.stringify(saved) : null }, { hash }, { getElementById: () => shell });
+    return !shell.hidden;
+  };
+  assert.equal(shown({ at: Date.now(), auth: person("u-1") }), true);
+  assert.equal(shown(null), false);
+  assert.equal(shown({ at: Date.now() - 13 * 3_600_000, auth: person("u-1") }), false);
+  assert.equal(shown({ at: Date.now(), auth: { authenticated: false } }), false);
+  assert.equal(shown({ at: Date.now(), auth: person("u-1") }, "#type=recovery&access_token=x"), false);
 });

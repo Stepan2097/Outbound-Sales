@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {mkdtemp,writeFile,rm} from 'node:fs/promises';
+import {mkdir, mkdtemp,writeFile,rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {createServer} from 'node:http';
@@ -59,6 +59,8 @@ test('the page names its files by release; those URLs are immutable, an older re
  const { appRelease, withRelease } = await import('../state/static-files.mjs');
  const root = await mkdtemp(join(tmpdir(), 'outbound-release-'));
  await writeFile(join(root, 'index.html'), '<link rel="stylesheet" href="/styles/a.css" /><script type="module" src="/main.js"></script><a href="/api/x">x</a><a href="https://e.com/y.js">y</a>');
+ await mkdir(join(root, 'styles'), { recursive: true });
+ await writeFile(join(root, 'styles/a.css'), '.a { color: red; }');
  await writeFile(join(root, 'main.js'), 'import "./b.js";');
  const server = createServer(async (req, res) => { if (!await serveStaticFile(req, res, root, req.url, () => 'text/plain')) { res.writeHead(404); res.end(); } });
  await new Promise((r) => server.listen(0, '127.0.0.1', r));
@@ -67,7 +69,8 @@ test('the page names its files by release; those URLs are immutable, an older re
   const release = await appRelease(root);
   assert.match(release, /^[0-9a-f]{12}$/);
   const page = await (await fetch(url + '/')).text();
-  assert.match(page, new RegExp(`href="/r/${release}/styles/all\\.css"`));
+  assert.doesNotMatch(page, /styles\/a\.css"/);
+  assert.match(page, /<style>[^<]*\.a ?\{/);
   assert.match(page, new RegExp(`src="/r/${release}/main\\.js"`));
   assert.match(page, /href="\/api\/x"/);
   assert.match(page, /href="https:\/\/e\.com\/y\.js"/);

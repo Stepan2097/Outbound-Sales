@@ -76,6 +76,14 @@
     </section>
 
     <div class="app-shell" id="appShell" hidden>
+      <!-- Кого цей браузер підтвердив за останні пів дня, бачить меню з першого кадру, ще до модулів (таск a4b0fdec).
+           Ті самі умови, що recallSession у core.js; «ні» від сервера закриває простір так само. -->
+      <script>
+        try {
+          const saved = JSON.parse(localStorage.getItem("outbound:session:v1") || "null");
+          if (saved?.auth?.authenticated && Date.now() - saved.at < 12 * 3600000 && !/type=recovery/.test(location.hash)) document.getElementById("appShell").hidden = false;
+        } catch { /* Сторінка просто почекає модулів. */ }
+      </script>
       <!-- Сайдбар у стилі Stelemind Base (таск e7e9da44, Марко 16.12): групи за роботою людини, одна мова,
            налаштування внизу. «Нові ліди» і «Розмови LinkedIn» — один екран Workspace (view-inbox) у двох
            режимах; data-inbox-go каже, який відкрити (app/screens/today.js). На телефоні — нижня панель

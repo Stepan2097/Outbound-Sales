@@ -3,12 +3,14 @@
 
 .leads-main {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 12px;
   min-width: 0;
 }
 
 #leadsMain {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 12px;
   min-width: 0;
 }
@@ -78,6 +80,8 @@
 
 .leads-send {
   display: flex;
+  flex-wrap: wrap;
+  min-width: 0;
   align-items: center;
   gap: 6px;
 }
@@ -450,6 +454,18 @@
 
   .leads-chips {
     margin-left: 0;
+  }
+}
+
+/* Телефон (Тестер 22.12): шапка й панель інструментів були ширші за екран, і прокрутити їх не можна. */
+@media (max-width: 640px) {
+  .leads-head {
+    flex-wrap: wrap;
+  }
+
+  .leads-chips {
+    flex-wrap: wrap;
+    max-width: 100%;
   }
 }
 

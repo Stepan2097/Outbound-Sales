@@ -87,15 +87,20 @@ export async function pageModules(appRoot, entry = "/main.js") {
   return [...seen];
 }
 
-/** The page as people get it: one stylesheet, and every module asked for at once instead of one after another. */
+/**
+ * The page as people get it: its styles inside it — on a busy line the stylesheet stood in one queue with
+ * the 44 modules and held the first text 1–3 s (Тестер 22.12), while a repeat visit gets the page as a 304
+ * either way — and every module asked for at once instead of one after another.
+ */
 export async function packPage(html, appRoot) {
   const styles = pageStyles(html);
   if (!styles.length || !/<script[^>]+src="\/main\.js"/.test(html)) return html;
+  const css = (await stylesBundle(appRoot)).toString("utf8").replace(/\/\*[\s\S]*?\*\//g, "").replace(/\n\s*/g, "\n");
   let placed = false;
   const page = String(html).replace(OWN_STYLE, () => {
     if (placed) return "";
     placed = true;
-    return `    <link rel="stylesheet" href="${STYLES_BUNDLE}" />\n`;
+    return `    <style>${css}</style>\n`;
   });
   const preload = (await pageModules(appRoot)).map((path) => `    <link rel="modulepreload" href="${path}" />\n`).join("");
   return page.replace("  </head>", `${preload}  </head>`);
