@@ -3,6 +3,7 @@
 
 .mc-page {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 14px;
   min-width: 0;
 }
@@ -604,7 +605,13 @@
 
 .mc-head-actions {
   display: flex;
+  flex-wrap: wrap;
   gap: 8px;
+}
+
+/* Цифри запущеної кампанії — окремим рядком шапки. */
+.mc-head-counts {
+  flex: 1 0 100%;
 }
 
 /* ── крок 1: полотно послідовності ──────────────────────────────────────── */
@@ -1304,7 +1311,115 @@
 
 @media (max-width: 900px) {
   .mc-list-layout {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  /* Папки — одним рядком, що гортається сам у собі. */
+  .mc-folders {
+    display: flex;
+    min-width: 0;
+    padding: 6px;
+    overflow-x: auto;
+  }
+
+  .mc-folders-title,
+  .mc-folders-sep {
+    display: none;
+  }
+
+  .mc-folder {
+    flex: none;
+  }
+
+  /* Кампанії — картками: назва й дії, стан, чотири цифри. Меню дій нічим не обрізане. */
+  .mc-campaigns,
+  .mc-campaigns thead,
+  .mc-campaigns tbody {
+    display: block;
+    min-width: 0;
+  }
+
+  .mc-campaigns tr {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-start;
+    gap: 8px;
+    padding: 12px;
+    border-bottom: 1px solid var(--line);
+  }
+
+  .mc-page .mc-campaigns tr > th,
+  .mc-page .mc-campaigns tr > td {
+    padding: 0;
+    border: 0;
+    background: none;
+  }
+
+  .mc-campaigns th:not(.mc-check),
+  .mc-campaigns td:empty {
+    display: none;
+  }
+
+  .mc-campaigns th.mc-check {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    width: auto;
+  }
+
+  .mc-campaigns th.mc-check::after {
+    content: "Вибрати всі";
+  }
+
+  .mc-campaigns td.mc-check {
+    width: 24px;
+  }
+
+  .mc-campaigns .mc-campaign-cell {
+    flex: 1 1 0;
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+
+  .mc-campaigns .mc-row-menu {
+    order: 1;
+  }
+
+  .mc-campaigns .mc-state-cell {
+    order: 2;
+    flex: 1 0 100%;
+  }
+
+  .mc-campaigns .mc-num {
+    order: 3;
+    flex: 1 1 0;
+    min-width: 0;
+  }
+
+  .mc-campaigns .mc-num::before {
+    content: attr(data-label);
+    display: block;
+    color: var(--muted);
+    font-size: 11px;
+  }
+
+  .mc-campaigns .mc-num small {
+    display: block;
+    margin-left: 0;
+  }
+
+  .mc-campaigns .mc-sender-row {
+    background: var(--surface-sunk);
+  }
+
+  .mc-campaigns .mc-sender-row td:nth-child(2) {
+    flex: 1 0 100%;
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+
+  .mc-campaigns .mc-sender-cell {
+    padding-left: 0;
   }
 
   .mc-canvas {
@@ -1327,9 +1442,21 @@
   .mc-stepper {
     margin: 0;
   }
+}
 
-  .mc-table-wrap {
-    overflow-x: auto;
+/* Люди кампанії й розбивка за провайдерами на телефоні гортаються у своїй рамці. */
+@media (max-width: 640px) {
+  .mc-step-page,
+  .mc-import {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .mc-people {
+    min-width: 680px;
+  }
+
+  .mc-pick .mc-pick-table {
+    min-width: 560px;
   }
 }
 

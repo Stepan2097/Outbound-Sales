@@ -9,10 +9,11 @@
 // /limits, /alerts, /halt. Звідси лист нікому не йде: відправку веде
 // ланцюжок на сервері, і лише після приймання ESP 11.
 
-import { api, authState, escapeAttr, escapeHtml, onScreen, refreshIcons } from "../core.js";
+import { rememberRead } from "../cache.js";
+import { answerTurn, api, authState, escapeAttr, escapeHtml, onScreen, patchHtml, refreshIcons } from "../core.js";
 import { openAddMailbox } from "./mail-accounts.js";
 
-onScreen("campaigns", { open: () => void openCampaignsPage(), warm: () => ["/api/esp/campaigns", "/api/esp/halt", "/api/esp/templates", "/api/esp/limits", "/api/esp/alerts"] });
+onScreen("campaigns", { open: () => void openCampaignsPage(), fresh: () => void takeFresh(), warm: () => ["/api/esp/campaigns", "/api/esp/halt", "/api/esp/templates", "/api/esp/limits", "/api/esp/alerts"] });
 
 const STATE_LABEL = { draft: "Чернетка", running: "Працює", paused: "Пауза", done: "Завершена" };
 const STATE_TONE = { draft: "tone-muted", running: "tone-live", paused: "tone-warn", done: "tone-muted" };
@@ -45,8 +46,14 @@ function allZones() {
   allZonesCache = zones.filter((zone) => zone.includes("/")).sort();
   return allZonesCache;
 }
-/** «UTC+05:30» для пояса зараз: зсув влітку й узимку різний, тож показуємо поточний. */
+/** «UTC+05:30» для пояса зараз: зсув влітку й узимку різний, тож показуємо поточний. Рахується раз на день. */
+const zoneOffsets = new Map();
 function zoneOffset(zone) {
+  const key = `${new Date().toDateString()}|${zone}`;
+  if (!zoneOffsets.has(key)) zoneOffsets.set(key, readZoneOffset(zone));
+  return zoneOffsets.get(key);
+}
+function readZoneOffset(zone) {
   try {
     const part = new Intl.DateTimeFormat("en-US", { timeZone: zone, timeZoneName: "longOffset" }).formatToParts(new Date()).find((item) => item.type === "timeZoneName")?.value || "";
     return part.replace("GMT", "UTC") === "UTC" ? "UTC+00:00" : part.replace("GMT", "UTC");
@@ -76,16 +83,20 @@ const SKIP_CHOOSER_KEY = "outbound.campaigns.skipChooser";
 const MAX_LETTERS = 6;
 
 const page = {
-  ready: false, error: "", notice: "", noticeTone: "",
+  // Що вже прочитано: про непрочитане екран каже «—» чи «читаю», а не «нема».
+  known: { campaigns: false, halt: false, templates: false, limits: false }, error: "", denied: false, peopleError: "", wrote: false, freshMissed: false, notice: "", noticeTone: "",
   campaigns: [], templates: [], variables: [], signature: null, limits: null, halt: null, sequenceOn: false, alerts: [], alertIndex: 0,
   folder: "all", search: "", selected: new Set(), menuFor: null,
   // Кампанії, розгорнуті до своїх пошт-відправників (таск 5283abdd).
   expanded: new Set(),
   // Конструктор: відкрита кампанія і крок.
-  openId: null, step: "sequence", people: [], peopleLoaded: false, peopleResult: null, peopleText: "", plan: null, previews: {}, sampleEmail: "",
-  chooser: null, editor: null, busy: false,
+  // wantedId — кампанія з посилання: збережений список міг її ще не знати.
+  openId: null, wantedId: null, step: "sequence", peopleOf: new Map(), peopleResult: null, plan: null, previews: {}, previewKey: "", previewLead: "", previewing: false, sampleEmail: "",
+  // Набране й не збережене — за id кампанії: фонова відповідь його не стирає, в іншу кампанію воно не потрапляє.
+  drafts: new Map(),
+  chooser: null, editor: null, busy: 0,
   // «Одержувачі» з папки «Лідів» за провайдерами пошти (02.11): папки, обрана, її розбивка, вписані кількості.
-  pick: { folders: null, foldersLoading: false, folder: "", providers: null, loading: false, error: "", quotas: {}, split: new Set() },
+  pick: { folders: null, foldersAsked: false, foldersError: "", folder: "", providers: null, loading: false, error: "", quotas: {}, split: new Set() },
   // Фільтр пошт за тегом у «Параметрах відправки»; null — ще не обрано (тоді «Розсилка», якщо така є).
   senderTag: null
 };
@@ -96,103 +107,303 @@ const libraryTemplates = () => page.templates.filter((template) => !template.cam
 const templateOf = (id) => page.templates.find((template) => template.id === id) || null;
 const percent = (part, whole) => (whole ? Math.round((part / whole) * 100) : 0);
 const when = (iso) => (iso ? new Date(iso).toLocaleString("uk-UA", { dateStyle: "short", timeStyle: "short" }) : "");
-const started = () => page.people.some((person) => person.step > 0);
+/** Люди відкритої кампанії — і лише її. */
+const people = () => page.peopleOf.get(page.openId) || [];
+const peopleLoaded = () => page.peopleOf.has(page.openId);
+const started = () => people().some((person) => person.step > 0);
 const rootEl = () => document.getElementById("mailCampaignsRoot");
+const turn = answerTurn();
+const peopleTurn = answerTurn();
+const previewTurn = answerTurn();
+const pickTurn = answerTurn();
+
+// ── незбережене ─────────────────────────────────────────────────────────────
+
+function draftOf(id) {
+  if (!page.drafts.has(id)) page.drafts.set(id, { name: null, sending: null, signature: null, delays: {}, peopleText: "" });
+  return page.drafts.get(id);
+}
+
+const same = (left, right) => JSON.stringify(left) === JSON.stringify(right);
+const SIGNATURE_FIELDS = ["name", "title", "company", "site", "usPostalAddress"];
+
+/** Параметри відправки, як їх показує форма: пошт поза реєстром у ній нема. */
+function savedSending(campaign) {
+  const listed = new Set((page.limits?.senders || []).map((sender) => sender.email));
+  return { senders: campaign.senders.filter((email) => listed.has(email)).sort(), spinMode: campaign.spinMode || "all", zone: campaign.zone || "" };
+}
+
+function sendingOf(form, campaign) {
+  const data = new FormData(form);
+  return { senders: data.getAll("sender").sort(), spinMode: data.get("spinMode") || campaign.spinMode || "all", zone: data.get("zone") ?? (campaign.zone || "") };
+}
+
+const signatureFrom = (values) => Object.fromEntries(SIGNATURE_FIELDS.map((field) => [field, String(values?.[field] || "")]));
+
+/** Поле форми змінилось — форма вся йде в чернетку, а повернута до збереженого — ні. */
+function keepForm(input) {
+  const form = input.closest?.("[data-mc-form]");
+  const campaign = current();
+  if (!form || !campaign || campaign.state === "done") return;
+  const draft = draftOf(campaign.id);
+  const before = unsaved().length;
+  if (form.dataset.mcForm === "sending" && page.limits) {
+    const now = sendingOf(form, campaign);
+    draft.sending = same(now, savedSending(campaign)) ? null : now;
+  }
+  if (form.dataset.mcForm === "campaign-signature") {
+    const now = signatureFrom(Object.fromEntries(new FormData(form).entries()));
+    draft.signature = same(now, signatureFrom(campaign.signature)) ? null : now;
+  }
+  // «Є незбережені зміни» з'являється й зникає одразу.
+  if (unsaved().length !== before) drawSoon();
+}
+
+/** Тема наступного листа — тема першого, тож її тут не набирають. */
+const editorText = (editor) => ({ name: editor.library ? editor.name : "", subject: editor.followUp ? "" : editor.subject, body: editor.body });
+const editorDirty = () => Boolean(page.editor) && !same(editorText(page.editor), page.editor.saved);
+
+function unsaved() {
+  const draft = page.openId ? page.drafts.get(page.openId) : null;
+  return [editorDirty() && "текст листа", draft?.sending && "параметри відправки", draft?.signature && "підпис кампанії"].filter(Boolean);
+}
+
+/** Перш ніж піти від незбереженого — питання; «Скасувати» лишає все, як є. */
+function mayLeave() {
+  const what = unsaved();
+  if (!what.length) return true;
+  if (!window.confirm(`Не збережено: ${what.join(", ")}. Піти без збереження?`)) return false;
+  page.editor = null;
+  if (page.openId) Object.assign(draftOf(page.openId), { sending: null, signature: null });
+  return true;
+}
+
+function closeEditor() {
+  if (editorDirty() && !window.confirm("Текст листа не збережено. Закрити без збереження?")) return;
+  page.editor = null;
+  renderCampaignsPage();
+}
 
 // ── дані ────────────────────────────────────────────────────────────────────
 
 async function openCampaignsPage() {
   readRoute();
+  renderCampaignsPage();
   await loadCampaignsPage();
 }
 
+/** Свіжа відповідь прийшла за збереженою: міняються рядки й цифри, вибір і набране лишаються. */
+async function takeFresh() {
+  // Дія, що саме йде, сама перечитає все після себе.
+  if (page.busy) { page.freshMissed = true; return; }
+  if (page.pick.folders && page.step === "recipients" && current()) void loadPickFolders();
+  await loadCampaignsPage();
+}
+
+const TAKE = {
+  campaigns(answer) {
+    page.campaigns = answer.campaigns || [];
+    if (page.openId && !current()) {
+      // Кампанії вже нема. Незбережений текст листа лишається відкритим — його можна забрати в шаблони.
+      if (page.editor && !page.editor.library) {
+        if (editorDirty()) Object.assign(page.editor, { notice: "Цю кампанію видалено. Текст можна зберегти як шаблон.", tone: "is-bad" });
+        else page.editor = null;
+      }
+      page.openId = null;
+    } else if (!page.openId && page.wantedId && byId(page.wantedId)) {
+      page.openId = page.wantedId;
+      void loadPeople();
+    }
+    if (page.openId) page.wantedId = null;
+  },
+  halt(answer) {
+    page.halt = answer.halt;
+    page.sequenceOn = Boolean(answer.sequenceOn);
+    page.liveSend = Boolean(answer.liveSend);
+  },
+  templates(answer) {
+    page.templates = answer.templates || [];
+    page.variables = answer.variables || [];
+    page.signature = answer.signature || null;
+  },
+  limits(answer) { page.limits = answer; },
+  // A mailbox's pause is shown on «Прогрів пошт» only (owner 05.11).
+  alerts(answer) { page.alerts = (answer.alerts || []).filter((alert) => alert.kind !== "pause_sender"); }
+};
+
+/** Кожна відповідь лягає на своє місце, щойно прийшла; помилка показаного не стирає. */
 export async function loadCampaignsPage() {
   if (!rootEl()) return;
-  if (!page.ready && !rootEl().innerHTML.trim()) rootEl().innerHTML = '<div class="empty-state" role="status">Читаю кампанії…</div>';
-  try {
-    const [campaigns, halt, templates, limits, alerts] = await Promise.all([
-      api("/api/esp/campaigns", { stale: true }),
-      api("/api/esp/halt", { stale: true }),
-      api("/api/esp/templates", { stale: true }).catch(() => ({ templates: [], variables: [] })),
-      api("/api/esp/limits", { stale: true }).catch(() => null),
-      api("/api/esp/alerts", { stale: true }).catch(() => ({ alerts: [] }))
-    ]);
-    page.campaigns = campaigns.campaigns || [];
-    page.halt = halt.halt;
-    page.sequenceOn = Boolean(halt.sequenceOn);
-    page.liveSend = Boolean(halt.liveSend);
-    page.templates = templates.templates || [];
-    page.variables = templates.variables || [];
-    page.signature = templates.signature || null;
-    page.limits = limits;
-    // A mailbox's pause is shown on «Прогрів пошт» only (owner 05.11).
-    page.alerts = (alerts.alerts || []).filter((alert) => alert.kind !== "pause_sender");
-    page.error = "";
-    if (page.openId && !current()) page.openId = null;
-    if (page.openId) await loadPeople();
-  } catch (error) {
-    page.error = error.status === 403 ? "Кампанії веде адміністратор або той, кому він дав право «Запускати кампанії»." : error.message;
-  }
-  page.ready = true;
-  renderCampaignsPage();
+  const mine = turn.next();
+  // Після запису — лише з сервера: читання, почате до нього, показало б стан, якого вже нема.
+  const how = { stale: !page.wrote };
+  const reads = {
+    campaigns: api("/api/esp/campaigns", how),
+    halt: api("/api/esp/halt", how),
+    templates: api("/api/esp/templates", how),
+    limits: api("/api/esp/limits", how),
+    alerts: api("/api/esp/alerts", how)
+  };
+  const peopleRead = loadPeople();
+  let failed = false;
+  await Promise.all(Object.entries(reads).map(async ([name, reading]) => {
+    try {
+      const answer = await reading;
+      if (!turn.is(mine)) return;
+      if (!how.stale) rememberRead(`/api/esp/${name}`, answer);
+      TAKE[name](answer);
+      page.known[name] = true;
+      if (name === "campaigns") page.denied = false;
+    } catch (error) {
+      if (!turn.is(mine) || name === "alerts") return;
+      failed = true;
+      page.error = error.message || "Не прочиталось.";
+      if (name === "campaigns" && error.status === 403) {
+        page.error = "Кампанії веде адміністратор або той, кому він дав право «Запускати кампанії».";
+        page.denied = true;
+        page.campaigns = [];
+        page.known.campaigns = false;
+        page.peopleOf.clear();
+      }
+    }
+    drawSoon();
+  }));
+  if (turn.is(mine) && !failed && page.error) { page.error = ""; drawSoon(); }
+  await peopleRead;
 }
 
 async function loadPeople() {
-  page.people = (await api(`/api/esp/campaigns/people?id=${encodeURIComponent(page.openId)}`).catch(() => ({ people: [] }))).people || [];
-  page.peopleLoaded = true;
-  if (!page.sampleEmail || !page.people.some((person) => person.email === page.sampleEmail)) page.sampleEmail = page.people[0]?.email || "";
+  const id = page.openId;
+  if (!id) return;
+  const mine = peopleTurn.next();
+  try {
+    const answer = await api(`/api/esp/campaigns/people?id=${encodeURIComponent(id)}`);
+    if (!peopleTurn.is(mine)) return;
+    page.peopleOf.set(id, answer.people || []);
+    page.peopleError = "";
+  } catch (error) {
+    if (!peopleTurn.is(mine)) return;
+    page.peopleError = error.message || "Одержувачі не прочитались.";
+  }
+  drawSoon();
+}
+
+let drawTimer = null;
+/** Кілька відповідей поспіль — одне малювання. */
+function drawSoon() {
+  drawTimer ??= window.setTimeout(renderCampaignsPage, 0);
 }
 
 /** Адреса сторінки: #campaigns — список, #campaigns/<id>/<крок> — конструктор. Посилання можна дати людині. */
 function readRoute() {
   const [view, id, step] = window.location.hash.replace(/^#/, "").split("/");
   if (view !== "campaigns") return;
-  page.openId = id || null;
-  page.step = STEPS.some(([key]) => key === step) ? step : "sequence";
+  const at = STEPS.some(([key]) => key === step) ? step : "sequence";
+  if ((id || null) === page.openId && (!id || at === page.step)) return;
+  if (!mayLeave()) return writeRoute();
+  if ((id || null) !== page.openId) enter(id || null, at);
+  else page.step = at;
 }
 
 function writeRoute() {
+  // Дія могла закінчитись, коли людина вже на іншому екрані: адреса там не наша.
+  if (!rootEl()?.offsetParent) return;
   const hash = page.openId ? `#campaigns/${page.openId}/${page.step}` : "#campaigns";
   if (window.location.hash !== hash) window.history.replaceState(null, "", hash);
 }
 
-async function act(work, { success = "", reload = true } = {}) {
-  page.busy = true;
-  renderCampaignsPage();
-  try {
-    await work();
-    page.notice = success;
-    page.noticeTone = "is-ok";
-  } catch (error) {
-    page.notice = error.message || "Не вдалося.";
-    page.noticeTone = "is-bad";
-  } finally {
-    page.busy = false;
-  }
-  if (reload) await loadCampaignsPage();
-  else renderCampaignsPage();
+/** Інша кампанія на екрані (або список): усе, що належало попередній, лишається за нею. */
+function enter(id, step = "sequence") {
+  if (page.openId) draftOf(page.openId).name = null;
+  Object.assign(page, { openId: id, wantedId: id, step, menuFor: null, editor: null, notice: "", peopleError: "", peopleResult: null, plan: null, previews: {}, previewKey: "", previewLead: "", previewing: false, sampleEmail: "" });
+  peopleTurn.next();
+  previewTurn.next();
+  pickTurn.next();
+  Object.assign(page.pick, { folder: "", providers: null, loading: false, error: "", quotas: {}, split: new Set() });
 }
 
-const saveCampaign = (patch) => api("/api/esp/campaigns", { method: "PATCH", body: JSON.stringify({ id: page.openId, ...patch }) });
+function goStep(step) {
+  if (step === page.step) return;
+  if (!mayLeave()) return;
+  page.step = step;
+  page.notice = "";
+  writeRoute();
+  renderCampaignsPage();
+}
+
+async function act(work, { success = "", reload = true } = {}) {
+  const about = page.openId;
+  const name = byId(about)?.name;
+  page.busy += 1;
+  if (reload) { page.wrote = true; turn.next(); }
+  renderCampaignsPage();
+  let text = success;
+  let tone = "is-ok";
+  try {
+    await work();
+  } catch (error) {
+    text = error.message || "Не вдалося.";
+    tone = "is-bad";
+  } finally {
+    page.busy -= 1;
+  }
+  // Людина вже в іншій кампанії: підсумок каже, про яку він.
+  page.notice = text && about && page.openId !== about ? `«${name}»: ${text}` : text;
+  page.noticeTone = tone;
+  renderCampaignsPage();
+  if (!reload && !page.freshMissed) return;
+  page.freshMissed = false;
+  await loadCampaignsPage();
+}
+
+/** Запис у названу кампанію — ту, що була на екрані, коли натиснули, а не ту, що на ньому тепер. */
+async function saveCampaign(id, patch) {
+  const answer = await api("/api/esp/campaigns", { method: "PATCH", body: JSON.stringify({ id, ...patch }) });
+  turn.next();
+  const campaign = byId(id);
+  if (campaign) for (const key of Object.keys(patch)) campaign[key] = answer?.campaign && key in answer.campaign ? answer.campaign[key] : patch[key];
+  return answer;
+}
+
+/** Зміни ланцюжка йдуть одна за одною: кожна рахується від збереженої перед нею. */
+let stepsLine = Promise.resolve();
+function saveSteps(id, change) {
+  const write = () => {
+    const campaign = byId(id);
+    if (!campaign) throw new Error("Цієї кампанії вже нема.");
+    return saveCampaign(id, { steps: change(campaign.steps) });
+  };
+  stepsLine = stepsLine.then(write, write);
+  return stepsLine;
+}
 
 // ── список (скрін 04) ────────────────────────────────────────────────────────
+
+/** Не прочиталось: що видно — те лишається, поруч причина й «Повторити». */
+function errorHtml() {
+  const text = page.error || page.peopleError;
+  if (!text) return "";
+  return `<div class="mc-banner is-bad" role="alert" data-key="banner-error"><i data-lucide="triangle-alert"></i>
+    <div><strong>${page.known.campaigns ? "Не все оновилось — нижче прочитане раніше." : "Кампанії не прочитались."}</strong> ${escapeHtml(text)}</div>
+    <button type="button" data-mc="retry"><i data-lucide="refresh-cw"></i><span>Повторити</span></button></div>`;
+}
 
 function bannersHtml() {
   const out = [];
   if (page.halt?.on) {
-    out.push(`<div class="mc-banner is-bad" role="alert"><i data-lucide="octagon-x"></i>
+    out.push(`<div class="mc-banner is-bad" role="alert" data-key="banner-halt"><i data-lucide="octagon-x"></i>
       <div><strong>«Стоп усе» увімкнено — жоден лист не йде.</strong> ${escapeHtml(page.halt.reason || "")} · ${escapeHtml(page.halt.by || "")} · ${escapeHtml(when(page.halt.at))}</div>
       <button class="primary-button" type="button" data-mc="halt-off">Відновити відправку</button></div>`);
   }
-  if (!page.sequenceOn) {
-    out.push(`<div class="mc-banner"><i data-lucide="info"></i><div>Відправку на цьому сервері вимкнено (ESP_SEQUENCE): кампанії будуються й перевіряються, листи не йдуть — до приймання ESP 11.</div></div>`);
+  if (page.known.halt && !page.sequenceOn) {
+    out.push(`<div class="mc-banner" data-key="banner-sequence"><i data-lucide="info"></i><div>Відправку на цьому сервері вимкнено (ESP_SEQUENCE): кампанії будуються й перевіряються, листи не йдуть — до приймання ESP 11.</div></div>`);
   }
   if (page.alerts.length) {
     const index = Math.min(page.alertIndex, page.alerts.length - 1);
     const alert = page.alerts[index];
     const fix = alert.kind === "pause_sender" ? "зняти паузу пошти — у «Налаштуваннях пошти», коли причину усунуто"
       : alert.kind === "pause_domain" ? "зняти паузу домену — у «Налаштуваннях пошти»" : alert.kind === "alert" ? "нічого не зупинено — перевірте" : "запустити знову — у списку, коли джерело перевірено";
-    out.push(`<div class="mc-banner is-warn" role="alert"><i data-lucide="triangle-alert"></i>
+    out.push(`<div class="mc-banner is-warn" role="alert" data-key="banner-alert"><i data-lucide="triangle-alert"></i>
       <div><strong>${escapeHtml(alert.title)}</strong> ${escapeHtml(alert.reason || "")} <span class="mc-subtle">${escapeHtml(when(alert.at))} · ${escapeHtml(fix)}</span></div>
       ${page.alerts.length > 1 ? `<div class="mc-pager"><button type="button" class="icon-button" data-mc="alert-prev" aria-label="Попередня"><i data-lucide="chevron-left"></i></button><span>${index + 1} з ${page.alerts.length}</span><button type="button" class="icon-button" data-mc="alert-next" aria-label="Наступна"><i data-lucide="chevron-right"></i></button></div>` : ""}
     </div>`);
@@ -211,7 +422,7 @@ function visibleCampaigns() {
 }
 
 function foldersHtml() {
-  const count = (key) => (key === "archived"
+  const count = (key) => (!page.known.campaigns ? "—" : key === "archived"
     ? page.campaigns.filter((campaign) => campaign.archived).length
     : page.campaigns.filter((campaign) => !campaign.archived && (key === "all" || campaign.state === key)).length);
   return `<nav class="mc-folders" aria-label="Папки кампаній">
@@ -219,7 +430,7 @@ function foldersHtml() {
     ${FOLDERS.map(([key, label, icon]) => `<button type="button" class="mc-folder ${page.folder === key ? "is-active" : ""}" data-mc-folder="${key}">
       <i data-lucide="${icon}"></i><span>${label}</span><b>${count(key)}</b></button>`).join("")}
     <div class="mc-folders-sep"></div>
-    <button type="button" class="mc-folder ${page.folder === "templates" ? "is-active" : ""}" data-mc-folder="templates"><i data-lucide="file-text"></i><span>Шаблони листів</span><b>${libraryTemplates().length}</b></button>
+    <button type="button" class="mc-folder ${page.folder === "templates" ? "is-active" : ""}" data-mc-folder="templates"><i data-lucide="file-text"></i><span>Шаблони листів</span><b>${page.known.templates ? libraryTemplates().length : "—"}</b></button>
   </nav>`;
 }
 
@@ -244,7 +455,7 @@ function campaignRowHtml(campaign) {
   const progress = percent(done, campaign.people);
   const menuOpen = page.menuFor === campaign.id;
   const stat = (value, base) => `<b>${value}</b>${base ? `<small>${percent(value, base)}%</small>` : ""}`;
-  return `<tr>
+  return `<tr class="mc-campaign-row" data-key="${escapeAttr(campaign.id)}">
     <td class="mc-check"><input type="checkbox" data-mc-select="${escapeAttr(campaign.id)}" ${page.selected.has(campaign.id) ? "checked" : ""} aria-label="Вибрати ${escapeAttr(campaign.name)}" /></td>
     <td class="mc-campaign-cell">
       <div class="mc-campaign-title">
@@ -259,11 +470,11 @@ function campaignRowHtml(campaign) {
         <span><i data-lucide="calendar"></i>${escapeHtml(when(campaign.createdAt))}</span>
       </div>
     </td>
-    <td><span class="pill ${STATE_TONE[campaign.state]}">${STATE_LABEL[campaign.state]}</span></td>
-    <td class="mc-num">${stat(campaign.sent)}</td>
-    <td class="mc-num"><span class="mc-tip-target" data-mc-tip="${escapeAttr(repliesTip(campaign.replyKinds))}">${stat(campaign.replied, campaign.sent)}</span></td>
-    <td class="mc-num">${stat(campaign.bounced, campaign.sent)}</td>
-    <td class="mc-num">${stat(campaign.unsubscribed, campaign.sent)}</td>
+    <td class="mc-state-cell"><span class="pill ${STATE_TONE[campaign.state]}">${STATE_LABEL[campaign.state]}</span></td>
+    <td class="mc-num" data-label="Надіслано">${stat(campaign.sent)}</td>
+    <td class="mc-num" data-label="Відповіді"><span class="mc-tip-target" data-mc-tip="${escapeAttr(repliesTip(campaign.replyKinds))}">${stat(campaign.replied, campaign.sent)}</span></td>
+    <td class="mc-num" data-label="Bounce">${stat(campaign.bounced, campaign.sent)}</td>
+    <td class="mc-num" data-label="Відписки">${stat(campaign.unsubscribed, campaign.sent)}</td>
     <td class="mc-row-menu">
       <button type="button" class="icon-button" data-mc-menu="${escapeAttr(campaign.id)}" aria-label="Дії" aria-expanded="${menuOpen}"><i data-lucide="more-vertical"></i></button>
       ${menuOpen ? `<div class="mc-menu" role="menu">
@@ -287,15 +498,15 @@ function campaignRowHtml(campaign) {
 function senderRowsHtml(campaign) {
   const senders = (campaign.bySender || []).slice().sort((left, right) => left.email.localeCompare(right.email));
   const stat = (value, base) => `<b>${value}</b>${base ? `<small>${percent(value, base)}%</small>` : ""}`;
-  if (!senders.length) return `<tr class="mc-sender-row is-empty"><td></td><td colspan="7"><span class="mc-subtle">Пошт ще не обрано — їх додають у кампанії, крок «Параметри відправки».</span></td></tr>`;
-  return senders.map((sender, index) => `<tr class="mc-sender-row${index === senders.length - 1 ? " is-last" : ""}">
+  if (!senders.length) return `<tr class="mc-sender-row is-empty" data-key="${escapeAttr(campaign.id)}|"><td></td><td colspan="7"><span class="mc-subtle">Пошт ще не обрано — їх додають у кампанії, крок «Параметри відправки».</span></td></tr>`;
+  return senders.map((sender, index) => `<tr class="mc-sender-row${index === senders.length - 1 ? " is-last" : ""}" data-key="${escapeAttr(`${campaign.id}|${sender.email}`)}">
     <td></td>
     <td><div class="mc-sender-cell"><span class="mc-sender-avatar">${escapeHtml(sender.email.charAt(0).toUpperCase())}</span><span>${escapeHtml(sender.email.split("@")[0])}<small>@${escapeHtml(sender.email.split("@")[1] || "")}</small></span></div></td>
     <td></td>
-    <td class="mc-num">${stat(sender.sent)}</td>
-    <td class="mc-num">${stat(sender.replied, sender.sent)}</td>
-    <td class="mc-num">${stat(sender.bounced, sender.sent)}</td>
-    <td class="mc-num">${stat(sender.unsubscribed, sender.sent)}</td>
+    <td class="mc-num" data-label="Надіслано">${stat(sender.sent)}</td>
+    <td class="mc-num" data-label="Відповіді">${stat(sender.replied, sender.sent)}</td>
+    <td class="mc-num" data-label="Bounce">${stat(sender.bounced, sender.sent)}</td>
+    <td class="mc-num" data-label="Відписки">${stat(sender.unsubscribed, sender.sent)}</td>
     <td></td>
   </tr>`).join("");
 }
@@ -305,8 +516,11 @@ function deletable(campaign) {
   return campaign.state !== "running" && !campaign.sent && !campaign.byStatus?.done && !campaign.byStatus?.stopped;
 }
 
+/** Вибрані й видні в цій папці: дія не чіпає кампанію, якої на екрані нема. */
+const chosenCampaigns = () => visibleCampaigns().filter((campaign) => page.selected.has(campaign.id));
+
 function bulkBarHtml() {
-  const chosen = page.campaigns.filter((campaign) => page.selected.has(campaign.id));
+  const chosen = chosenCampaigns();
   if (!chosen.length) return "";
   const removable = chosen.filter(deletable).length;
   const archivable = chosen.filter((campaign) => !campaign.archived && campaign.state !== "running").length;
@@ -320,18 +534,18 @@ function bulkBarHtml() {
 
 function campaignsTableHtml() {
   const rows = visibleCampaigns();
-  if (!page.campaigns.length) {
+  if (page.known.campaigns && !page.campaigns.length) {
     return `<div class="mc-empty"><i data-lucide="send"></i><strong>Кампаній ще немає</strong><p>Ланцюжок холодних листів: лист, затримка в робочих днях, наступний лист. Відповідь, bounce чи відписка зупиняє його для людини.</p>
       <button class="primary-button" type="button" data-mc="create"><i data-lucide="plus"></i><span>Створити кампанію</span></button></div>`;
   }
-  if (!rows.length) return '<div class="empty-state">У цій папці або за цим пошуком кампаній немає.</div>';
-  const all = rows.every((campaign) => page.selected.has(campaign.id));
-  return `${bulkBarHtml()}<div class="table-wrap mc-table-wrap"><table class="mc-table">
+  if (page.known.campaigns && !rows.length) return '<div class="empty-state">У цій папці або за цим пошуком кампаній немає.</div>';
+  const all = rows.length > 0 && rows.every((campaign) => page.selected.has(campaign.id));
+  return `${bulkBarHtml()}<div class="table-wrap mc-table-wrap"><table class="mc-table mc-campaigns">
     <thead><tr>
       <th class="mc-check"><input type="checkbox" data-mc="select-all" ${all ? "checked" : ""} aria-label="Вибрати всі" /></th>
       <th>Кампанія</th><th>Стан</th><th>Надіслано</th><th>Відповіді</th><th>Bounce</th><th>Відписки</th><th></th>
     </tr></thead>
-    <tbody>${rows.map(campaignRowHtml).join("")}</tbody>
+    <tbody>${page.known.campaigns ? rows.map(campaignRowHtml).join("") : `<tr class="mc-wait-row" data-screen-pending><td colspan="8"><span class="mc-subtle" role="status">${page.error ? "—" : "Читаю кампанії…"}</span></td></tr>`}</tbody>
   </table></div>
   <p class="mc-subtle mc-table-note">Відкриттів і кліків тут немає свідомо: листи йдуть простим текстом, без пікселя й переписаних посилань.</p>`;
 }
@@ -341,7 +555,7 @@ function templatesLibraryHtml() {
   return `<div class="mc-library">
     <div class="mc-library-head"><div><strong>Шаблони листів</strong><p class="mc-subtle">Бібліотека для нових кампаній. Лист, написаний у кампанії, живе в ній; сюди — через «Зберегти як шаблон».</p></div>
       <button type="button" class="text-button" data-mc="template-new"><i data-lucide="plus"></i><span>Новий шаблон</span></button></div>
-    ${list.length ? `<div class="mc-library-grid">${list.map((template) => `<article class="mc-template-card">
+    ${list.length ? `<div class="mc-library-grid">${list.map((template) => `<article class="mc-template-card" data-key="${escapeAttr(template.id)}">
         <strong>${escapeHtml(template.name || template.subject)}</strong>
         <span class="mc-subtle">Тема: ${escapeHtml(template.subject)}</span>
         <p>${escapeHtml(template.body.slice(0, 180))}${template.body.length > 180 ? "…" : ""}</p>
@@ -350,7 +564,7 @@ function templatesLibraryHtml() {
           <button type="button" class="text-button" data-mc-from-template="${escapeAttr(template.id)}"><i data-lucide="send"></i><span>Кампанія з нього</span></button>
           <button type="button" class="text-button mc-danger-text" data-mc-template-delete="${escapeAttr(template.id)}"><i data-lucide="trash-2"></i><span>Видалити</span></button>
         </div>
-      </article>`).join("")}</div>` : '<div class="empty-state">Шаблонів ще немає.</div>'}
+      </article>`).join("")}</div>` : `<div class="empty-state">${page.known.templates ? "Шаблонів ще немає." : "Читаю шаблони…"}</div>`}
   </div>`;
 }
 
@@ -358,12 +572,13 @@ function listHtml() {
   return `
     <div class="mc-toolbar">
       <button class="primary-button" type="button" data-mc="create"><i data-lucide="circle-plus"></i><span>Створити кампанію</span></button>
-      <button type="button" data-mc="export"><i data-lucide="download"></i><span>${page.selected.size ? `Експорт статистики (${page.selected.size})` : "Експорт статистики"}</span></button>
+      <button type="button" data-mc="export" ${page.known.campaigns ? "" : "disabled"}><i data-lucide="download"></i><span>${page.selected.size ? `Експорт статистики (${page.selected.size})` : "Експорт статистики"}</span></button>
       <button type="button" data-mc="add-mailbox"><i data-lucide="mail-plus"></i><span>Додати пошту</span></button>
       <div class="mc-toolbar-spacer"></div>
       <label class="mc-search"><i data-lucide="search"></i><input type="search" data-mc-input="search" placeholder="Пошук кампанії" value="${escapeAttr(page.search)}" /></label>
       ${page.halt?.on ? "" : `<button type="button" class="danger-button" data-mc="halt-on"><i data-lucide="octagon-x"></i><span>Стоп усе</span></button>`}
     </div>
+    ${errorHtml()}
     ${bannersHtml()}
     ${noticeHtml()}
     <div class="mc-list-layout">
@@ -373,7 +588,7 @@ function listHtml() {
 }
 
 function noticeHtml() {
-  return page.notice ? `<p class="esp-notice ${page.noticeTone}" role="status">${escapeHtml(page.notice)}</p>` : "";
+  return page.notice ? `<p class="esp-notice ${page.noticeTone}" role="status" data-key="notice">${escapeHtml(page.notice)}</p>` : "";
 }
 
 // ── створення (скрін 03) ────────────────────────────────────────────────────
@@ -404,8 +619,8 @@ function chooserHtml() {
         </button>
       </div>
       <label class="mc-check-line"><input type="checkbox" data-mc-input="skip-chooser" ${readSkipChooser() ? "checked" : ""} /> Більше не показувати — одразу з нуля</label>`;
-  return `<div class="mc-modal-backdrop" data-mc="chooser-close"></div>
-    <section class="mc-modal mc-chooser" role="dialog" aria-modal="true" aria-label="Створити кампанію">
+  return `<div class="mc-modal-backdrop" data-key="chooser-backdrop" data-mc="chooser-close"></div>
+    <section class="mc-modal mc-chooser" data-key="chooser-${chooser.mode}" role="dialog" aria-modal="true" aria-label="Створити кампанію">
       <header><h2>Створити кампанію</h2><button type="button" class="icon-button" data-mc="chooser-close" aria-label="Закрити"><i data-lucide="x"></i></button></header>
       ${body}
     </section>`;
@@ -424,21 +639,25 @@ async function createCampaign({ steps = [], name = draftName(), letters = [], se
   // A second click while the first is still creating made two identical drafts (12.10).
   if (page.creating) return;
   page.creating = true;
+  const from = page.openId;
   await act(async () => {
     const { campaign } = await api("/api/esp/campaigns", { method: "POST", body: JSON.stringify({ name, senders, spinMode, ...(signature ? { signature } : {}), ...(zone ? { zone } : {}) }) });
     // Листи нової кампанії — її власні копії: правка тут не міняє ні шаблон, ні іншу кампанію.
     const own = [];
+    let templates = null;
     for (const [index, letter] of letters.entries()) {
-      const { template } = await api("/api/esp/templates", { method: "POST", body: JSON.stringify({ name: `${name} — лист ${index + 1}`, subject: letter.subject, body: letter.body, campaignId: campaign.id }) });
+      const { template, templates: all } = await api("/api/esp/templates", { method: "POST", body: JSON.stringify({ name: `${name} — лист ${index + 1}`, subject: letter.subject, body: letter.body, campaignId: campaign.id }) });
+      templates = all || templates;
       own.push({ templateId: template.id, delayDays: steps[index]?.delayDays ?? (index ? 3 : 0) });
     }
     if (own.length) await api("/api/esp/campaigns", { method: "PATCH", body: JSON.stringify({ id: campaign.id, steps: own }) });
     page.chooser = null;
-    page.openId = campaign.id;
-    page.step = "sequence";
-    page.peopleResult = null;
-    page.plan = null;
-    page.previews = {};
+    if (templates) page.templates = templates;
+    turn.next();
+    page.campaigns = [...page.campaigns.filter((row) => row.id !== campaign.id), { people: 0, sent: 0, replied: 0, bounced: 0, unsubscribed: 0, senders: [], ...campaign, steps: own.length ? own : campaign.steps || [] }];
+    // Поки створювалось, людина могла відкрити іншу кампанію — тоді лишаємось у ній.
+    if (page.openId !== from) return;
+    enter(campaign.id);
     writeRoute();
   }).finally(() => { page.creating = false; });
 }
@@ -447,9 +666,9 @@ async function createCampaign({ steps = [], name = draftName(), letters = [], se
 
 function stepperHtml(campaign) {
   const at = STEPS.findIndex(([key]) => key === page.step);
-  return `<header class="mc-builder-head">
+  return `<header class="mc-builder-head" data-key="head-${escapeAttr(campaign.id)}">
     <button type="button" class="icon-button" data-mc="back" aria-label="До списку кампаній" title="До списку кампаній"><i data-lucide="arrow-left"></i></button>
-    <input class="mc-name" data-mc-input="name" value="${escapeAttr(campaign.name)}" aria-label="Назва кампанії" maxlength="120" />
+    <input class="mc-name" data-mc-input="name" value="${escapeAttr(draftOf(campaign.id).name ?? campaign.name)}" aria-label="Назва кампанії" maxlength="120" />
     <span class="pill ${STATE_TONE[campaign.state]}">${STATE_LABEL[campaign.state]}</span>
     <ol class="mc-stepper">${STEPS.map(([key, label], index) => `<li class="${index < at ? "is-done" : index === at ? "is-current" : ""}">
       <button type="button" data-mc-step="${key}"><span class="mc-step-dot">${index < at ? '<i data-lucide="check"></i>' : index + 1}</span><span>${label}</span></button></li>`).join("")}</ol>
@@ -457,17 +676,40 @@ function stepperHtml(campaign) {
       <button type="button" data-mc="preview-all"><i data-lucide="eye"></i><span>Переглянути листи</span></button>
       ${at < STEPS.length - 1 ? `<button type="button" class="primary-button" data-mc-step="${STEPS[at + 1][0]}"><span>Далі</span><i data-lucide="arrow-right"></i></button>` : ""}
     </div>
+    ${resultHtml(campaign)}
   </header>`;
 }
 
+/** Що вже дала запущена кампанія — у шапці, на кожному кроці. */
+function resultHtml(campaign) {
+  if (campaign.state === "draft") return "";
+  const cell = (label, value, base) => `<span>${label} <b>${value ?? "—"}</b>${base && value != null ? ` · ${percent(value, base)}%` : ""}</span>`;
+  return `<div class="mc-counts mc-head-counts" aria-label="Результат кампанії">
+    ${cell("Надіслано", campaign.sent)}${cell("Відповіді", campaign.replied, campaign.sent)}${cell("Bounce", campaign.bounced, campaign.sent)}${cell("Відписки", campaign.unsubscribed, campaign.sent)}
+  </div>`;
+}
+
+/** Кампанія за посиланням, поки список ще читається. */
+function builderFrameHtml() {
+  return `<header class="mc-builder-head" data-key="head-wait">
+    <button type="button" class="icon-button" data-mc="back" aria-label="До списку кампаній" title="До списку кампаній"><i data-lucide="arrow-left"></i></button>
+    <strong>${page.error ? "Кампанія" : "Читаю кампанію…"}</strong>
+    <ol class="mc-stepper">${STEPS.map(([key, label], index) => `<li class="${key === page.step ? "is-current" : ""}"><button type="button" disabled><span class="mc-step-dot">${index + 1}</span><span>${label}</span></button></li>`).join("")}</ol>
+  </header>${errorHtml()}<div class="mc-builder-body" data-key="body-wait" data-screen-pending><div class="empty-state" role="status">${page.error ? "—" : "Читаю листи й одержувачів…"}</div></div>`;
+}
+
 function sequenceHtml(campaign) {
-  const locked = started() || campaign.state === "done";
+  // Поки не відомо, чи ланцюжок уже почався і що в листах, — лише перегляд.
+  const begun = started() || campaign.state === "done";
+  const locked = begun || !peopleLoaded() || !page.known.templates;
+  const delays = draftOf(campaign.id).delays;
+  const total = peopleLoaded() ? people().length : campaign.people ?? "—";
   const nodes = campaign.steps.map((step, index) => {
     const template = templateOf(step.templateId);
     const spin = template && /\{[^{}]*\|[^{}]*\}/.test(`${template.subject} ${template.body.replace(/\{\{[^}]*\}\}/g, "")}`);
     return `${index ? `<div class="mc-connector"></div>
       <div class="mc-node mc-node-delay"><span class="mc-node-badge is-amber"><i data-lucide="hourglass"></i>Затримка</span>
-        <label>Чекати <input type="number" min="0" max="30" value="${step.delayDays}" data-mc-delay="${index}" ${locked ? "disabled" : ""} /> робочих днів</label>
+        <label>Чекати <input type="number" min="0" max="30" value="${escapeAttr(delays[index] ?? step.delayDays)}" data-mc-delay="${index}" ${locked ? "disabled" : ""} /> робочих днів</label>
         <small class="mc-subtle">Вихідні й державні свята країни одержувача не рахуються.</small></div>` : ""}
       <div class="mc-connector"></div>
       <div class="mc-node mc-node-email">
@@ -475,7 +717,7 @@ function sequenceHtml(campaign) {
         ${template ? `<button type="button" class="mc-node-body" data-mc-edit="${index}">
             <strong>${escapeHtml(template.subject)}</strong>
             <span>${escapeHtml(template.body.slice(0, 160))}${template.body.length > 160 ? "…" : ""}</span>
-          </button>` : `<button type="button" class="mc-node-body is-empty" data-mc-edit="${index}">Лист не знайдено — відкрийте й напишіть заново</button>`}
+          </button>` : !page.known.templates ? '<div class="mc-node-body"><span>Читаю лист…</span></div>' : `<button type="button" class="mc-node-body is-empty" data-mc-edit="${index}">Лист не знайдено — відкрийте й напишіть заново</button>`}
         <div class="mc-node-tools">
           ${spin ? '<span class="pill tone-live" title="У темі або тексті є блоки {варіант|варіант}">спінтакс</span>' : ""}
           ${locked ? "" : `<button type="button" class="text-button" data-mc-ab="${index}" title="Варіанти речень і тем: A/B через спінтакс"><i data-lucide="split"></i><span>A/B</span></button>
@@ -488,11 +730,11 @@ function sequenceHtml(campaign) {
   }).join("");
   return `<section class="mc-canvas">
     <div class="mc-canvas-head"><h2>Автоматизуйте розсилку</h2><p>Ланцюжок, який пройде кожна людина: лист, затримка в робочих днях, наступний лист — з тієї самої пошти, у тому ж треді.</p></div>
-    ${locked ? '<p class="esp-notice">Ланцюжок уже почався — листи й затримки не змінюються, інакше люди отримали б різне.</p>' : ""}
+    ${begun ? '<p class="esp-notice">Ланцюжок уже почався — листи й затримки не змінюються, інакше люди отримали б різне.</p>' : ""}
     <div class="mc-flow">
       <div class="mc-node mc-node-start"><span class="mc-node-badge is-green">Старт</span>
-        <span>Кому: <b>${page.people.length}</b> ${page.people.length === 1 ? "людина" : "людей"}</span>
-        <button type="button" class="text-button" data-mc-step="recipients">${page.people.length ? "Змінити одержувачів" : "Додати одержувачів"}</button></div>
+        <span>Кому: <b>${total}</b> ${total === 1 ? "людина" : "людей"}</span>
+        <button type="button" class="text-button" data-mc-step="recipients">${total && total !== "—" ? "Змінити одержувачів" : "Додати одержувачів"}</button></div>
       ${nodes}
       ${!locked && campaign.steps.length < MAX_LETTERS ? `<div class="mc-connector"></div>
         <div class="mc-add-menu">
@@ -514,62 +756,71 @@ function sequenceHtml(campaign) {
 // наприклад 10 пошт гугл 1 яхо тощо») ───────────────────────────────────────
 
 async function loadPickFolders() {
-  page.pick.foldersLoading = true;
+  const pick = page.pick;
+  pick.foldersAsked = true;
   try {
     const meta = await api("/api/esp/leads/lists", { stale: true });
-    page.pick.folders = (meta.crmFolders || []).filter((folder) => folder.withEmail !== 0);
+    pick.foldersError = meta.crmError || "";
+    // CRM не відповіла: уже показані папки лишаються.
+    if (!meta.crmError || !pick.folders) pick.folders = (meta.crmFolders || []).filter((folder) => folder.withEmail !== 0);
   } catch (error) {
-    page.pick.error = error.message || "Папки не прочитались.";
+    pick.foldersError = error.message || "Папки не прочитались.";
   }
-  page.pick.foldersLoading = false;
-  if (page.step === "recipients") renderCampaignsPage();
+  drawSoon();
 }
 
 async function loadPickProviders() {
+  const mine = pickTurn.next();
   const folder = page.pick.folder;
-  Object.assign(page.pick, { providers: null, loading: Boolean(folder), error: "" });
+  Object.assign(page.pick, { loading: Boolean(folder), error: "" });
+  if (!folder) page.pick.providers = null;
   renderCampaignsPage();
   if (!folder) return;
   try {
     const answer = await api(`/api/esp/leads/providers?folder=${encodeURIComponent(folder)}`);
-    if (page.pick.folder !== folder) return;
+    if (!pickTurn.is(mine)) return;
     page.pick.providers = answer.groups || answer.providers || [];
   } catch (error) {
-    if (page.pick.folder === folder) page.pick.error = error.message || "Не вдалося порахувати.";
+    if (!pickTurn.is(mine)) return;
+    page.pick.error = error.message || "Не вдалося порахувати.";
   }
   page.pick.loading = false;
-  if (page.step === "recipients") renderCampaignsPage();
+  drawSoon();
 }
 
+const splitCampaigns = () => page.campaigns.filter((row) => row.id !== page.openId && row.state !== "done" && !row.archived);
 const pickTotal = () => Object.values(page.pick.quotas).reduce((sum, value) => sum + (Number(value) || 0), 0);
 const providerName = (key) => page.pick.providers?.find((row) => row.key === key)?.label || key;
 
 function pickHtml() {
-  if (page.pick.folders === null && !page.pick.foldersLoading) void loadPickFolders();
   const pick = page.pick;
   const rows = (pick.providers || []).filter((row) => row.available > 0);
   const options = (pick.folders || []).map((folder) => `<option value="${escapeAttr(folder.id)}"${pick.folder === folder.id ? " selected" : ""}>${escapeHtml(folder.name)}${folder.withEmail != null ? ` · ${folder.withEmail}` : ""}</option>`).join("");
-  const table = pick.loading ? `<p class="mc-subtle">Рахую провайдерів${String(pick.folder).startsWith("c:") ? " — папка компаній, до хвилини" : ""}…</p>`
-    : pick.error ? `<p class="mc-subtle is-bad">${escapeHtml(pick.error)}</p>`
-    : pick.providers && !rows.length ? '<p class="mc-subtle">У цій папці немає кого додати: усі вже в кампаніях, у виключеннях або з адресою, якої немає.</p>'
+  const counting = pick.loading ? `<p class="mc-subtle">Рахую провайдерів${String(pick.folder).startsWith("c:") ? " — папка компаній, до хвилини" : ""}…</p>`
+    : pick.error ? `<p class="mc-subtle is-bad">${escapeHtml(pick.error)}</p>` : "";
+  const table = pick.providers && !rows.length ? '<p class="mc-subtle">У цій папці немає кого додати: усі вже в кампаніях, у виключеннях або з адресою, якої немає.</p>'
     : rows.length ? `<div class="table-wrap"><table class="mc-table mc-pick-table">
       <thead><tr><th>Провайдер</th><th class="is-number">Можна додати</th><th class="is-number">З них перевірено «є»</th><th class="is-number">Скільки взяти</th></tr></thead>
-      <tbody>${rows.map((row) => `<tr>
+      <tbody>${rows.map((row) => `<tr data-key="${escapeAttr(`${pick.folder}|${row.key}`)}">
         <td>${escapeHtml(row.label)}</td><td class="is-number">${row.available}</td><td class="is-number">${row.valid}</td>
         <td class="is-number"><input type="number" min="0" max="${row.available}" step="1" inputmode="numeric" data-mc-input="pick-quota" data-key="${escapeAttr(row.key)}" value="${escapeAttr(pick.quotas[row.key] || "")}" placeholder="0" aria-label="Скільки взяти: ${escapeAttr(row.label)}" />
           <button type="button" class="text-button mc-pick-all" data-mc-pick-all="${escapeAttr(row.key)}" data-max="${row.available}">усі</button></td>
       </tr>`).join("")}</tbody></table></div>
       <p class="mc-subtle">Беруться лише ті, кому лист справді піде, і кого ще не було в жодній кампанії; першими — перевірені «є». Хто чекає даних (країна, перевірка) чи не проходить фільтрів, той пропускається — чому, видно під результатом.</p>` : "";
+  const foldersError = pick.foldersError ? `<p class="mc-subtle is-bad">${escapeHtml(pick.foldersError)} <button type="button" class="text-button" data-mc="folders-retry">Повторити</button></p>` : "";
+  const folderHint = pick.folders === null ? (pick.foldersError ? "Папки не прочитались" : "Читаю папки…") : pick.folders.length ? "Виберіть папку CRM…" : pick.foldersError ? "Папки не прочитались" : "Папок CRM з поштою немає";
   const total = pickTotal();
   // «Розділити порівну» (02.11: «я хочу на 2 кампанії розділити»): інші кампанії, куди ще можна додавати.
-  const others = page.campaigns.filter((row) => row.id !== page.openId && row.state !== "done" && !row.archived);
+  const others = splitCampaigns();
   const split = rows.length && others.length ? `<div class="mc-pick-split"><span>Розділити порівну з:</span>${others.map((row) => `<label><input type="checkbox" data-mc-pick-split="${escapeAttr(row.id)}"${pick.split.has(row.id) ? " checked" : ""} /> ${escapeHtml(row.name)}</label>`).join("")}</div>` : "";
-  return `<form class="mc-import mc-pick" data-mc-form="pick">
+  return `<form class="mc-import mc-pick" data-mc-form="pick" data-key="pick">
     <div class="mc-pick-head"><strong>З папки «Лідів» — за провайдерами пошти</strong>
-      <select data-mc-input="pick-folder" aria-label="Папка лідів"><option value="">${pick.folders === null ? "Читаю папки…" : pick.folders.length ? "Виберіть папку CRM…" : "Папок CRM з поштою немає"}</option>${options}</select></div>
+      <select data-mc-input="pick-folder" aria-label="Папка лідів"><option value="">${folderHint}</option>${options}</select></div>
+    ${foldersError}
+    ${counting}
     ${table}
     ${split}
-    ${rows.length ? `<div class="mc-import-actions"><button type="submit" class="primary-button" data-mc-pick-submit ${page.busy || !total ? "disabled" : ""}><i data-lucide="user-plus"></i><span>Додати в кампанію${total ? ` (${total})` : ""}</span></button></div>` : ""}
+    ${rows.length ? `<div class="mc-import-actions"><button type="submit" class="primary-button" data-mc-pick-submit ${page.busy || pick.loading || !total ? "disabled" : ""}><i data-lucide="user-plus"></i><span>Додати в кампанію${total ? ` (${total})` : ""}</span></button></div>` : ""}
   </form>`;
 }
 
@@ -583,18 +834,19 @@ function shortHtml(short) {
 }
 
 function recipientsHtml(campaign) {
-  const counts = page.people.reduce((map, person) => ({ ...map, [person.status]: (map[person.status] || 0) + 1 }), {});
+  const counts = people().reduce((map, person) => ({ ...map, [person.status]: (map[person.status] || 0) + 1 }), {});
   const result = page.peopleResult;
-  const shown = page.people.slice(0, 300);
+  const shown = people().slice(0, 300);
   return `<section class="mc-step-page">
     <div class="mc-step-intro"><h2>Одержувачі</h2><p>Кожна людина проходить перевірки ще до додавання — виключення, відписки, bounce, правило 90 днів, джерело, країна, службові адреси — і ще раз перед кожним листом.</p></div>
     <div class="mc-counts">
-      <span><b>${page.people.length}</b> у кампанії</span>
+      <span><b>${peopleLoaded() ? people().length : campaign.people ?? "—"}</b> у кампанії</span>
       ${Object.entries(counts).map(([status, count]) => `<span><b>${count}</b> ${escapeHtml(PERSON_STATE[status] || status)}</span>`).join("")}
     </div>
     ${campaign.state === "done" ? "" : pickHtml()}
-    ${campaign.state === "done" ? "" : `<form class="mc-import" data-mc-form="people">
-      <textarea data-mc-input="people" rows="5" placeholder="Рядок на людину: email, ім'я, компанія, країна, часовий пояс, джерело, дата джерела, верифікація, дата перевірки&#10;або вставте таблицю з рядком заголовків (email, name, company, country, source, source_date, verification, verified_at)">${escapeHtml(page.peopleText)}</textarea>
+    ${campaign.state === "done" ? "" : `<form class="mc-import" data-mc-form="people" data-key="people">
+      <textarea data-mc-input="people" rows="5" placeholder="Рядок на людину: email, ім'я, компанія, країна, часовий пояс, джерело, дата джерела, верифікація, дата перевірки&#10;або вставте таблицю з рядком заголовків (email, name, company, country, source, source_date, verification, verified_at)">
+${escapeHtml(draftOf(campaign.id).peopleText)}</textarea>
       <div class="mc-import-actions">
         <label class="mc-file"><i data-lucide="upload"></i><span>CSV з комп'ютера</span><input type="file" accept=".csv,.txt,text/csv,text/plain" data-mc-input="people-file" /></label>
         <button type="submit" class="primary-button" ${page.busy ? "disabled" : ""}><i data-lucide="user-plus"></i><span>Додати в кампанію</span></button>
@@ -607,16 +859,16 @@ function recipientsHtml(campaign) {
       ${result.waiting.length ? `<p>Додано, але чекають даних ${result.waiting.length}: ${result.waiting.slice(0, 12).map((row) => `${escapeHtml(row.email)} — ${escapeHtml(row.label)}`).join("; ")}${result.waiting.length > 12 ? "…" : ""}</p>` : ""}
       ${result.rejected.length ? `<p>Рядків без адреси: ${result.rejected.length}.</p>` : ""}
     </div>` : ""}
-    ${page.people.length ? `<div class="table-wrap"><table class="mc-table mc-people">
+    ${people().length ? `<div class="table-wrap"><table class="mc-table mc-people">
       <thead><tr><th>Людина</th><th>Пошта</th><th>Лист</th><th>Стан</th><th>Наступний</th></tr></thead>
-      <tbody>${shown.map((person) => `<tr>
+      <tbody>${shown.map((person) => `<tr data-key="${escapeAttr(person.email)}">
         <td><strong>${escapeHtml(person.email)}</strong><small>${escapeHtml([person.name, person.company, person.country].filter(Boolean).join(" · "))}</small></td>
         <td>${escapeHtml(person.sender || "— після вибору пошт")}</td>
         <td>${person.step} / ${campaign.steps.length}</td>
         <td>${escapeHtml(PERSON_STATE[person.status] || person.status)}${person.reason ? `<small>${escapeHtml(STOP_REASON[person.reason] || person.reason)}</small>` : ""}${person.recheck ? "<small>на повторну перевірку</small>" : ""}</td>
         <td>${escapeHtml(person.nextDueDate || (person.status === "active" ? "з першим вікном" : "—"))}</td>
-      </tr>`).join("")}</tbody></table></div>${page.people.length > shown.length ? `<p class="mc-subtle">І ще ${page.people.length - shown.length}.</p>` : ""}`
-      : '<div class="empty-state">Одержувачів ще немає.</div>'}
+      </tr>`).join("")}</tbody></table></div>${people().length > shown.length ? `<p class="mc-subtle">І ще ${people().length - shown.length}.</p>` : ""}`
+      : `<div class="empty-state">${peopleLoaded() ? "Одержувачів ще немає." : page.peopleError ? "Одержувачі не прочитались." : "Читаю одержувачів…"}</div>`}
   </section>`;
 }
 
@@ -647,11 +899,15 @@ function senderTagFilterHtml(senders) {
   return `<label class="mc-sender-filter"><span>Тег</span><select data-mc-sender-tag>${option("", "Усі пошти")}${catalog.map((name) => option(name, name)).join("")}${option("-", "Без тегу")}</select></label>`;
 }
 
-function sendingHtml(campaign) {
+function sendingHtml(saved) {
+  const draft = draftOf(saved.id);
+  // Форма показує набране, а де його нема — збережене.
+  const campaign = { ...saved, ...draft.sending, signature: draft.signature || saved.signature };
+  const kept = { senders: [...saved.senders, ...campaign.senders] };
   const limits = page.limits;
   // By domain A→Z, inside each the addresses A→Z, a small gap between domains (owner 15.10).
   const domainOf = (sender) => sender.email.split("@")[1] || "";
-  const usable = (limits?.senders || []).filter((sender) => sender.status === "active" || campaign.senders.includes(sender.email))
+  const usable = (limits?.senders || []).filter((sender) => sender.status === "active" || kept.senders.includes(sender.email))
     .sort((left, right) => domainOf(left).localeCompare(domainOf(right)) || left.email.localeCompare(right.email));
   const window_ = limits?.window || { startHour: 8, endHour: 17 };
   return `<section class="mc-step-page">
@@ -659,27 +915,27 @@ function sendingHtml(campaign) {
     <form class="mc-sending" data-mc-form="sending">
       <fieldset class="mc-fieldset"><legend>Пошти</legend>
         ${senderTagFilterHtml(usable)}
-        ${usable.length ? usable.map((sender, index) => `<label class="mc-sender${index && domainOf(usable[index - 1]) !== domainOf(sender) ? " is-domain-start" : ""}" data-mc-sender-tags="${escapeAttr((sender.tags || []).join("|"))}" ${senderHidden(sender, campaign, senderTagOf(usable)) ? "hidden" : ""}>
+        ${usable.length ? usable.map((sender, index) => `<label data-key="${escapeAttr(sender.email)}" class="mc-sender${index && domainOf(usable[index - 1]) !== domainOf(sender) ? " is-domain-start" : ""}" data-mc-sender-tags="${escapeAttr((sender.tags || []).join("|"))}" ${senderHidden(sender, kept, senderTagOf(usable)) ? "hidden" : ""}>
             <input type="checkbox" name="sender" value="${escapeAttr(sender.email)}" ${campaign.senders.includes(sender.email) ? "checked" : ""} ${campaign.state === "done" ? "disabled" : ""} />
             <span><strong>${escapeHtml(sender.email)}</strong><small>${sender.status === "active" ? "надсилає" : "на паузі"} · сьогодні ${sender.today} з ${sender.limit} · етап рампи ${sender.rampStage ?? "—"}</small>${senderTagPills(sender)}</span>
             <span class="mc-meter"><span style="width:${percent(sender.today, sender.limit)}%"></span></span>
-          </label>`).join("") : '<p class="esp-notice is-bad">У реєстрі немає жодної активної пошти. Додайте пошту: «Пошта» → «Прогрів пошт» → «Додати пошту».</p>'}
+          </label>`).join("") : !limits ? '<p class="mc-subtle">Читаю пошти…</p>' : '<p class="esp-notice is-bad">У реєстрі немає жодної активної пошти. Додайте пошту: «Пошта» → «Прогрів пошт» → «Додати пошту».</p>'}
         <button type="button" class="text-button" data-mc="add-mailbox"><i data-lucide="mail-plus"></i><span>Додати пошту</span></button>
       </fieldset>
       <fieldset class="mc-fieldset"><legend>Часовий пояс відправки</legend>
-        <label class="mc-zone"><select name="zone" ${campaign.state === "done" ? "disabled" : ""}>${zoneOptionsHtml(campaign.zone || "")}</select></label>
+        <label class="mc-zone" data-key="${escapeAttr(`zone|${campaign.zone || ""}|${campaign.state === "done"}`)}" data-patch-skip><select name="zone" ${campaign.state === "done" ? "disabled" : ""}>${zoneOptionsHtml(campaign.zone || "")}</select></label>
         <small class="mc-subtle">Лист 1 і фолоуапи йдуть у будні з ${String(window_.startHour).padStart(2, "0")}:00 до ${window_.endHour}:00 за цим поясом. Будь-який пояс світу: часті вгорі, решта за регіонами, у списку можна шукати, набираючи назву міста. Змінюється будь-коли.</small>
       </fieldset>
       <fieldset class="mc-fieldset"><legend>Варіанти тексту (A/B)</legend>
-        ${SPIN_MODES.map(([value, label, hint]) => `<label class="mc-radio"><input type="radio" name="spinMode" value="${value}" ${(campaign.spinMode || "all") === value ? "checked" : ""} ${started() ? "disabled" : ""} /><span><strong>${label}</strong><small>${hint}</small></span></label>`).join("")}
+        ${SPIN_MODES.map(([value, label, hint]) => `<label class="mc-radio"><input type="radio" name="spinMode" value="${value}" ${(campaign.spinMode || "all") === value ? "checked" : ""} ${started() || !peopleLoaded() ? "disabled" : ""} /><span><strong>${label}</strong><small>${hint}</small></span></label>`).join("")}
         ${started() ? '<small class="mc-subtle">Ланцюжок почався — режим не змінюється, інакше A/B порівнював би різне.</small>' : ""}
       </fieldset>
-      <div class="mc-form-actions"><button type="submit" class="primary-button" ${page.busy || campaign.state === "done" ? "disabled" : ""}><i data-lucide="save"></i><span>Зберегти</span></button></div>
+      <div class="mc-form-actions"><button type="submit" class="primary-button" ${page.busy || !limits || campaign.state === "done" ? "disabled" : ""}><i data-lucide="save"></i><span>Зберегти</span></button>${draft.sending ? '<small class="mc-subtle">Є незбережені зміни.</small>' : ""}</div>
     </form>
     <div class="mc-rules">
       <h3>Як іде відправка</h3>
       <ul>
-        <li><i data-lucide="clock"></i>Пн-Пт, з ${String(window_.startHour).padStart(2, "0")}:00 до ${window_.endHour}:00 за поясом кампанії: ${escapeHtml(zoneLabel(campaign.zone))}.</li>
+        <li><i data-lucide="clock"></i>Пн-Пт, з ${String(window_.startHour).padStart(2, "0")}:00 до ${window_.endHour}:00 за поясом кампанії: ${escapeHtml(zoneLabel(saved.zone))}.</li>
         <li><i data-lucide="timer"></i>Між листами однієї пошти — ${limits?.gapMinutes?.min ?? 12}–${limits?.gapMinutes?.max ?? 40} хв, перший лист дня — не на відкритті вікна. Пропущене не доганяється.</li>
         <li><i data-lucide="gauge"></i>Пошта — до свого етапу рампи (5 на день, щодня +3 до 25), домен — до ${limits?.domainLimit ?? 105} на день.</li>
         <li><i data-lucide="building-2"></i>З однієї компанії — до 2 нових людей на день; повторно людині — не раніше ніж через 90 днів.</li>
@@ -695,33 +951,34 @@ function sendingHtml(campaign) {
         <input name="company" placeholder="Компанія" value="${escapeAttr(campaign.signature?.company || "")}" />
         <input name="site" placeholder="Сайт" value="${escapeAttr(campaign.signature?.site || "")}" />
       </div>
-      <textarea name="usPostalAddress" rows="2" placeholder="Поштова адреса юрособи — додається лише для лідів зі США">${escapeHtml(campaign.signature?.usPostalAddress || "")}</textarea>
-      <div class="mc-form-actions"><button type="submit" ${page.busy || campaign.state === "done" ? "disabled" : ""}><i data-lucide="pen-line"></i><span>Зберегти підпис кампанії</span></button><small class="mc-subtle">${campaign.signature?.company ? `Листи цієї кампанії підписані «${escapeHtml(campaign.signature.company)}».` : "Підпису ще немає — впишіть компанію."}</small></div>
+      <textarea name="usPostalAddress" rows="2" placeholder="Поштова адреса юрособи — додається лише для лідів зі США">
+${escapeHtml(campaign.signature?.usPostalAddress || "")}</textarea>
+      <div class="mc-form-actions"><button type="submit" ${page.busy || campaign.state === "done" ? "disabled" : ""}><i data-lucide="pen-line"></i><span>Зберегти підпис кампанії</span></button><small class="mc-subtle">${draft.signature ? "Є незбережені зміни." : campaign.signature?.company ? `Листи цієї кампанії підписані «${escapeHtml(campaign.signature.company)}».` : "Підпису ще немає — впишіть компанію."}</small></div>
     </form>
   </section>`;
 }
 
 function reviewChecks(campaign) {
-  const waitingSenders = page.people.filter((person) => !person.sender).length;
+  const waitingSenders = people().filter((person) => !person.sender).length;
   return [
     [campaign.steps.length > 0, campaign.steps.length ? `${campaign.steps.length} ${campaign.steps.length === 1 ? "лист" : "листи"} у ланцюжку` : "Немає жодного листа", "sequence"],
-    [campaign.steps.length > 0 && campaign.steps.every((step) => templateOf(step.templateId)), "Кожен лист написаний і знайдений", "sequence"],
-    [page.people.length > 0, page.people.length ? `${page.people.length} одержувачів` : "Немає одержувачів", "recipients"],
+    [page.known.templates ? campaign.steps.length > 0 && campaign.steps.every((step) => templateOf(step.templateId)) : null, page.known.templates ? "Кожен лист написаний і знайдений" : "Читаю листи…", "sequence"],
+    [peopleLoaded() ? people().length > 0 : null, !peopleLoaded() ? "Читаю одержувачів…" : people().length ? `${people().length} одержувачів` : "Немає одержувачів", "recipients"],
     [campaign.senders.length > 0, campaign.senders.length ? `Пошти: ${campaign.senders.join(", ")}` : "Не обрано пошт", "sending"],
     [Boolean(String(campaign.signature?.company || "").trim()), campaign.signature?.company ? `Підпис: ${campaign.signature.company}` : "У підписі кампанії немає компанії — впишіть її в «Параметрах відправки»", "sending"],
-    [!waitingSenders || campaign.senders.length > 0, waitingSenders ? `${waitingSenders} людей отримають пошту при запуску` : "Кожна людина має пошту", "sending"],
-    [!page.halt?.on, page.halt?.on ? "Увімкнено «Стоп усе»" : "«Стоп усе» вимкнено", null],
-    [page.sequenceOn, page.sequenceOn ? "Відправка на сервері увімкнена" : "Відправку на сервері вимкнено — кампанія стоятиме, доки її не ввімкнуть (ESP 11)", null]
+    [peopleLoaded() ? !waitingSenders || campaign.senders.length > 0 : null, !peopleLoaded() ? "Читаю, хто з якої пошти…" : waitingSenders ? `${waitingSenders} людей отримають пошту при запуску` : "Кожна людина має пошту", "sending"],
+    [page.known.halt ? !page.halt?.on : null, !page.known.halt ? "Читаю «Стоп усе»…" : page.halt?.on ? "Увімкнено «Стоп усе»" : "«Стоп усе» вимкнено", null],
+    [page.known.halt ? page.sequenceOn : null, !page.known.halt ? "Читаю стан відправки на сервері…" : page.sequenceOn ? "Відправка на сервері увімкнена" : "Відправку на сервері вимкнено — кампанія стоятиме, доки її не ввімкнуть (ESP 11)", null]
   ];
 }
 
 function reviewHtml(campaign) {
   const checks = reviewChecks(campaign);
   const ready = checks.slice(0, 5).every(([ok]) => ok);
-  const sample = page.people.find((person) => person.email === page.sampleEmail);
+  const sample = sampleLead();
   return `<section class="mc-step-page">
     <div class="mc-step-intro"><h2>Перевірка перед запуском</h2><p>Нічого не надсилається звідси: запуск лише дозволяє ланцюжку на сервері брати людей цієї кампанії у вікна відправки.</p></div>
-    <ul class="mc-checklist">${checks.map(([ok, label, step]) => `<li class="${ok ? "is-ok" : "is-bad"}"><i data-lucide="${ok ? "circle-check" : "circle-alert"}"></i><span>${escapeHtml(label)}</span>${!ok && step ? `<button type="button" class="text-button" data-mc-step="${step}">Виправити</button>` : ""}</li>`).join("")}</ul>
+    <ul class="mc-checklist">${checks.map(([ok, label, step]) => `<li class="${ok === null ? "is-wait" : ok ? "is-ok" : "is-bad"}"><i data-lucide="${ok === null ? "clock" : ok ? "circle-check" : "circle-alert"}"></i><span>${escapeHtml(label)}</span>${ok === false && step ? `<button type="button" class="text-button" data-mc-step="${step}">Виправити</button>` : ""}</li>`).join("")}</ul>
     <div class="mc-review-actions">
       ${campaign.state === "draft" || campaign.state === "paused" ? `<button type="button" class="primary-button" data-mc-state="running" data-id="${escapeAttr(campaign.id)}" ${ready && !page.busy ? "" : "disabled"}><i data-lucide="play"></i><span>${campaign.state === "draft" ? "Запустити кампанію" : "Продовжити кампанію"}</span></button>` : ""}
       ${campaign.state === "running" ? `<button type="button" data-mc-state="paused" data-id="${escapeAttr(campaign.id)}"><i data-lucide="pause"></i><span>Пауза</span></button>` : ""}
@@ -731,10 +988,10 @@ function reviewHtml(campaign) {
     ${planHtml()}
     <div class="mc-preview-block">
       <div class="mc-preview-head"><h3>Як листи прийдуть людині</h3>
-        ${page.people.length ? `<select data-mc-input="sample" aria-label="Одержувач для перегляду">${page.people.slice(0, 200).map((person) => `<option value="${escapeAttr(person.email)}" ${person.email === page.sampleEmail ? "selected" : ""}>${escapeHtml(person.name ? `${person.name} · ${person.email}` : person.email)}</option>`).join("")}</select>` : '<span class="mc-subtle">Додайте одержувачів — перегляд піде на першого; поки — на приклад.</span>'}
+        ${people().length ? `<select data-mc-input="sample" aria-label="Одержувач для перегляду">${people().slice(0, 200).map((person) => `<option value="${escapeAttr(person.email)}" ${person.email === sample.email ? "selected" : ""}>${escapeHtml(person.name ? `${person.name} · ${person.email}` : person.email)}</option>`).join("")}</select>` : '<span class="mc-subtle">Додайте одержувачів — перегляд піде на першого; поки — на приклад.</span>'}
         <button type="button" data-mc="preview-all"><i data-lucide="eye"></i><span>Показати</span></button>
       </div>
-      ${campaign.steps.map((step, index) => previewHtml(index, page.previews[index], sample)).join("")}
+      ${campaign.steps.map((step, index) => previewHtml(index, page.previews[step.templateId], sample)).join("")}
     </div>
   </section>`;
 }
@@ -762,16 +1019,16 @@ function holeWarning(preview) {
 }
 
 function previewHtml(index, preview, sample) {
-  if (!preview) return `<article class="mc-letter is-pending"><span class="mc-node-badge is-blue"><i data-lucide="mail"></i>Лист ${index + 1}</span><span class="mc-subtle">Натисніть «Показати».</span></article>`;
+  if (!preview) return `<article class="mc-letter is-pending"><span class="mc-node-badge is-blue"><i data-lucide="mail"></i>Лист ${index + 1}</span><span class="mc-subtle">${page.previewing || !peopleLoaded() && !page.peopleError ? "Читаю лист…" : "Натисніть «Показати»."}</span></article>`;
   if (!preview.ok && preview.draft) {
     return `<article class="mc-letter"><span class="mc-node-badge is-blue"><i data-lucide="mail"></i>Лист ${index + 1}</span>${holeWarning(preview)}
-      <dl class="mc-letter-head"><div><dt>Кому</dt><dd>${escapeHtml(sample?.email || sampleLead().email)}</dd></div><div><dt>Тема</dt><dd>${markedHtml(index ? `Re: ${preview.draft.subject}` : preview.draft.subject)}</dd></div></dl>
+      <dl class="mc-letter-head"><div><dt>Кому</dt><dd>${escapeHtml(sample.email)}</dd></div><div><dt>Тема</dt><dd>${markedHtml(index ? `Re: ${preview.draft.subject}` : preview.draft.subject)}</dd></div></dl>
       <pre>${markedHtml(preview.draft.body)}</pre></article>`;
   }
   if (!preview.ok) return `<article class="mc-letter"><span class="mc-node-badge is-blue"><i data-lucide="mail"></i>Лист ${index + 1}</span><p class="esp-notice is-bad">${escapeHtml(preview.error || "Цій людині лист не піде.")}</p></article>`;
   return `<article class="mc-letter">
     <span class="mc-node-badge is-blue"><i data-lucide="mail"></i>Лист ${index + 1}</span>
-    <dl class="mc-letter-head"><div><dt>Кому</dt><dd>${escapeHtml(sample?.email || sampleLead().email)}</dd></div><div><dt>Тема</dt><dd>${escapeHtml(index ? `Re: ${preview.subject}` : preview.subject)}</dd></div></dl>
+    <dl class="mc-letter-head"><div><dt>Кому</dt><dd>${escapeHtml(sample.email)}</dd></div><div><dt>Тема</dt><dd>${escapeHtml(index ? `Re: ${preview.subject}` : preview.subject)}</dd></div></dl>
     <pre>${escapeHtml(preview.text)}</pre>
     <small class="mc-subtle">${escapeHtml(preview.contentType || "text/plain")} · ${preview.bytes} байт · List-Unsubscribe: ${preview.listUnsubscribe ? "є" : "немає"} · нічого не надіслано</small>
   </article>`;
@@ -781,12 +1038,16 @@ function builderHtml(campaign) {
   const body = page.step === "recipients" ? recipientsHtml(campaign)
     : page.step === "sending" ? sendingHtml(campaign)
       : page.step === "review" ? reviewHtml(campaign) : sequenceHtml(campaign);
-  return `${stepperHtml(campaign)}${noticeHtml()}<div class="mc-builder-body">${body}</div>`;
+  return `${stepperHtml(campaign)}${errorHtml()}${noticeHtml()}<div class="mc-builder-body" data-key="${escapeAttr(`body-${campaign.id}-${page.step}`)}">${body}</div>`;
 }
 
 // ── редактор листа (скрін 08) ───────────────────────────────────────────────
 
 function openEditor({ index = null, templateId = null, library = false, ab = false } = {}) {
+  if (!page.known.templates) {
+    Object.assign(page, { notice: "Листи ще читаються — спробуйте за мить.", noticeTone: "" });
+    return renderCampaignsPage();
+  }
   const campaign = current();
   const id = templateId ?? (index !== null ? campaign?.steps[index]?.templateId : null);
   const template = id ? templateOf(id) : null;
@@ -794,12 +1055,15 @@ function openEditor({ index = null, templateId = null, library = false, ab = fal
   const position = index ?? campaign?.steps.length ?? 0;
   const followUp = !library && position > 0;
   page.editor = {
-    index, library, followUp, templateId: template?.id || null,
+    // Лист цієї кампанії й цього кроку: інший лист — інше вікно, набране між ними не переходить.
+    key: library ? `template|${template?.id || "new"}` : `letter|${campaign.id}|${position}`, campaignId: library ? null : campaign.id,
+    index, position, library, followUp, templateId: template?.id || null,
     name: template?.name || "",
     subject: template?.subject || "",
     body: template?.body || (ab ? "" : ""),
     menu: null, preview: null, notice: ab ? "A/B: впишіть у тему чи речення варіанти в дужках — {Варіант 1|Варіант 2}. Кожна людина отримає один; у «Параметрах відправки» — кому їх показувати." : "", tone: "", busy: false, lastField: "body"
   };
+  page.editor.saved = editorText(page.editor);
   renderCampaignsPage();
   window.setTimeout(() => rootEl()?.querySelector(ab || !template ? "[data-mc-editor=subject]" : "[data-mc-editor=body]")?.focus(), 0);
 }
@@ -807,8 +1071,7 @@ function openEditor({ index = null, templateId = null, library = false, ab = fal
 function editorHtml() {
   const editor = page.editor;
   if (!editor) return "";
-  const campaign = current();
-  const title = editor.library ? (editor.templateId ? "Шаблон листа" : "Новий шаблон") : `Лист ${editor.index === null ? (campaign?.steps.length || 0) + 1 : editor.index + 1}`;
+  const title = editor.library ? (editor.templateId ? "Шаблон листа" : "Новий шаблон") : `Лист ${editor.position + 1}`;
   const variables = page.variables;
   const menu = editor.menu === "variable" ? `<div class="mc-dropdown" role="menu">
       <button type="button" role="menuitem" data-mc-insert="{Варіант 1|Варіант 2}">Спінтакс — варіанти<code>{А|Б}</code></button>
@@ -824,8 +1087,8 @@ function editorHtml() {
       <span class="mc-dropdown-note">Посилання для відписки додається саме: заголовки List-Unsubscribe і List-Unsubscribe-Post (кнопка «Відписатися» в Gmail, одним кліком) і рядок під підписом з посиланням на домен пошти. Вставляти його в текст не треба.</span>
     </div>` : "";
   const preview = editor.preview;
-  return `<div class="mc-modal-backdrop" data-mc="editor-close"></div>
-    <section class="mc-modal mc-editor" role="dialog" aria-modal="true" aria-label="${escapeAttr(title)}">
+  return `<div class="mc-modal-backdrop" data-key="editor-backdrop" data-mc="editor-close"></div>
+    <section class="mc-modal mc-editor" data-key="${escapeAttr(editor.key)}" role="dialog" aria-modal="true" aria-label="${escapeAttr(title)}">
       <header><h2>${escapeHtml(title)}</h2><button type="button" class="icon-button" data-mc="editor-close" aria-label="Закрити"><i data-lucide="x"></i></button></header>
       ${editor.library ? `<input class="mc-editor-name" data-mc-editor="name" placeholder="Назва шаблону — бачите лише ви" value="${escapeAttr(editor.name)}" />` : ""}
       <div class="mc-editor-frame">
@@ -838,7 +1101,8 @@ function editorHtml() {
           <div class="mc-tool"><button type="button" data-mc-menu-tool="unsubscribe"><i data-lucide="mail-x"></i><span>Посилання для відписки</span></button>${editor.menu === "unsubscribe" ? menu : ""}</div>
           <span class="mc-plain" title="Лист іде однією частиною text/plain: без HTML, без пікселя відкриттів, без переписаних посилань"><i data-lucide="type"></i>Лише простий текст</span>
         </div>
-        <textarea data-mc-editor="body" placeholder="Напишіть або вставте текст листа. Форматування з Google Docs знімається при збереженні.">${escapeHtml(editor.body)}</textarea>
+        <textarea data-mc-editor="body" placeholder="Напишіть або вставте текст листа. Форматування з Google Docs знімається при збереженні.">
+${escapeHtml(editor.body)}</textarea>
       </div>
       ${editor.notice ? `<p class="esp-notice ${editor.tone}">${escapeHtml(editor.notice)}</p>` : ""}
       ${page.liveSend ? "" : '<p class="mc-subtle mc-test-note"><i data-lucide="lock"></i> «Надіслати тест собі» неактивна: справжню відправку ще не ввімкнено (ESP_LIVE_SEND, після приймання ESP 11). Поки — «Переглянути й перевірити»: лист такий, як піде.</p>'}
@@ -863,17 +1127,12 @@ function firstSubject() {
   return first ? templateOf(first.templateId)?.subject || "" : "";
 }
 
+/** Набране вже в стані (onInput); тут — лише тема, яку лист бере з першого. */
 function readEditor() {
-  const root = rootEl();
   const editor = page.editor;
-  if (!root || !editor) return;
-  for (const field of ["name", "subject", "body"]) {
-    const input = root.querySelector(`[data-mc-editor=${field}]`);
-    if (input) editor[field] = input.value;
-  }
   // Збережена тема наступного листа — тема першого: лист у треді все одно
   // піде з «Re: …» першого, а шаблон без теми не зберігається.
-  if (editor.followUp) editor.subject = firstSubject() || editor.subject || "Follow-up";
+  if (editor?.followUp) editor.subject = firstSubject() || editor.subject || "Follow-up";
 }
 
 function insertIntoEditor(text) {
@@ -883,7 +1142,7 @@ function insertIntoEditor(text) {
   const start = field.selectionStart ?? field.value.length;
   const end = field.selectionEnd ?? start;
   field.value = `${field.value.slice(0, start)}${text}${field.value.slice(end)}`;
-  readEditor();
+  editor[editor.lastField === "subject" ? "subject" : "body"] = field.value;
   editor.menu = null;
   renderCampaignsPage();
   const again = rootEl()?.querySelector(`[data-mc-editor=${editor.lastField === "subject" ? "subject" : "body"}]`);
@@ -896,53 +1155,83 @@ const REMOVED_LABEL = { html: "HTML-теги", styles: "стилі", nbsp: "не
 async function saveEditor({ asTemplate = false } = {}) {
   readEditor();
   const editor = page.editor;
-  const campaign = current();
+  if (!editor || editor.busy) return;
   editor.busy = true;
   renderCampaignsPage();
+  // Поки зберігається, можна писати далі: збереженим стає саме те, що пішло.
+  const { name: title, subject, body } = editor;
+  const sent = editorText(editor);
+  const keep = (saved) => {
+    // Читання, почате до цього запису, старого листа вже не поверне.
+    turn.next();
+    if (saved.templates) page.templates = saved.templates;
+    else page.templates = [...page.templates.filter((row) => row.id !== saved.template.id), saved.template];
+  };
   try {
     let saved;
     if (asTemplate) {
-      const name = window.prompt("Назва шаблону:", editor.subject.slice(0, 60));
+      const name = window.prompt("Назва шаблону:", subject.slice(0, 60));
       if (!name?.trim()) { editor.busy = false; renderCampaignsPage(); return; }
-      saved = await api("/api/esp/templates", { method: "POST", body: JSON.stringify({ name, subject: editor.subject, body: editor.body }) });
+      page.wrote = true;
+      saved = await api("/api/esp/templates", { method: "POST", body: JSON.stringify({ name, subject, body }) });
+      keep(saved);
       editor.notice = `Збережено в бібліотеку як «${saved.template.name}».`;
     } else if (editor.library) {
-      saved = await api("/api/esp/templates", { method: editor.templateId ? "PATCH" : "POST", body: JSON.stringify({ id: editor.templateId, name: editor.name || editor.subject, subject: editor.subject, body: editor.body }) });
+      page.wrote = true;
+      saved = await api("/api/esp/templates", { method: editor.templateId ? "PATCH" : "POST", body: JSON.stringify({ id: editor.templateId, name: title || subject, subject, body }) });
+      keep(saved);
       editor.templateId = saved.template.id;
+      editor.saved = sent;
       editor.notice = "Шаблон збережено.";
     } else {
-      const own = editor.templateId && templateOf(editor.templateId)?.campaignId === campaign.id;
+      const id = editor.campaignId;
+      const campaign = byId(id);
+      if (!campaign) throw new Error("Цієї кампанії вже нема. Текст можна зберегти як шаблон.");
+      const own = editor.templateId && templateOf(editor.templateId)?.campaignId === id;
+      page.wrote = true;
       saved = await api("/api/esp/templates", {
         method: own ? "PATCH" : "POST",
-        body: JSON.stringify({ id: own ? editor.templateId : undefined, name: `${campaign.name} — лист ${(editor.index ?? campaign.steps.length) + 1}`, subject: editor.subject, body: editor.body, campaignId: campaign.id })
+        body: JSON.stringify({ id: own ? editor.templateId : undefined, name: `${campaign.name} — лист ${(editor.index ?? campaign.steps.length) + 1}`, subject, body, campaignId: id })
       });
-      if (!own) {
-        // Новий лист — або копія шаблону з бібліотеки: у крок іде власний лист кампанії.
-        const steps = campaign.steps.map((step) => ({ ...step }));
-        if (editor.index === null) steps.push({ templateId: saved.template.id, delayDays: editor.delay ?? (steps.length ? 3 : 0) });
-        else steps[editor.index].templateId = saved.template.id;
-        await saveCampaign({ steps });
-        if (editor.index === null) editor.index = steps.length - 1;
-      }
+      keep(saved);
+      // Уже записаний лист при повторі правиться, а не створюється вдруге.
       editor.templateId = saved.template.id;
+      if (!own || editor.unlinked) {
+        // Новий лист — або копія шаблону з бібліотеки: у крок іде власний лист кампанії.
+        editor.unlinked = true;
+        await saveSteps(id, (steps) => {
+          const next = steps.map((step) => ({ ...step }));
+          if (editor.index === null) next.push({ templateId: saved.template.id, delayDays: editor.delay ?? (next.length ? 3 : 0) });
+          else next[editor.index].templateId = saved.template.id;
+          return next;
+        });
+        editor.unlinked = false;
+        if (editor.index === null) editor.index = byId(id).steps.length - 1;
+      }
+      editor.saved = sent;
       editor.notice = "Збережено.";
     }
     const removed = (saved.removed || []).map((key) => REMOVED_LABEL[key] || key);
     if (removed.length) editor.notice += ` Прибрано: ${removed.join(", ")} — у листі лише простий текст.`;
     editor.tone = "is-ok";
     page.previews = {};
+    page.previewKey = "";
     editor.busy = false;
+    renderCampaignsPage();
     await loadCampaignsPage();
   } catch (error) {
     editor.notice = error.message || "Не вдалося зберегти.";
     editor.tone = "is-bad";
     editor.busy = false;
+    // Вікно вже закрили — про збій каже сторінка.
+    if (page.editor !== editor) Object.assign(page, { notice: `Лист не збережено: ${editor.notice}`, noticeTone: "is-bad" });
     renderCampaignsPage();
+    void loadCampaignsPage();
   }
 }
 
 function sampleLead() {
-  const person = page.people.find((row) => row.email === page.sampleEmail) || page.people[0];
+  const person = people().find((row) => row.email === page.sampleEmail) || people()[0];
   return person ? { email: person.email, name: person.name, company: person.company, country: person.country } : { email: "olena@northwind.co.uk", name: "Olena Hrytsenko", company: "Northwind", country: "United Kingdom" };
 }
 
@@ -953,6 +1242,7 @@ function sampleMailbox() {
 async function previewEditor() {
   readEditor();
   const editor = page.editor;
+  if (!editor || editor.busy) return;
   const lead = sampleLead();
   try {
     const answer = await api("/api/esp/preview", { method: "POST", body: JSON.stringify({ subject: editor.subject, body: editor.body, lead, mailbox: sampleMailbox(), campaignId: current()?.id || null }) });
@@ -970,6 +1260,7 @@ function myEmail() {
 async function sendTest() {
   readEditor();
   const editor = page.editor;
+  if (!editor || editor.busy) return;
   editor.busy = true;
   renderCampaignsPage();
   try {
@@ -984,35 +1275,61 @@ async function sendTest() {
   renderCampaignsPage();
 }
 
+/** З чого складено перегляд: змінилось щось одне — листи читаються знову. */
+function previewKeyOf(campaign) {
+  return JSON.stringify([campaign.id, sampleLead(), sampleMailbox(), campaign.signature || null, campaign.steps.map((step) => [step.templateId, templateOf(step.templateId)?.subject, templateOf(step.templateId)?.body])]);
+}
+
+/** Листи одній людині — разом; кожен стає на своє місце, щойно прийшов. Крок не міняється. */
 async function previewAll() {
   const campaign = current();
+  if (!campaign) return;
+  const mine = previewTurn.next();
   const lead = sampleLead();
-  page.previews = {};
-  for (const [index, step] of campaign.steps.entries()) {
-    page.previews[index] = await api("/api/esp/preview", { method: "POST", body: JSON.stringify({ templateId: step.templateId, lead, mailbox: sampleMailbox(), campaignId: current()?.id || null }) })
-      .catch((error) => ({ ok: false, error: error.message }));
-  }
-  page.step = "review";
-  writeRoute();
+  const mailbox = sampleMailbox();
+  page.previewKey = previewKeyOf(campaign);
+  // Інша людина — чужих листів під її ім'ям не лишаємо.
+  if (page.previewLead !== lead.email) page.previews = {};
+  page.previewLead = lead.email;
+  page.previewing = true;
   renderCampaignsPage();
+  await Promise.all(campaign.steps.map(async (step) => {
+    const answer = await api("/api/esp/preview", { method: "POST", body: JSON.stringify({ templateId: step.templateId, lead, mailbox, campaignId: campaign.id }) })
+      .catch((error) => ({ ok: false, error: error.message }));
+    if (!previewTurn.is(mine)) return;
+    page.previews[step.templateId] = answer;
+    drawSoon();
+  }));
+  if (!previewTurn.is(mine)) return;
+  page.previewing = false;
+  drawSoon();
+}
+
+/** Те, що крок читає сам, — раз на відкриття; після збою наступне читання лише по «Повторити». */
+function readForStep(campaign) {
+  if (page.step === "recipients" && campaign.state !== "done" && !page.pick.foldersAsked) void loadPickFolders();
+  // «Перевірка» одразу показує листи першому одержувачу — не по кнопці.
+  const ready = peopleLoaded() && page.known.templates && (campaign.senders.length > 0 || page.known.limits);
+  if (page.step === "review" && campaign.steps.length && ready && page.previewKey !== previewKeyOf(campaign)) void previewAll();
 }
 
 // ── малювання ────────────────────────────────────────────────────────────────
 
 export function renderCampaignsPage() {
+  window.clearTimeout(drawTimer);
+  drawTimer = null;
   const root = rootEl();
   if (!root) return;
-  if (!page.ready) { root.innerHTML = '<div class="empty-state">Читаємо кампанії...</div>'; return; }
-  if (page.error) { root.innerHTML = `<div class="empty-state">${escapeHtml(page.error)}</div>`; return; }
-  const campaign = current();
-  root.innerHTML = `${campaign ? builderHtml(campaign) : listHtml()}${chooserHtml()}${editorHtml()}`;
-  // «Перевірка» одразу показує листи першому одержувачу — не по кнопці.
-  if (campaign && page.step === "review" && campaign.steps.length && !Object.keys(page.previews).length && !page.previewing) {
-    page.previewing = true;
-    void previewAll().finally(() => { page.previewing = false; });
+  if (page.denied) {
+    page.editor = null;
+    return patchHtml(root, `<div class="empty-state">${escapeHtml(page.error)}</div>`);
   }
+  const campaign = current();
+  const main = campaign ? builderHtml(campaign) : page.openId && !page.known.campaigns ? builderFrameHtml() : listHtml();
+  patchHtml(root, `${main}${chooserHtml()}${editorHtml()}`);
   root.classList.toggle("is-builder", Boolean(campaign));
   refreshIcons(root);
+  if (campaign) readForStep(campaign);
 }
 
 function exportCsv() {
@@ -1031,9 +1348,16 @@ function exportCsv() {
 
 async function changeState(id, state) {
   const campaign = byId(id);
+  // Лише та кампанія, що на екрані.
+  if (!campaign || (page.openId && page.openId !== id)) return;
   if (state === "done" && !window.confirm(`Завершити «${campaign?.name}»? Ті, хто ще в ланцюжку, більше нічого з неї не отримають.`)) return;
   page.menuFor = null;
-  await act(() => api("/api/esp/campaigns/state", { method: "POST", body: JSON.stringify({ id, state }) }),
+  await act(async () => {
+    await api("/api/esp/campaigns/state", { method: "POST", body: JSON.stringify({ id, state }) });
+    // Кнопка міняється одразу: другий клік не запускає вдруге.
+    const now = byId(id);
+    if (now) now.state = state;
+  },
     { success: { running: "Кампанію запущено: ланцюжок братиме її людей у вікна відправки.", paused: "Кампанію поставлено на паузу.", done: "Кампанію завершено." }[state] });
 }
 
@@ -1042,7 +1366,10 @@ async function deleteCampaigns(ids) {
   if (!window.confirm(`Видалити ${ids.length === 1 ? "кампанію" : `${ids.length} кампанії`} ${names}? Разом з людьми й листами цієї кампанії. Відмінити не можна.`)) return;
   page.menuFor = null;
   await act(async () => {
-    for (const id of ids) await api(`/api/esp/campaigns?id=${encodeURIComponent(id)}`, { method: "DELETE" });
+    for (const id of ids) {
+      await api(`/api/esp/campaigns?id=${encodeURIComponent(id)}`, { method: "DELETE" });
+      page.campaigns = page.campaigns.filter((campaign) => campaign.id !== id);
+    }
     ids.forEach((id) => page.selected.delete(id));
   }, { success: ids.length === 1 ? "Кампанію видалено." : `Видалено кампаній: ${ids.length}.` });
 }
@@ -1051,12 +1378,17 @@ async function archiveCampaigns(ids, archived) {
   page.menuFor = null;
   await act(async () => {
     for (const id of ids) await api("/api/esp/campaigns/archive", { method: "POST", body: JSON.stringify({ id, archived }) });
+    ids.forEach((id) => { const campaign = byId(id); if (campaign) campaign.archived = archived; });
     ids.forEach((id) => page.selected.delete(id));
   }, { success: archived ? `В архіві: ${ids.length}. Папка «Архів» зліва.` : "Повернуто з архіву." });
 }
 
 async function copyCampaign(id) {
   const source = byId(id);
+  if (!page.known.templates) {
+    Object.assign(page, { notice: "Листи ще читаються — спробуйте за мить.", noticeTone: "", menuFor: null, chooser: null });
+    return renderCampaignsPage();
+  }
   const letters = source.steps.map((step) => templateOf(step.templateId)).filter(Boolean);
   await createCampaign({ name: `${source.name} (копія)`, letters, steps: source.steps, senders: source.senders, spinMode: source.spinMode, signature: source.signature || null, zone: source.zone || "" });
 }
@@ -1064,14 +1396,21 @@ async function copyCampaign(id) {
 async function removeLetter(index) {
   const campaign = current();
   if (!window.confirm(`Прибрати лист ${index + 1} з ланцюжка?`)) return;
-  const steps = campaign.steps.filter((_, at) => at !== index).map((step, at) => ({ ...step, delayDays: at ? step.delayDays : 0 }));
-  await act(() => saveCampaign({ steps }), { success: "Лист прибрано." });
+  await act(() => saveSteps(campaign.id, (steps) => steps.filter((_, at) => at !== index).map((step, at) => ({ ...step, delayDays: at ? step.delayDays : 0 }))), { success: "Лист прибрано." });
 }
 
 async function setDelay(index, value) {
   const campaign = current();
-  const steps = campaign.steps.map((step, at) => (at === index ? { ...step, delayDays: Math.max(0, Math.min(30, Number(value) || 0)) } : step));
-  await act(() => saveCampaign({ steps }), { success: `Затримку перед листом ${index + 1} збережено.` });
+  const delays = draftOf(campaign.id).delays;
+  const days = Math.max(0, Math.min(30, Number(value) || 0));
+  delays[index] = days;
+  await act(async () => {
+    try {
+      await saveSteps(campaign.id, (steps) => steps.map((step, at) => (at === index ? { ...step, delayDays: days } : step)));
+    } finally {
+      if (delays[index] === days) delete delays[index];
+    }
+  }, { success: `Затримку перед листом ${index + 1} збережено.` });
 }
 
 function onClick(event) {
@@ -1099,17 +1438,17 @@ function onClick(event) {
   }
   if (button.dataset.mcMenu) { page.menuFor = page.menuFor === button.dataset.mcMenu ? null : button.dataset.mcMenu; return renderCampaignsPage(); }
   if (button.dataset.mcOpen) {
-    page.openId = button.dataset.mcOpen;
-    page.step = byId(page.openId)?.state === "draft" ? "sequence" : "review";
-    page.menuFor = null; page.peopleResult = null; page.plan = null; page.previews = {}; page.notice = "";
+    if (!mayLeave()) return undefined;
+    enter(button.dataset.mcOpen, byId(button.dataset.mcOpen)?.state === "draft" ? "sequence" : "review");
     writeRoute();
+    renderCampaignsPage();
     return loadCampaignsPage();
   }
   if (button.dataset.mcState) return changeState(button.dataset.id, button.dataset.mcState);
   if (button.dataset.mcCopy) return copyCampaign(button.dataset.mcCopy);
   if (button.dataset.mcDelete) return deleteCampaigns([button.dataset.mcDelete]);
   if (button.dataset.mcArchive) return archiveCampaigns([button.dataset.id], button.dataset.mcArchive === "1");
-  if (button.dataset.mcStep) { readEditor(); page.step = button.dataset.mcStep; page.notice = ""; writeRoute(); return renderCampaignsPage(); }
+  if (button.dataset.mcStep) return goStep(button.dataset.mcStep);
   if (button.dataset.mcEdit !== undefined) return openEditor({ index: Number(button.dataset.mcEdit) });
   if (button.dataset.mcAb !== undefined) return openEditor({ index: Number(button.dataset.mcAb), ab: true });
   if (button.dataset.mcRemove !== undefined) return removeLetter(Number(button.dataset.mcRemove));
@@ -1143,8 +1482,8 @@ function onClick(event) {
     case "chooser-back": page.chooser = { mode: "choose" }; return renderCampaignsPage();
     case "chooser-scratch": return createCampaign();
     case "export": return exportCsv();
-    case "bulk-delete": return deleteCampaigns(page.campaigns.filter((campaign) => page.selected.has(campaign.id) && deletable(campaign)).map((campaign) => campaign.id));
-    case "bulk-archive": return archiveCampaigns(page.campaigns.filter((campaign) => page.selected.has(campaign.id) && !campaign.archived && campaign.state !== "running").map((campaign) => campaign.id), true);
+    case "bulk-delete": return deleteCampaigns(chosenCampaigns().filter(deletable).map((campaign) => campaign.id));
+    case "bulk-archive": return archiveCampaigns(chosenCampaigns().filter((campaign) => !campaign.archived && campaign.state !== "running").map((campaign) => campaign.id), true);
     case "bulk-clear": page.selected.clear(); return renderCampaignsPage();
     case "add-mailbox": return openAddMailbox();
     case "halt-on": {
@@ -1164,25 +1503,33 @@ function onClick(event) {
       return renderCampaignsPage();
     }
     case "back":
-      page.openId = null; page.editor = null; page.notice = "";
+      if (!mayLeave()) return undefined;
+      enter(null);
       writeRoute();
+      renderCampaignsPage();
       return loadCampaignsPage();
     case "add-letter":
       openEditor({});
-      page.editor.delay = button.dataset.delay ? 3 : (current()?.steps.length ? 3 : 0);
+      if (page.editor) page.editor.delay = button.dataset.delay ? 3 : (current()?.steps.length ? 3 : 0);
       return undefined;
     case "template-new": return openEditor({ library: true });
     case "editor-close":
       if (target.closest(".mc-editor") && !target.closest("[data-mc=editor-close]")) return undefined;
-      page.editor = null;
-      return renderCampaignsPage();
+      return closeEditor();
     case "editor-save": return saveEditor();
     case "editor-save-template": return saveEditor({ asTemplate: true });
     case "editor-preview": return previewEditor();
     case "editor-test": return sendTest();
-    case "preview-all": return previewAll();
-    case "plan":
-      return act(async () => { page.plan = await api("/api/esp/campaigns/plan").catch((error) => ({ error: error.message })); }, { reload: false });
+    case "preview-all": return page.step === "review" ? previewAll() : goStep("review");
+    case "retry": return loadCampaignsPage();
+    case "folders-retry": return loadPickFolders();
+    case "plan": {
+      const id = page.openId;
+      return act(async () => {
+        const plan = await api("/api/esp/campaigns/plan").catch((error) => ({ error: error.message }));
+        if (page.openId === id) page.plan = plan;
+      }, { reload: false });
+    }
     default: return undefined;
   }
 }
@@ -1196,30 +1543,32 @@ function onInput(event) {
     const button = rootEl()?.querySelector("[data-mc-pick-submit]");
     const total = pickTotal();
     if (button) {
-      button.disabled = page.busy || !total;
+      button.disabled = Boolean(page.busy || page.pick.loading || !total);
       button.querySelector("span").textContent = `Додати в кампанію${total ? ` (${total})` : ""}`;
     }
     return undefined;
   }
   if (input.dataset.mcInput === "search") {
     page.search = input.value;
-    const caret = input.selectionStart;
-    renderCampaignsPage();
-    const again = rootEl()?.querySelector("[data-mc-input=search]");
-    again?.focus();
-    again?.setSelectionRange(caret, caret);
+    return renderCampaignsPage();
   }
-  if (input.dataset.mcInput === "people") page.peopleText = input.value;
+  // Кожна літера — одразу в стані свого листа й своєї кампанії.
+  if (input.dataset.mcEditor && page.editor) { page.editor[input.dataset.mcEditor] = input.value; return undefined; }
+  if (input.dataset.mcInput === "people" && page.openId) draftOf(page.openId).peopleText = input.value;
+  if (input.dataset.mcInput === "name" && page.openId) draftOf(page.openId).name = input.value;
+  keepForm(input);
+  return undefined;
 }
 
 async function onChange(event) {
   const input = event.target;
+  keepForm(input);
   if (input.dataset.mcPickSplit) {
     if (input.checked) page.pick.split.add(input.dataset.mcPickSplit); else page.pick.split.delete(input.dataset.mcPickSplit);
     return undefined;
   }
   if (input.dataset.mcInput === "pick-folder") {
-    Object.assign(page.pick, { folder: input.value, quotas: {} });
+    Object.assign(page.pick, { folder: input.value, quotas: {}, providers: null });
     return loadPickProviders();
   }
   if (input.dataset.mcSelect) {
@@ -1231,9 +1580,16 @@ async function onChange(event) {
     return undefined;
   }
   if (input.dataset.mcInput === "name") {
-    const name = input.value.trim();
-    if (!name || name === current()?.name) return undefined;
-    return act(() => saveCampaign({ name }), { success: "Назву збережено." });
+    const campaign = current();
+    if (!campaign) return undefined;
+    const draft = draftOf(campaign.id);
+    const typed = input.value;
+    const name = typed.trim();
+    if (!name || name === campaign.name) { draft.name = null; input.value = campaign.name; return undefined; }
+    return act(async () => {
+      await saveCampaign(campaign.id, { name });
+      if (draft.name === typed) draft.name = null;
+    }, { success: "Назву збережено." });
   }
   if (input.dataset.mcSenderTag !== undefined) {
     // Без перемальовування: позначки, ще не збережені, лишаються як є.
@@ -1248,9 +1604,12 @@ async function onChange(event) {
     return undefined;
   }
   if (input.dataset.mcDelay !== undefined) return setDelay(Number(input.dataset.mcDelay), input.value);
-  if (input.dataset.mcInput === "sample") { page.sampleEmail = input.value; return previewAll(); }
+  if (input.dataset.mcInput === "sample") { page.sampleEmail = input.value; return renderCampaignsPage(); }
   if (input.dataset.mcInput === "people-file" && input.files?.[0]) {
-    page.peopleText = await input.files[0].text();
+    const draft = draftOf(page.openId);
+    draft.peopleText = await input.files[0].text();
+    // Той самий файл можна вибрати ще раз.
+    input.value = "";
     return renderCampaignsPage();
   }
   return undefined;
@@ -1261,38 +1620,57 @@ async function onSubmit(event) {
   if (!form) return;
   event.preventDefault();
   const campaign = current();
+  // Enter у полі надсилає форму й тоді, коли кнопку вимкнено.
+  if (!campaign || page.busy) return;
+  const draft = draftOf(campaign.id);
   if (form.dataset.mcForm === "pick") {
     const quotas = { ...page.pick.quotas };
-    if (!page.pick.folder || !pickTotal()) return;
+    if (!page.pick.folder || page.pick.loading || !pickTotal()) return;
+    const others = new Set(splitCampaigns().map((row) => row.id));
+    const split = [...page.pick.split].filter((id) => others.has(id));
+    const here = () => page.openId === campaign.id;
     await act(async () => {
       try {
-        page.peopleResult = await api("/api/esp/campaigns/leads-by-provider", { method: "POST", body: JSON.stringify({ id: campaign.id, campaigns: [...page.pick.split], folder: page.pick.folder, quotas }) });
+        const result = await api("/api/esp/campaigns/leads-by-provider", { method: "POST", body: JSON.stringify({ id: campaign.id, campaigns: split, folder: page.pick.folder, quotas }) });
+        if (here()) page.peopleResult = result;
       } catch (error) {
-        if (error.payload?.short) page.peopleResult = { added: 0, skipped: [], waiting: [], rejected: [], short: error.payload.short };
+        if (error.payload?.short && here()) page.peopleResult = { added: 0, skipped: [], waiting: [], rejected: [], short: error.payload.short };
         throw error;
       }
-      page.pick.quotas = {};
+      if (here()) page.pick.quotas = {};
     }, { success: "" });
-    return loadPickProviders();
+    return here() ? loadPickProviders() : undefined;
   }
   if (form.dataset.mcForm === "people") {
     const text = form.querySelector("[data-mc-input=people]").value;
     if (!text.trim()) return;
     return act(async () => {
-      page.peopleResult = await api("/api/esp/campaigns/leads", { method: "POST", body: JSON.stringify({ id: campaign.id, text }) });
-      page.peopleText = "";
+      const result = await api("/api/esp/campaigns/leads", { method: "POST", body: JSON.stringify({ id: campaign.id, text }) });
+      if (page.openId === campaign.id) page.peopleResult = result;
+      if (draft.peopleText === text) draft.peopleText = "";
     }, { success: "" });
   }
   if (form.dataset.mcForm === "sending") {
+    // Без списку пошт форма порожня: збереження стерло б обрані.
+    if (!page.limits) return;
+    const sent = sendingOf(form, campaign);
     const data = new FormData(form);
     const senders = data.getAll("sender");
     const spinMode = data.get("spinMode");
     const zone = data.get("zone");
-    return act(() => saveCampaign({ senders, ...(spinMode && !started() ? { spinMode } : {}), ...(zone !== null ? { zone } : {}) }), { success: "Параметри відправки збережено." });
+    const patch = { senders, ...(spinMode && peopleLoaded() && !started() ? { spinMode } : {}), ...(zone !== null ? { zone } : {}) };
+    return act(async () => {
+      await saveCampaign(campaign.id, patch);
+      if (same(draft.sending, sent)) draft.sending = null;
+    }, { success: "Параметри відправки збережено." });
   }
   if (form.dataset.mcForm === "campaign-signature") {
     const data = Object.fromEntries(new FormData(form).entries());
-    return act(() => saveCampaign({ signature: String(data.company || "").trim() ? data : null }), { success: String(data.company || "").trim() ? "Підпис кампанії збережено." : "Підпис кампанії прибрано — без компанії її не запустити." });
+    const sent = signatureFrom(data);
+    return act(async () => {
+      await saveCampaign(campaign.id, { signature: String(data.company || "").trim() ? data : null });
+      if (same(draft.signature, sent)) draft.signature = null;
+    }, { success: String(data.company || "").trim() ? "Підпис кампанії збережено." : "Підпис кампанії прибрано — без компанії її не запустити." });
   }
   return undefined;
 }
@@ -1321,5 +1699,7 @@ root?.addEventListener("focusin", (event) => {
 });
 document.addEventListener("keydown", (event) => {
   if (event.key !== "Escape" || !rootEl()?.offsetParent) return;
-  if (page.editor) { page.editor = null; renderCampaignsPage(); } else if (page.chooser) { page.chooser = null; renderCampaignsPage(); }
+  if (page.editor) closeEditor(); else if (page.chooser) { page.chooser = null; renderCampaignsPage(); }
 });
+// Закрити чи оновити вкладку з незбереженим — браузер перепитає сам.
+window.addEventListener("beforeunload", (event) => { if (unsaved().length) event.preventDefault(); });
