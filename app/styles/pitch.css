@@ -142,8 +142,11 @@
 .pitch-card {
   min-width: 0;
   padding: 0;
-  overflow: hidden;
+  /* clip, а не hidden: кути обрізані так само, але шапка редактора лишається липкою. */
+  overflow: clip;
 }
+
+.pitch-card > .pitch-empty { padding: 18px 20px; }
 
 .pitch-head {
   display: grid;
@@ -203,6 +206,16 @@
 }
 
 .pitch-notice.is-error { background: color-mix(in srgb, var(--red) 12%, transparent); color: var(--red); }
+
+/* Не вдалося оновити: над усією сторінкою, показане лишається. */
+.pitch-notice.pitch-stale {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin: 0;
+}
 
 .pitch-rows {
   display: grid;
@@ -378,7 +391,15 @@
 
 .pitch-editor label { display: grid; gap: 6px; }
 
+/* «Зберегти» видно під час правки всієї форми. */
 .pitch-editor-head {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  margin: -18px -20px 0;
+  padding: 12px 20px;
+  border-bottom: 1px solid var(--line);
+  background: var(--surface-pop);
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -387,7 +408,9 @@
 }
 
 .pitch-editor-head h2 { margin: 0; }
-.pitch-editor .pitch-notice { margin: 0; }
+.pitch-editor .pitch-notice { flex: 1 1 100%; margin: 0; }
+/* Поле, до якого переходять клавішею або через помилку, не ховається під липкою шапкою. */
+.pitch-editor :is(input, textarea, select, button) { scroll-margin-top: 90px; }
 
 .pitch-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 
@@ -443,6 +466,7 @@
   .pitch-head { padding: 14px; }
   .pitch-notice { margin: 10px 14px 0; }
   .pitch-editor { padding: 14px; }
+  .pitch-editor-head { margin: -14px -14px 0; padding: 10px 14px; }
   .pitch-grid,
   .pitch-inline-form,
   .pitch-update-form,

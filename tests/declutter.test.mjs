@@ -25,8 +25,8 @@ test("Вхідні: без дублю заголовка й пігулки не�
 
 test("Смисли: форми додавання — за кнопками «+ Посилання / + Файл / + Апдейт»", () => {
   const pitch = read("screens/pitch.js");
-  assert.match(pitch, /data-form="link" hidden/);
-  assert.match(pitch, /data-form="update" hidden/);
+  assert.match(pitch, /data-form="link"[^>]* hidden/);
+  assert.match(pitch, /data-form="update"[^>]* hidden/);
   assert.match(pitch, /if \(act === "reveal"\)/);
 });
 

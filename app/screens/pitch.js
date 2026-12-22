@@ -12,9 +12,10 @@
 // Адреса «…/#pitch/<id продукту>» відкриває одразу потрібну картку — щоб
 // скинути колезі.
 
-import { api, escapeAttr, escapeHtml, onScreen, refreshIcons } from "../core.js";
+import { onCacheReset } from "../cache.js";
+import { answerTurn, api, escapeAttr, escapeHtml, onScreen, patchHtml, refreshIcons } from "../core.js";
 
-onScreen("pitch", { open: () => void openPitch(), warm: () => ["/api/pitch"] });
+onScreen("pitch", { open: () => void openPitch(), fresh: () => void refresh(), warm: () => ["/api/pitch"] });
 
 const root = () => document.getElementById("pitchRoot");
 const INTRO_FOLD_KEY = "outbound:pitch-intro-folded";
@@ -23,30 +24,71 @@ const TONE_LABEL = { priority: "Акцент", low: "Спокійний", except
 let book = null;
 let selectedId = "";
 let editing = false;
+let edited = null; // продукт, чия форма відкрита: вона лишається, навіть якщо у свіжих даних його вже нема
 let editingIntro = false;
 let reading = false; // на вузькому екрані: показана картка, а не список
 let notice = { kind: "", text: "" };
 let loadError = "";
+let wrote = false; // після нашого запису фонова відповідь могла бути прочитана ще до нього
+const turn = answerTurn();
+
+// Набране у формах «+ Посилання», «+ Апдейт», «+ Продукт»: малювання бере його звідси, тож ні свіжі
+// дані, ні сусідня дія його не стирають. Ключ — вид форми й продукт: чуже в картку не потрапить.
+const drafts = new Map();
+const draftOf = (key) => drafts.get(key) || {};
+
+// Увійшов хтось інший: ні чужої книги, ні чужих чернеток.
+onCacheReset(() => {
+  turn.next();
+  book = null;
+  edited = null;
+  selectedId = "";
+  editing = editingIntro = reading = wrote = false;
+  loadError = "";
+  setNotice("", "");
+  drafts.clear();
+  const host = root();
+  if (host) host.innerHTML = "";
+});
 
 async function openPitch() {
   const fromHash = window.location.hash.replace(/^#/, "").split("/");
-  if (fromHash[0] === "pitch" && fromHash[1]) {
+  if (fromHash[0] === "pitch" && fromHash[1] && !editing) {
     selectedId = decodeURIComponent(fromHash[1]);
     reading = true;
   }
-  if (!book) drawShell("Завантажую смисли…");
+  if (!book) draw();
+  await load();
+}
+
+/** Прийшла свіжа відповідь: міняється лише те, що інше; вибір, форми й прокрутка на місці. */
+async function refresh() {
+  const stale = !wrote;
+  wrote = false;
+  await load(stale);
+}
+
+async function load(stale = true) {
+  const mine = turn.next();
   try {
-    book = await api("/api/pitch", { stale: true });
+    const answer = await api("/api/pitch", stale ? { stale: true } : {});
+    if (!turn.is(mine)) return;
+    book = answer;
     loadError = "";
   } catch (error) {
-    if (error?.name === "AbortError") return;
+    if (error?.name === "AbortError" || !turn.is(mine)) return;
     loadError = error.message || "Не вдалося завантажити смисли.";
   }
   draw();
 }
 
-function drawShell(text) {
-  root().innerHTML = `<div class="empty-state">${escapeHtml(text)}</div>`;
+/** Відповідь на запис — найновіша книга: читання, почате раніше, її вже не замінить. */
+function takeBook(result) {
+  if (!result.book) return;
+  turn.next();
+  wrote = true;
+  book = result.book;
+  loadError = "";
 }
 
 /* ── формат ─────────────────────────────────────────────────────────────── */
@@ -119,10 +161,22 @@ function draw() {
     host.innerHTML = `<div class="empty-state pitch-error">${escapeHtml(loadError)} <button type="button" data-act="reload">Спробувати ще раз</button></div>`;
     return;
   }
-  if (!book) return;
-  const product = current();
+  if (!book) {
+    patchHtml(host, `
+    <div class="pitch-layout${reading ? " is-reading" : ""}">
+      <aside class="panel pitch-side" aria-label="Продукти">
+        <div class="pitch-side-head"><h2>Продукти</h2></div>
+        <nav class="pitch-list"><p class="pitch-empty">Завантажую…</p></nav>
+      </aside>
+      <article class="panel pitch-card" aria-live="polite"><p class="pitch-empty">Завантажую смисли…</p></article>
+    </div>`);
+    return;
+  }
+  const product = editing && edited ? edited : current();
   if (product) selectedId = product.id;
-  host.innerHTML = `
+  const adding = draftOf("new-product");
+  patchHtml(host, `
+    ${loadError ? `<p class="pitch-notice is-error pitch-stale" data-key="stale" role="status"><span>Не вдалося оновити, показано прочитане раніше.</span> <button type="button" data-act="reload">Повторити</button></p>` : ""}
     ${drawIntro()}
     <div class="pitch-layout${reading ? " is-reading" : ""}">
       <aside class="panel pitch-side" aria-label="Продукти">
@@ -130,9 +184,9 @@ function draw() {
           <h2>Продукти</h2>
           ${book.canEdit ? `<button type="button" class="primary-button pitch-add" data-act="new-product"><i data-lucide="plus"></i><span>Продукт</span></button>` : ""}
         </div>
-        ${book.canEdit ? `<form class="pitch-new" data-form="new-product" hidden><input name="name" maxlength="120" placeholder="Назва нового продукту" required /><button type="submit" class="primary-button">Створити</button><button type="button" data-act="cancel-new">Скасувати</button></form>` : ""}
+        ${book.canEdit ? `<form class="pitch-new" data-draft="new-product" data-form="new-product"${adding.open ? "" : " hidden"}><input name="name" maxlength="120" placeholder="Назва нового продукту" required value="${escapeAttr(adding.name || "")}" /><button type="submit" class="primary-button">Створити</button><button type="button" data-act="cancel-new">Скасувати</button></form>` : ""}
         <nav class="pitch-list">${visibleProducts().map((item, index) => `
-          <button type="button" class="pitch-list-item${item.id === selectedId ? " active" : ""}" data-act="select" data-id="${escapeAttr(item.id)}">
+          <button type="button" class="pitch-list-item${item.id === selectedId ? " active" : ""}" data-key="${escapeAttr(item.id)}" data-act="select" data-id="${escapeAttr(item.id)}">
             <span class="pitch-list-name">${index + 1} · ${escapeHtml(item.name)}</span>
             <span class="pitch-list-meta">${item.badgeLabel ? `<span class="pitch-badge tone-${escapeAttr(item.badgeTone)}">${escapeHtml(item.badgeLabel)}</span>` : ""}<span>оновл. ${escapeHtml(date(item.updatedAt))}</span></span>
           </button>`).join("") || `<p class="pitch-empty">Продуктів ще немає.</p>`}
@@ -141,15 +195,16 @@ function draw() {
       <article class="panel pitch-card" aria-live="polite">
         ${product ? (editing ? drawEditor(product) : drawCard(product)) : `<p class="pitch-empty">Оберіть продукт ліворуч.</p>`}
       </article>
-    </div>`;
+    </div>`);
   refreshIcons(host);
 }
 
 function drawIntro() {
   if (!book.intro && !book.canEdit) return "";
+  // Відкриту форму вступу й редактор картки малювання не чіпає (data-patch-skip): у них набране.
   if (editingIntro) {
     return `<section class="panel pitch-intro">
-      <form class="pitch-intro-form" data-form="intro">
+      <form class="pitch-intro-form" data-form="intro" data-key="intro-form" data-patch-skip>
         <label><span>Як користуватись смислами</span><textarea name="text" rows="6" maxlength="4000">${escapeHtml(book.intro)}</textarea></label>
         <p class="pitch-hint">«- » на початку рядка — пункт списку, **так** — жирний.</p>
         <div class="pitch-actions"><button type="submit" class="primary-button">Зберегти</button><button type="button" data-act="cancel-intro">Скасувати</button></div>
@@ -172,7 +227,7 @@ function copyButton(text, label = "Копіювати") {
 function drawCard(product) {
   const index = visibleProducts().indexOf(product) + 1;
   const edit = book.canEdit;
-  return `
+  return `<div class="pitch-view" data-key="${escapeAttr(product.id)}">
     <header class="pitch-head">
       <button type="button" class="pitch-back" data-act="back"><i data-lucide="arrow-left"></i><span>Усі продукти</span></button>
       <div class="pitch-title-row">
@@ -188,38 +243,41 @@ function drawCard(product) {
     </header>
     ${notice.text ? `<p class="pitch-notice ${notice.kind === "error" ? "is-error" : ""}" role="status">${escapeHtml(notice.text)}</p>` : ""}
     <div class="pitch-rows">
-      ${product.sections.map((section) => `
-        <div class="pitch-row"><span class="pitch-key">${escapeHtml(section.title)}</span><div class="pitch-val">${richText(section.text)}</div></div>`).join("")}
-      ${drawLinks(product)}
       ${product.oneLiner ? `
         <div class="pitch-row"><span class="pitch-key">DM one-liner</span>
           <div class="pitch-val"><div class="pitch-oneliner"><p lang="en">${escapeHtml(product.oneLiner)}</p>${copyButton(product.oneLiner)}</div></div>
         </div>` : ""}
+      ${drawLinks(product)}
+      ${product.sections.map((section) => `
+        <div class="pitch-row"><span class="pitch-key">${escapeHtml(section.title)}</span><div class="pitch-val">${richText(section.text)}</div></div>`).join("")}
       ${product.company ? `
         <div class="pitch-row"><span class="pitch-key">Компанія</span><div class="pitch-val"><p>${escapeHtml(product.company)}: окремо від ADvantage. Чернетки цієї картки пишуться лише за фреймворком нижче, без правил і прикладів ADvantage, і картка не йде в загальний каталог.</p></div></div>
         <div class="pitch-row"><span class="pitch-key">Фреймворк LinkedIn</span><div class="pitch-val">${product.linkedinRules ? richText(product.linkedinRules) : "<p>Ще порожньо: чернетки пишуться лише з картки.</p>"}</div></div>` : ""}
       ${drawFiles(product)}
       ${drawUpdates(product)}
-    </div>`;
+    </div>
+  </div>`;
 }
 
 function drawLinks(product) {
   const edit = book.canEdit;
   if (!product.links.length && !edit) return "";
+  const key = `link:${product.id}`;
+  const draft = draftOf(key);
   return `
     <div class="pitch-row pitch-row-send"><span class="pitch-key">Що слати в DM</span>
       <div class="pitch-val">
         <ul class="pitch-links">${product.links.map((link) => `
-          <li>
+          <li data-key="${escapeAttr(link.id)}">
             <a href="${escapeAttr(link.url)}" target="_blank" rel="noopener noreferrer">${escapeHtml(link.label || link.url)}</a>
             <span class="pitch-item-actions">${copyButton(link.url, "Копіювати посилання")}${edit ? `<button type="button" class="icon-button" data-act="delete-link" data-id="${escapeAttr(link.id)}" title="Прибрати посилання" aria-label="Прибрати посилання"><i data-lucide="x"></i></button>` : ""}</span>
           </li>`).join("")}
         </ul>
         ${!product.links.length && !edit ? `<p class="pitch-empty">Посилань ще немає.</p>` : ""}
-        ${edit ? `<button type="button" class="pitch-reveal" data-act="reveal"><i data-lucide="plus"></i><span>Посилання</span></button>
-        <form class="pitch-inline-form" data-form="link" hidden>
-          <input name="label" maxlength="200" placeholder="Підпис: що це і коли слати" />
-          <input name="url" type="url" required placeholder="https://…" />
+        ${edit ? `<button type="button" class="pitch-reveal" data-act="reveal"${draft.open ? " hidden" : ""}><i data-lucide="plus"></i><span>Посилання</span></button>
+        <form class="pitch-inline-form" data-draft="${escapeAttr(key)}" data-form="link"${draft.open ? "" : " hidden"}>
+          <input name="label" maxlength="200" placeholder="Підпис: що це і коли слати" value="${escapeAttr(draft.label || "")}" />
+          <input name="url" type="url" required placeholder="https://…" value="${escapeAttr(draft.url || "")}" />
           <button type="submit"><i data-lucide="link"></i><span>Додати посилання</span></button>
         </form>` : ""}
       </div>
@@ -233,7 +291,7 @@ function drawFiles(product) {
     <div class="pitch-row"><span class="pitch-key">Файли</span>
       <div class="pitch-val">
         <ul class="pitch-files">${product.files.map((file) => `
-          <li>
+          <li data-key="${escapeAttr(file.id)}">
             <a href="/api/pitch/files/${encodeURIComponent(file.id)}" download="${escapeAttr(file.name)}"><i data-lucide="paperclip"></i><span>${escapeHtml(file.name)}</span></a>
             <span class="pitch-file-meta">${bytes(file.bytes)} · ${escapeHtml(date(file.addedAt))}</span>
             ${edit ? `<button type="button" class="icon-button" data-act="delete-file" data-id="${escapeAttr(file.id)}" title="Прибрати файл" aria-label="Прибрати файл"><i data-lucide="x"></i></button>` : ""}
@@ -248,16 +306,18 @@ function drawFiles(product) {
 function drawUpdates(product) {
   const edit = book.canEdit;
   if (!product.updates.length && !edit) return "";
+  const key = `update:${product.id}`;
+  const draft = draftOf(key);
   return `
     <div class="pitch-row"><span class="pitch-key">Апдейти</span>
       <div class="pitch-val">
-        ${edit ? `<button type="button" class="pitch-reveal" data-act="reveal"><i data-lucide="plus"></i><span>Апдейт</span></button>
-        <form class="pitch-update-form" data-form="update" hidden>
-          <textarea name="text" rows="2" maxlength="4000" required placeholder="Що змінилось: нова ціна, свіжий кейс, нове заперечення… Дата поставиться сама."></textarea>
+        ${edit ? `<button type="button" class="pitch-reveal" data-act="reveal"${draft.open ? " hidden" : ""}><i data-lucide="plus"></i><span>Апдейт</span></button>
+        <form class="pitch-update-form" data-draft="${escapeAttr(key)}" data-form="update"${draft.open ? "" : " hidden"}>
+          <textarea name="text" rows="2" maxlength="4000" required placeholder="Що змінилось: нова ціна, свіжий кейс, нове заперечення… Дата поставиться сама.">${escapeHtml(draft.text || "")}</textarea>
           <button type="submit" class="primary-button"><i data-lucide="plus"></i><span>Додати апдейт</span></button>
         </form>` : ""}
         <ol class="pitch-updates">${product.updates.map((update) => `
-          <li>
+          <li data-key="${escapeAttr(update.id)}">
             <span class="pitch-update-when">${escapeHtml(date(update.at))}${update.by ? ` · ${escapeHtml(update.by)}` : ""}</span>
             <div class="pitch-update-text">${richText(update.text)}</div>
             ${edit ? `<button type="button" class="icon-button" data-act="delete-update" data-id="${escapeAttr(update.id)}" title="Прибрати апдейт" aria-label="Прибрати апдейт"><i data-lucide="x"></i></button>` : ""}
@@ -271,12 +331,12 @@ function drawUpdates(product) {
 function drawEditor(product) {
   const tones = Object.entries(TONE_LABEL).map(([value, label]) => `<option value="${value}"${product.badgeTone === value ? " selected" : ""}>${label}</option>`).join("");
   return `
-    <form class="pitch-editor" data-form="product">
+    <form class="pitch-editor" data-form="product" data-key="${escapeAttr(product.id)}" data-patch-skip>
       <div class="pitch-editor-head">
         <h2>Редагування</h2>
         <div class="pitch-actions"><button type="submit" class="primary-button"><i data-lucide="check"></i><span>Зберегти</span></button><button type="button" data-act="cancel-edit">Скасувати</button></div>
+        ${notice.text ? `<p class="pitch-notice ${notice.kind === "error" ? "is-error" : ""}" role="status">${escapeHtml(notice.text)}</p>` : ""}
       </div>
-      ${notice.text ? `<p class="pitch-notice ${notice.kind === "error" ? "is-error" : ""}" role="status">${escapeHtml(notice.text)}</p>` : ""}
       <div class="pitch-grid">
         <label><span>Назва</span><input name="name" maxlength="120" required value="${escapeAttr(product.name)}" /></label>
         <label><span>Позначка</span><input name="badgeLabel" maxlength="60" value="${escapeAttr(product.badgeLabel)}" placeholder="Пріоритет, Low-ticket…" /></label>
@@ -319,6 +379,29 @@ function setNotice(kind, text) {
   notice = { kind, text };
 }
 
+/** Відповідь пишеться в ту картку, на якій натиснули, а не в першу зі списку. */
+function productAt(node) {
+  const id = node.closest(".pitch-view, .pitch-editor")?.dataset.key;
+  if (!id) return null;
+  return visibleProducts().find((product) => product.id === id) || (edited?.id === id ? edited : null);
+}
+
+/** Довгу форму закрито внизу — картку, що стала на її місце, видно з початку. */
+function showCardStart() {
+  const card = document.querySelector("#pitchRoot .pitch-card");
+  if (card && card.getBoundingClientRect().top < 0) card.scrollIntoView({ block: "start" });
+}
+
+function openDraft(form) {
+  drafts.set(form.dataset.draft, { ...draftOf(form.dataset.draft), open: true });
+  form.hidden = false;
+}
+
+function closeDraft(form) {
+  drafts.delete(form.dataset.draft);
+  form.reset();
+}
+
 function select(id) {
   if (editing && !window.confirm("Є незбережені зміни. Вийти без збереження?")) return;
   editing = false;
@@ -333,8 +416,7 @@ function select(id) {
 
 /**
  * Помилка не перемальовує екран: набране в редакторі, апдейті чи посиланні
- * лишається у формі, а повідомлення з'являється поруч. Перемальовка зі стану
- * сервера стерла б те, що людина щойно написала.
+ * лишається у формі, а повідомлення з'являється поруч.
  */
 function showNoticeInPlace() {
   const card = document.querySelector("#pitchRoot .pitch-card");
@@ -343,18 +425,22 @@ function showNoticeInPlace() {
   if (!line) {
     line = document.createElement("p");
     line.setAttribute("role", "status");
-    const anchor = card.querySelector(".pitch-head, .pitch-editor-head");
-    if (anchor) anchor.after(line);
+    // У редакторі — всередині липкої шапки: «Зберегти» натискають і знизу форми.
+    const bar = card.querySelector(".pitch-editor-head");
+    const anchor = card.querySelector(".pitch-head");
+    if (bar) bar.append(line);
+    else if (anchor) anchor.after(line);
     else card.prepend(line);
   }
   line.className = `pitch-notice${notice.kind === "error" ? " is-error" : ""}`;
   line.textContent = notice.text;
 }
 
-async function mutate(path, body, okText) {
+async function mutate(path, body, okText, form = null) {
   try {
     const result = await api(path, { method: "POST", body: JSON.stringify(body || {}) });
-    book = result.book || book;
+    takeBook(result);
+    if (form) closeDraft(form);
     setNotice(okText ? "ok" : "", okText || "");
     draw();
     return result;
@@ -384,7 +470,7 @@ async function copy(text, button) {
     area.remove();
   }
   const label = button.querySelector("span");
-  const before = label?.textContent;
+  const before = button.title; // повне «Копіювати», навіть коли натиснули вдруге поспіль
   button.classList.add(ok ? "is-copied" : "is-failed");
   if (label) label.textContent = ok ? "Скопійовано" : "Не скопіювалось";
   setTimeout(() => {
@@ -403,8 +489,9 @@ function readSections(form) {
 
 async function upload(input) {
   const file = input.files?.[0];
-  const product = current();
+  const product = productAt(input);
   if (!file || !product) return;
+  input.value = ""; // той самий файл можна вибрати ще раз
   if (file.size > 20 * 1024 * 1024) {
     setNotice("error", `«${file.name}» більший за 20 МБ.`);
     draw();
@@ -421,23 +508,24 @@ async function upload(input) {
     });
     const result = await response.json().catch(() => ({}));
     if (!response.ok) throw new Error(result.error || `Не вдалося завантажити (${response.status}).`);
-    book = result.book || book;
+    takeBook(result);
     setNotice("ok", `Файл «${file.name}» додано.`);
   } catch (error) {
     setNotice("error", error.message || "Не вдалося завантажити файл.");
   }
   draw();
+  if (editing) showNoticeInPlace(); // відкритий редактор малювання не чіпає
 }
 
 document.addEventListener("click", (event) => {
   const target = event.target.closest?.("#pitchRoot [data-act]");
   if (!target) return;
   const act = target.dataset.act;
-  const product = current();
+  const product = productAt(target);
   const base = product ? `/api/pitch/products/${encodeURIComponent(product.id)}` : "";
 
   if (act === "upload") return; // це <input type=file>: діє на change
-  if (act === "reload") return void openPitch();
+  if (act === "reload") return void load();
   if (act === "select") return select(target.dataset.id);
   if (act === "back") {
     reading = false;
@@ -448,7 +536,7 @@ document.addEventListener("click", (event) => {
   if (act === "new-product") {
     const form = document.querySelector('#pitchRoot [data-form="new-product"]');
     if (form) {
-      form.hidden = false;
+      openDraft(form);
       form.querySelector("input")?.focus();
     }
     return;
@@ -457,14 +545,15 @@ document.addEventListener("click", (event) => {
   if (act === "reveal") {
     const form = target.nextElementSibling;
     if (form) {
-      form.hidden = false;
+      openDraft(form);
       target.hidden = true;
       form.querySelector("input, textarea")?.focus();
     }
     return;
   }
   if (act === "cancel-new") {
-    target.closest("form").hidden = true;
+    closeDraft(target.closest("form"));
+    draw();
     return;
   }
   if (act === "edit-intro") {
@@ -476,7 +565,9 @@ document.addEventListener("click", (event) => {
     return draw();
   }
   if (act === "edit") {
+    if (!product) return;
     editing = true;
+    edited = product;
     setNotice("", "");
     return draw();
   }
@@ -484,7 +575,8 @@ document.addEventListener("click", (event) => {
     if (!window.confirm("Скасувати зміни в цьому продукті?")) return;
     editing = false;
     setNotice("", "");
-    return draw();
+    draw();
+    return showCardStart();
   }
   if (act === "add-section") {
     target.closest("fieldset").querySelector("[data-sections]").insertAdjacentHTML("beforeend", sectionEditor());
@@ -515,6 +607,11 @@ document.addEventListener("click", (event) => {
   if (act === "delete-update" && window.confirm("Прибрати цей апдейт?")) return void mutate(`${base}/updates/${encodeURIComponent(target.dataset.id)}/delete`, {}, "");
 });
 
+document.addEventListener("input", (event) => {
+  const form = event.target.closest?.("#pitchRoot form[data-draft]");
+  if (form && event.target.name) drafts.set(form.dataset.draft, { ...draftOf(form.dataset.draft), open: true, [event.target.name]: event.target.value });
+});
+
 document.addEventListener("change", (event) => {
   const input = event.target.closest?.('#pitchRoot input[data-act="upload"]');
   if (input) void upload(input);
@@ -531,15 +628,16 @@ document.addEventListener("submit", (event) => {
   if (!form) return;
   event.preventDefault();
   const kind = form.dataset.form;
-  const product = current();
+  const product = productAt(form);
   const base = product ? `/api/pitch/products/${encodeURIComponent(product.id)}` : "";
   const value = (name) => form.querySelector(`[name="${name}"]`)?.value ?? "";
 
   if (kind === "new-product") {
-    return void mutate("/api/pitch/products", { name: value("name") }, "").then((result) => {
+    return void mutate("/api/pitch/products", { name: value("name") }, "", form).then((result) => {
       if (!result?.productId) return;
       selectedId = result.productId;
       editing = true;
+      edited = visibleProducts().find((item) => item.id === result.productId) || null;
       reading = true;
       window.history.replaceState(null, "", `#pitch/${encodeURIComponent(selectedId)}`);
       setNotice("ok", "Продукт створено — заповніть картку.");
@@ -559,11 +657,13 @@ document.addEventListener("submit", (event) => {
       price: value("price"), pitch: value("pitch"), oneLiner: value("oneLiner"), company: value("company"), linkedinRules: value("linkedinRules"), sections: readSections(form)
     };
     return void mutate(base, body, "Збережено.").then((result) => {
-      if (!result) return;
+      // Поки зберігалось, могли відкрити інший продукт: його форму не закриваємо.
+      if (!result || selectedId !== product.id) return;
       editing = false;
       draw();
+      showCardStart();
     });
   }
-  if (kind === "link") return void mutate(`${base}/links`, { label: value("label"), url: value("url") }, "Посилання додано.");
-  if (kind === "update") return void mutate(`${base}/updates`, { text: value("text") }, "Апдейт додано.");
+  if (kind === "link") return void mutate(`${base}/links`, { label: value("label"), url: value("url") }, "Посилання додано.", form);
+  if (kind === "update") return void mutate(`${base}/updates`, { text: value("text") }, "Апдейт додано.", form);
 });
