@@ -203,7 +203,7 @@ function drawIntro() {
   if (!book.intro && !book.canEdit) return "";
   // Відкриту форму вступу й редактор картки малювання не чіпає (data-patch-skip): у них набране.
   if (editingIntro) {
-    return `<section class="panel pitch-intro">
+    return `<section class="panel pitch-intro" data-key="intro-edit">
       <form class="pitch-intro-form" data-form="intro" data-key="intro-form" data-patch-skip>
         <label><span>Як користуватись смислами</span><textarea name="text" rows="6" maxlength="4000">${escapeHtml(book.intro)}</textarea></label>
         <p class="pitch-hint">«- » на початку рядка — пункт списку, **так** — жирний.</p>
@@ -211,7 +211,7 @@ function drawIntro() {
       </form>
     </section>`;
   }
-  return `<details class="panel pitch-intro"${introFolded() ? "" : " open"}>
+  return `<details class="panel pitch-intro" data-key="intro"${introFolded() ? "" : " open"}>
     <summary><span>Як користуватись смислами</span><i data-lucide="chevron-down"></i></summary>
     <div class="pitch-intro-body">
       ${richText(book.intro)}
@@ -242,7 +242,7 @@ function drawCard(product) {
       </div>
     </header>
     ${notice.text ? `<p class="pitch-notice ${notice.kind === "error" ? "is-error" : ""}" role="status">${escapeHtml(notice.text)}</p>` : ""}
-    <div class="pitch-rows">
+    <div class="pitch-rows" data-key="rows">
       ${product.oneLiner ? `
         <div class="pitch-row"><span class="pitch-key">DM one-liner</span>
           <div class="pitch-val"><div class="pitch-oneliner"><p lang="en">${escapeHtml(product.oneLiner)}</p>${copyButton(product.oneLiner)}</div></div>
@@ -265,7 +265,7 @@ function drawLinks(product) {
   const key = `link:${product.id}`;
   const draft = draftOf(key);
   return `
-    <div class="pitch-row pitch-row-send"><span class="pitch-key">Що слати в DM</span>
+    <div class="pitch-row pitch-row-send" data-key="links"><span class="pitch-key">Що слати в DM</span>
       <div class="pitch-val">
         <ul class="pitch-links">${product.links.map((link) => `
           <li data-key="${escapeAttr(link.id)}">
@@ -288,7 +288,7 @@ function drawFiles(product) {
   const edit = book.canEdit;
   if (!product.files.length && !edit) return "";
   return `
-    <div class="pitch-row"><span class="pitch-key">Файли</span>
+    <div class="pitch-row" data-key="files"><span class="pitch-key">Файли</span>
       <div class="pitch-val">
         <ul class="pitch-files">${product.files.map((file) => `
           <li data-key="${escapeAttr(file.id)}">
@@ -309,7 +309,7 @@ function drawUpdates(product) {
   const key = `update:${product.id}`;
   const draft = draftOf(key);
   return `
-    <div class="pitch-row"><span class="pitch-key">Апдейти</span>
+    <div class="pitch-row" data-key="updates"><span class="pitch-key">Апдейти</span>
       <div class="pitch-val">
         ${edit ? `<button type="button" class="pitch-reveal" data-act="reveal"${draft.open ? " hidden" : ""}><i data-lucide="plus"></i><span>Апдейт</span></button>
         <form class="pitch-update-form" data-draft="${escapeAttr(key)}" data-form="update"${draft.open ? "" : " hidden"}>

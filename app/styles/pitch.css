@@ -76,11 +76,14 @@
 
 .pitch-list {
   display: grid;
+  /* Довга назва чи позначка переноситься, а не розпирає рядок за край списку. */
+  grid-template-columns: minmax(0, 1fr);
   gap: 4px;
 }
 
 .pitch-list-item {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 4px;
   width: 100%;
   min-height: 0;
@@ -107,6 +110,8 @@
   color: var(--ink);
   overflow-wrap: anywhere;
 }
+
+.pitch-list-meta .pitch-badge { white-space: normal; }
 
 .pitch-list-meta {
   display: flex;

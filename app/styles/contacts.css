@@ -602,3 +602,7 @@
 .contact-draft-warning strong {
   color: var(--amber);
 }
+
+/* Довгий ідентифікатор листа переноситься, а не виводить журнал пошти за край картки. */
+.contact-history .mail-event { overflow-wrap: anywhere; }
+.contact-history .mail-event > * { min-width: 0; }

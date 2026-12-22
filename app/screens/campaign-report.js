@@ -211,7 +211,7 @@ function renderCampaignReport() {
   const rows = data ? (data.campaigns || []).map(rowHtml).join("") : report.error ? "" : waitingRowHtml();
   const empty = data ? `<div class="empty-state">Кампаній лідгенів ще немає — «Нова кампанія» вище.</div>` : "";
   patchHtml(root, `<section class="campaign-report panel blk-metrics">${head}${rows ? `
-    <div class="campaign-report-scroll"><table class="campaign-report-table">
+    <div class="campaign-report-scroll" data-key="table"><table class="campaign-report-table">
       <thead><tr><th>Кампанія</th>${COLUMNS.map((title) => `<th>${title}</th>`).join("")}</tr></thead>
       <tbody>${rows}</tbody>
     </table></div>` : empty}</section>`);

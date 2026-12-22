@@ -356,7 +356,9 @@
   color: var(--muted);
   font-style: normal;
 }
+.mcp-log-who,
 .mcp-log-what {
+  min-width: 0;
   overflow-wrap: anywhere;
 }
 .mcp-log-row.is-bad .mcp-log-what {
@@ -412,4 +414,41 @@
 /* Журнал MCP — після щоденної роботи: акаунтів і команди. */
 #mcpLogPanel {
   order: 1;
+}
+
+/* «Доступи» (app/account-access.js): довга назва акаунта переноситься, а не виходить за вікно. */
+.access-dialog .access-name {
+  justify-content: flex-start;
+  height: auto;
+  white-space: normal;
+}
+.access-dialog .access-name > :is(strong, small) {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+/* Телефон: список людей — не ширший за своє поле, заголовок над поясненням. */
+@media (max-width: 640px) {
+  #accountAssignPanel .dd-menu {
+    max-width: 100%;
+    grid-template-columns: minmax(0, 1fr);
+  }
+  #accountAssignPanel .dd-option span {
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+  #accountAssignPanel .settings-card-head {
+    flex-wrap: wrap;
+  }
+  .access-dialog .access-name {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 2px 8px;
+  }
+  .access-dialog .access-name > :is(strong, small) {
+    grid-column: 1;
+  }
+  .access-dialog .access-name > :is(i, svg) {
+    grid-area: 1 / 2 / span 2;
+  }
 }

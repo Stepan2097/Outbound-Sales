@@ -1458,6 +1458,61 @@
   .mc-pick .mc-pick-table {
     min-width: 560px;
   }
+
+  /* Вікно листа, пошти й перегляд — завширшки з екран: хрестик і всі кнопки досяжні. */
+  .mc-modal,
+  .mc-editor-frame,
+  .mc-sending,
+  .mc-fieldset,
+  .mc-signature,
+  .mc-preview-block {
+    grid-template-columns: minmax(0, 1fr);
+    min-width: 0;
+  }
+
+  .mc-modal > footer {
+    flex-wrap: wrap;
+    justify-content: flex-start;
+  }
+
+  .mc-modal > footer .mc-toolbar-spacer {
+    display: none;
+  }
+
+  .mc-subject input {
+    min-width: 0;
+  }
+
+  .mc-editor-toolbar {
+    position: relative;
+  }
+
+  .mc-tool {
+    position: static;
+  }
+
+  .mc-tool .mc-dropdown {
+    right: 10px;
+    left: 10px;
+    min-width: 0;
+  }
+
+  .mc-sender > span:nth-child(2) {
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+
+  .mc-sender .mc-meter {
+    flex: none;
+    width: 56px;
+  }
+
+  /* Ширину власному списку ставить dropdown.js рядком стилю. */
+  .mc-preview-head .dd {
+    flex: 1 1 100%;
+    min-width: 0 !important;
+    max-width: 100%;
+  }
 }
 
 /* Прапорці й перемикачі — свого розміру, не як поля вводу. */

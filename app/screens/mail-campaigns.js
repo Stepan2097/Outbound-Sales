@@ -581,7 +581,7 @@ function listHtml() {
     ${errorHtml()}
     ${bannersHtml()}
     ${noticeHtml()}
-    <div class="mc-list-layout">
+    <div class="mc-list-layout" data-key="list-layout">
       ${foldersHtml()}
       <div class="mc-list-main">${page.folder === "templates" ? templatesLibraryHtml() : campaignsTableHtml()}</div>
     </div>`;

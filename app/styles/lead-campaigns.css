@@ -11,7 +11,7 @@
 .lead-campaign-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 .lead-campaign-body .plan-summary { margin-top: 6px; }
 
-.lead-campaign-form { display: grid; }
+.lead-campaign-form, .lead-campaign-form .campaign-form-section { display: grid; grid-template-columns: minmax(0, 1fr); }
 .lead-form-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr)); gap: 10px; }
 
 .lead-folders { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 240px), 1fr)); gap: 6px; max-height: 260px; overflow-y: auto; margin-top: 8px; }
@@ -33,3 +33,5 @@
 .lead-again { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2); margin: 0; color: var(--red); font-size: 13px; }
 .lead-again + .lead-campaign-list, .lead-again + .empty-state { margin-top: var(--sp-3); }
 .lead-campaign-form .warmup-campaign-problem { font-size: 13px; }
+/* Поруч із довгим переліком папок решта значень лишається під своїм підписом. */
+.lead-campaign .kv > div { align-content: start; }

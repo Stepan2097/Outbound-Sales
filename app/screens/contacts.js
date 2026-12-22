@@ -739,11 +739,11 @@ function contactMessagesHtml(contact) {
 
   // Чи є вже чернетки, знає лише повний запис: до нього «немає» було б вигадкою.
   if (!drafts && !contactRecord) {
-    return `<section class="contact-messages">${head}${form}${contactCardError ? "" : `<p class="contact-messages-hint">Читаємо чернетки...</p>`}</section>`;
+    return `<section class="contact-messages" data-key="messages">${head}${form}${contactCardError ? "" : `<p class="contact-messages-hint">Читаємо чернетки...</p>`}</section>`;
   }
 
   if (!drafts) {
-    return `<section class="contact-messages">
+    return `<section class="contact-messages" data-key="messages">
       ${head}
       ${form}
       ${problem}
@@ -768,7 +768,7 @@ function contactMessagesHtml(contact) {
     ? `<div class="contact-draft-warning"><strong>Перевір перед відправкою</strong><ul>${drafts.verifyBeforeSending.map((item) => `<li>${escapeHtml(item)}</li>`).join("")}</ul></div>`
     : "";
 
-  return `<section class="contact-messages">
+  return `<section class="contact-messages" data-key="messages">
     ${head}
     ${form}
     ${problem}
