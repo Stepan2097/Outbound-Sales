@@ -10,6 +10,11 @@ const WAIT_MS = 2500;
 const NEVER = new Set(["view-account", "view-warmup"]);
 
 const read = (key) => { try { return window.localStorage.getItem(key); } catch { return null; } };
+const ownAccounts = () => read("outbound.accounts.scope") === "mine";
+// Чиї акаунти на екрані — вирішено при відкритті: «Мої / Усі» пише новий вибір ще до перезавантаження,
+// і знімок старого екрана записався б уже під новим (Тестер 22.12).
+const shownOwn = ownAccounts();
+
 export function forgetPreview() {
   try { window.localStorage.removeItem(PREVIEW_KEY); } catch { /* Нема чого забувати. */ }
 }
@@ -21,11 +26,14 @@ export function savePreview() {
   let userId = null;
   try { userId = JSON.parse(read(SESSION_KEY) || "null")?.auth?.user?.id || null; } catch { /* Не знаємо чий — не лишаємо. */ }
   if (!view || !userId || document.getElementById("appShell").hidden || NEVER.has(view.id) || view.querySelector('input[type="password"]') || view.textContent.trim().length < 60) return forgetPreview();
+  if (ownAccounts() !== shownOwn) return forgetPreview();
   const html = view.outerHTML;
+  // Де прокручено: розмова стоїть унизу, і знімок без цього стрибав би.
+  const scroll = [...view.querySelectorAll("*")].flatMap((node, index) => node.scrollTop > 0 ? [[index, Math.round(node.scrollTop)]] : []);
   if (html.length > MAX_CHARS) return forgetPreview();
   const item = document.querySelector(".nav-item.active");
   try {
-    window.localStorage.setItem(PREVIEW_KEY, JSON.stringify({ at: Date.now(), userId, own: read("outbound.accounts.scope") === "mine", view: view.id.slice(5), go: item?.dataset.inboxGo || "", chars: view.textContent.length, html }));
+    window.localStorage.setItem(PREVIEW_KEY, JSON.stringify({ at: Date.now(), userId, own: shownOwn, view: view.id.slice(5), go: item?.dataset.inboxGo || "", chars: view.textContent.length, scroll, html }));
   } catch { forgetPreview(); }
 }
 
@@ -37,7 +45,8 @@ export function dropPreview() {
 export function settlePreview() {
   const preview = document.getElementById("bootPreview");
   if (!preview) return;
-  const enough = Math.max(60, Number(preview.dataset.chars) / 2 || 0);
+  // Майже все: список розмов доходить раніше за саму розмову, і на половині мигало «Оберіть пінг ліворуч».
+  const enough = Math.max(60, Number(preview.dataset.chars) * 0.85 || 0);
   const until = Date.now() + WAIT_MS;
   const look = () => {
     if (!preview.isConnected) return;

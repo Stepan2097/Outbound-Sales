@@ -526,6 +526,8 @@
               tree.innerHTML = '<main class="workspace" style="padding:0">' + last.html + "</main>";
               tree.prepend(...[...document.querySelectorAll("head style, head link[rel=stylesheet]")].map((style) => style.cloneNode(true)));
               view.parentElement.append(box);
+              const nodes = tree.querySelectorAll(".view *");
+              for (const [index, top] of last.scroll || []) if (nodes[index]) nodes[index].scrollTop = top;
             }
           }
         }

@@ -150,9 +150,9 @@ function bootShell({ saved, hash = "", view = "leads", last = null, own = false 
   const store = { "outbound:session:v1": saved && JSON.stringify(saved), "outboundActiveView.v2": view, "outbound:preview:v1": last && JSON.stringify(last), "outbound.accounts.scope": own ? "mine" : null };
   new Function("localStorage", "location", "document", code)({ getItem: (key) => store[key] ?? null }, { hash }, {
     getElementById: (id) => id === "appShell" ? shell : id === "view-leads" ? section : null,
-    querySelectorAll: () => [], createElement: () => ({ dataset: {}, setAttribute() {}, attachShadow() { this.tree = { innerHTML: "", prepend() {} }; return this.tree; } })
+    querySelectorAll: () => [], createElement: () => ({ dataset: {}, setAttribute() {}, attachShadow() { this.tree = { innerHTML: "", prepend() {}, nodes: [{}, {}], querySelectorAll() { return this.nodes; } }; return this.tree; } })
   });
-  return { shown: !shell.hidden, active: section.active === true, html: boxes[0]?.tree.innerHTML.match(/<main[^>]*>(.*)<\/main>/)[1] ?? null, inert: boxes[0]?.inert };
+  return { shown: !shell.hidden, active: section.active === true, top: boxes[0]?.tree.nodes[1].scrollTop, html: boxes[0]?.tree.innerHTML.match(/<main[^>]*>(.*)<\/main>/)[1] ?? null, inert: boxes[0]?.inert };
 }
 
 test("the menu is shown by the page itself, by the same rules core.js lets a known person in", () => {
@@ -176,4 +176,27 @@ test("the last look of the screen stands in the first frame — only this person
   assert.equal(bootShell({ saved, last, hash: "#campaigns/1" }).html, null, "посилання веде на свій екран");
   const module = readFileSync(`${appRoot}/boot-preview.js`, "utf8");
   assert.match(module, /NEVER = new Set\(\["view-account", "view-warmup"\]\)/, "екрани з ключами й паролями не лишаються в браузері");
+});
+
+test("the look is kept with its scroll, and never under the accounts chosen after it was drawn", async () => {
+  const saved = { at: Date.now(), auth: person("u-1") };
+  assert.equal(bootShell({ saved, last: { view: "leads", userId: "u-1", own: false, go: "", html: "<p>x</p>", scroll: [[1, 340], [9, 5]] } }).top, 340);
+  const store = new Map([["outbound:session:v1", JSON.stringify(saved)]]);
+  const view = { id: "view-inbox", textContent: "Розмова ".repeat(20), outerHTML: "<section></section>", querySelector: () => null, querySelectorAll: () => [{ scrollTop: 0 }, { scrollTop: 512.4 }] };
+  const before = { window: globalThis.window, document: globalThis.document };
+  globalThis.window = { localStorage: { getItem: (key) => store.get(key) ?? null, setItem: (key, value) => store.set(key, value), removeItem: (key) => store.delete(key) } };
+  globalThis.document = { getElementById: (id) => id === "appShell" ? { hidden: false } : null, querySelector: (selector) => selector.includes(".view") ? view : null };
+  try {
+    const { savePreview, PREVIEW_KEY } = await import(`../app/boot-preview.js?t=${Date.now()}`);
+    savePreview();
+    const kept = JSON.parse(store.get(PREVIEW_KEY));
+    assert.deepEqual([kept.view, kept.own, kept.scroll], ["inbox", false, [[1, 512]]]);
+    store.set("outbound.accounts.scope", "mine"); // натиснули «Мої»: вибір записано, сторінка ще стара
+    savePreview();
+    assert.equal(store.has(PREVIEW_KEY), false);
+    store.delete("outbound.accounts.scope");
+    view.id = "view-account";
+    savePreview();
+    assert.equal(store.has(PREVIEW_KEY), false, "екран із ключами не лишається");
+  } finally { Object.assign(globalThis, before); }
 });
