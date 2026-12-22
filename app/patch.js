@@ -112,6 +112,9 @@ function patchChildren(parent, source, focused) {
       const candidate = keyed.get(key);
       if (candidate && sameKind(candidate, next)) match = candidate;
       if (match) keyed.delete(key);
+    } else if (next.nodeType !== ELEMENT) {
+      // Текст і відступи між тегами — лише на своєму місці: пошук їх далі викидав би сусідні блоки з набраним.
+      if (cursor?.nodeType === next.nodeType) match = cursor;
     } else {
       // Наступний схожий без ключа; пропущене до нього на сторінці вже зайве.
       let look = cursor;

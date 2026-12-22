@@ -72,6 +72,15 @@ function inPage() {
     patchHtml(box, "<em class=\"tail\">z</em>");
     check("selectGone", box.innerHTML === '<em class="tail">z</em>');
 
+    // Блок вище з'явився чи зник: сусід без ключа — той самий вузол, набране й фокус на місці.
+    const form = (top) => `\n  ${top}\n  <section class="f"><textarea class="t"></textarea></section>\n  <div class="z">z</div>\n`;
+    patchHtml(box, form(""));
+    area = box.querySelector("textarea"); area.focus(); area.value = "typed";
+    patchHtml(box, form('<p class="note">!</p>'));
+    const kept = box.querySelector("textarea") === area && document.activeElement === area && area.value === "typed";
+    patchHtml(box, form(""));
+    check("neighbourKept", kept && box.querySelector("textarea") === area && document.activeElement === area && area.value === "typed" && !box.querySelector(".note"));
+
     // Випадкові перестановки: кінцевий вигляд завжди той самий, що з innerHTML.
     let seed = 7;
     const random = (n) => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed % n; };
@@ -104,5 +113,5 @@ test("patchHtml міняє лише змінене, а вигляд дає то�
   const answer = await Promise.race([result, new Promise((_, reject) => setTimeout(() => reject(new Error("браузер не відповів за 40 с")), 40_000).unref())]);
   assert.equal(answer.error, undefined);
   for (const [name, value] of Object.entries(answer)) assert.equal(value, true, `${name}: ${JSON.stringify(answer.badTurn || value)}`);
-  assert.equal(Object.keys(answer).length, 12);
+  assert.equal(Object.keys(answer).length, 13);
 });
