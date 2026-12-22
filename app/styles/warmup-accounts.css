@@ -688,3 +688,16 @@
     min-width: 0;
   }
 }
+
+/* «Доступи»: логіни й паролі акаунтів LinkedIn */
+.access-dialog { width: min(560px, calc(100vw - 32px)); max-height: calc(100dvh - 48px); overflow: auto; padding: 20px; }
+.access-dialog > header { display: flex; align-items: center; justify-content: space-between; margin-bottom: 8px; }
+.access-row { border-top: 1px solid var(--line); }
+.access-name { display: flex; align-items: center; gap: 8px; width: 100%; padding: 12px 0; border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.access-name small, .access-note, .access-form label > span:first-child { color: var(--muted); }
+.access-name i, .access-name svg { margin-left: auto; flex: none; width: 16px; height: 16px; }
+.access-form { display: grid; gap: 10px; padding-bottom: 16px; }
+.access-form label { display: grid; gap: 4px; }
+.access-value { display: flex; gap: 6px; }
+.access-value input { flex: 1; min-width: 0; }
+.access-form footer { display: flex; align-items: center; gap: 12px; }

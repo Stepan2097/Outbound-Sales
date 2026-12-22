@@ -25,7 +25,8 @@ import {
   reassignInvite, recordCheck, recordFailed, recordSent, releaseFedInvite, requestInvite, waitingFacts
 } from "./invites.mjs";
 import { antyTimestampToIso, describeSession, durationMin } from "./sessions.mjs";
-import { decryptSecret, encryptSecret, secretsConfigured } from "./secretbox.mjs";
+import { encryptSecret, secretsConfigured } from "./secretbox.mjs";
+import { ACCESS_FIELDS, readAccess, sealAccess } from "./account-access.mjs";
 import { RECHECK_DONE, RECHECK_REQUESTED, issueLoginCheck, readLoginCheck } from "./login-check.mjs";
 import {
   activeRun, checkQuota, commitAction, connectQuotaToday, describeAccount, ensureDefaultStrategy, heldUntil, holdInvites, invitesHeldOn,
@@ -1979,6 +1980,45 @@ export async function handleWarmupApi({ request, response, url, sendJson, readJs
       return true;
     }
 
+    // «Доступи» (власник 22.12): логіни й паролі LinkedIn для всіх, хто увійшов у портал, — тому список
+    // тут повний, а не лише «свої» акаунти лідгена. Самі значення віддає окремий запит, і хто їх
+    // відкрив чи змінив, лишається в подіях акаунта; значень у подіях немає.
+    if (method === "GET" && path === "/credentials") {
+      const [rows, identities] = await Promise.all([
+        anty.from("wl_accounts").select("id,label,login,health,password_cipher").rows(),
+        loginIdentities().catch(() => new Map())
+      ]);
+      sendJson(response, 200, {
+        success: true,
+        accounts: rows.map((row) => ({ id: row.id, name: identities.get(row.id)?.name || row.label, label: row.label,
+          login: row.login || "", health: row.health, saved: Boolean(row.password_cipher) }))
+          .sort((a, b) => a.name.localeCompare(b.name, "uk"))
+      });
+      return true;
+    }
+
+    if (method === "POST" && (path === "/credentials/open" || path === "/credentials/save")) {
+      const body = await readJson(request);
+      const account = body?.id ? await loadAccount(String(body.id)) : null;
+      if (!account) return fail(response, sendJson, 404, "Акаунт не знайдено");
+      const who = request.auth?.profile?.email || "невідомо хто";
+      if (path === "/credentials/save") {
+        if (!secretsConfigured()) return fail(response, sendJson, 503, "Сховище паролів не налаштоване (LINKEDIN_SECRET_KEY)");
+        const patch = { updated_at: new Date().toISOString() };
+        if (typeof body.login === "string") patch.login = body.login.trim() || null;
+        if (ACCESS_FIELDS.some((key) => typeof body[key] === "string")) {
+          try { patch.password_cipher = sealAccess(account, body); } catch (error) { return fail(response, sendJson, 409, error.message); }
+        }
+        await anty.from("wl_accounts").update(patch).eq("id", account.id).rows();
+        await logEvent({ accountId: account.id, type: "credentials.saved", message: `Доступи змінено — ${who}` });
+        sendJson(response, 200, { success: true });
+        return true;
+      }
+      await logEvent({ accountId: account.id, type: "credentials.opened", message: `Доступи відкрито — ${who}` });
+      sendJson(response, 200, { success: true, login: account.login || "", ...readAccess(account) });
+      return true;
+    }
+
     if (method === "PATCH" && path === "/accounts") {
       const body = await readJson(request);
       if (!body?.id) return fail(response, sendJson, 400, "Який акаунт?");
@@ -1996,7 +2036,7 @@ export async function handleWarmupApi({ request, response, url, sendJson, readJs
       if ("note" in body) { patch.owner_note = body.note ? String(body.note) : null; changed.push("note"); }
       if (typeof body.password === "string" && body.password) {
         if (!secretsConfigured()) return fail(response, sendJson, 503, "Сховище паролів не налаштоване (LINKEDIN_SECRET_KEY)");
-        patch.password_cipher = encryptSecret(body.password);
+        patch.password_cipher = sealAccess(account, { password: body.password });
         changed.push("password");
       }
 
@@ -4203,7 +4243,7 @@ export async function handleWarmupApi({ request, response, url, sendJson, readJs
       // password, so after three in a day it waits for a person. No record, no password.
       if (action === "login.credentials") {
         const none = (reason) => { sendJson(response, 200, { success: true, login: null, password: null, reason }); return true; };
-        const password = account.password_cipher ? decryptSecret(account.password_cipher) : null;
+        const password = readAccess(account).password;
         if (!password) return none("no_password");
         const since = new Date(Date.now() - 24 * 60 * 60_000).toISOString();
         const tries = await anty.from("wl_events").select("id").eq("account_id", account.id)

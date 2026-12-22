@@ -249,7 +249,7 @@ const TOOLS = [
  */
 export const PORTAL_API_BLOCKED = [
   "/api/auth", "/api/account/tokens", "/api/account/password", "/api/account/users", "/api/account/role",
-  "/api/openrouter/key", "/api/openrouter/configure", "/api/integrations", "/api/mcp", "/mcp"
+  "/api/openrouter/key", "/api/openrouter/configure", "/api/integrations", "/api/mcp", "/mcp", "/api/warmup/credentials"
 ];
 const PORTAL_METHODS = ["GET", "POST", "PATCH", "PUT", "DELETE"];
 

@@ -10,6 +10,7 @@ import {
 } from "../core.js";
 import { onCacheReset, recallScreen, rememberScreen } from "../cache.js";
 import { segmentedHtml, switchHtml } from "../controls.js";
+import "../account-access.js";
 import { accountLeadgenSlot, fillAccountLeadgen } from "../account-leadgen.js";
 import {
   loadWarmupInbox, setWarmupUnread, showWarmupInboxAccount, showWarmupInboxThread, warmupAccountRepliesHtml, warmupInboxUnreadFor
