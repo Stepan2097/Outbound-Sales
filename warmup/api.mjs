@@ -26,7 +26,7 @@ import {
 } from "./invites.mjs";
 import { antyTimestampToIso, describeSession, durationMin } from "./sessions.mjs";
 import { encryptSecret, secretsConfigured } from "./secretbox.mjs";
-import { ACCESS_FIELDS, readAccess, sealAccess } from "./account-access.mjs";
+import { ACCESS_FIELDS, accessFor, parseAccessNotes, sealAccess } from "./account-access.mjs";
 import { RECHECK_DONE, RECHECK_REQUESTED, issueLoginCheck, readLoginCheck } from "./login-check.mjs";
 import {
   activeRun, checkQuota, commitAction, connectQuotaToday, describeAccount, ensureDefaultStrategy, heldUntil, holdInvites, invitesHeldOn,
@@ -1985,13 +1985,16 @@ export async function handleWarmupApi({ request, response, url, sendJson, readJs
     // відкрив чи змінив, лишається в подіях акаунта; значень у подіях немає.
     if (method === "GET" && path === "/credentials") {
       const [rows, identities] = await Promise.all([
-        anty.from("wl_accounts").select("id,label,login,health,password_cipher").rows(),
+        anty.from("wl_accounts").select("id,label,login,health,password_cipher,profile_remote_id").rows(),
         loginIdentities().catch(() => new Map())
       ]);
+      const ids = rows.map((row) => row.profile_remote_id).filter(Boolean);
+      const noted = new Set((ids.length ? await anty.from("anty_browser_profiles").select("id,notes").in("id", ids).rows().catch(() => []) : [])
+        .filter((row) => parseAccessNotes(row.notes).password).map((row) => row.id));
       sendJson(response, 200, {
         success: true,
         accounts: rows.map((row) => ({ id: row.id, name: identities.get(row.id)?.name || row.label, label: row.label,
-          login: row.login || "", health: row.health, saved: Boolean(row.password_cipher) }))
+          login: row.login || "", health: row.health, saved: Boolean(row.password_cipher) || noted.has(row.profile_remote_id) }))
           .sort((a, b) => a.name.localeCompare(b.name, "uk"))
       });
       return true;
@@ -2014,8 +2017,9 @@ export async function handleWarmupApi({ request, response, url, sendJson, readJs
         sendJson(response, 200, { success: true });
         return true;
       }
+      const { access } = await accessFor(account);
       await logEvent({ accountId: account.id, type: "credentials.opened", message: `Доступи відкрито — ${who}` });
-      sendJson(response, 200, { success: true, login: account.login || "", ...readAccess(account) });
+      sendJson(response, 200, { success: true, ...access });
       return true;
     }
 
@@ -4243,7 +4247,7 @@ export async function handleWarmupApi({ request, response, url, sendJson, readJs
       // password, so after three in a day it waits for a person. No record, no password.
       if (action === "login.credentials") {
         const none = (reason) => { sendJson(response, 200, { success: true, login: null, password: null, reason }); return true; };
-        const password = readAccess(account).password;
+        const { access: { login, password }, loginShared } = await accessFor(account);
         if (!password) return none("no_password");
         const since = new Date(Date.now() - 24 * 60 * 60_000).toISOString();
         const tries = await anty.from("wl_events").select("id").eq("account_id", account.id)
@@ -4252,7 +4256,8 @@ export async function handleWarmupApi({ request, response, url, sendJson, readJs
         const noted = await logEvent({ accountId: account.id, type: "login.password_used",
           message: `Агент узяв збережений пароль для сторінки входу — ${account.label}` }, { returning: true });
         if (!noted) return none("not_recorded");
-        sendJson(response, 200, { success: true, login: account.login || null, password });
+        // Пошта, записана одразу двом акаунтам, комусь із них чужа: у порожнє поле входу вона не йде.
+        sendJson(response, 200, { success: true, login: loginShared ? null : login || null, password });
         return true;
       }
 
