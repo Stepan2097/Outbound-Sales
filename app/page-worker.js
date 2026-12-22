@@ -34,9 +34,11 @@ self.addEventListener("fetch", (event) => {
   event.respondWith((async () => {
     const kept = await caches.open(CACHE).then((cache) => cache.match(PAGE)).catch(() => null);
     if (!kept) return fresh;
+    // «Встигла» — це вся сторінка: заголовки, бувало, приходили за 0,2 с, а решта ще пів секунди.
+    const whole = fresh.then(async (response) => isPage(response) ? new Response(await response.clone().arrayBuffer(), { headers: response.headers }) : null);
     let timer;
     const late = new Promise((resolve) => { timer = setTimeout(() => resolve(kept), WAIT_MS); });
     // Під час викатки замість сторінки буває 502: збережена краща за помилку.
-    return Promise.race([fresh.then((response) => isPage(response) ? response : kept, () => kept), late]).finally(() => clearTimeout(timer));
+    return Promise.race([whole.then((response) => response || kept, () => kept), late]).finally(() => clearTimeout(timer));
   })());
 });

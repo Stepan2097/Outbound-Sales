@@ -11,7 +11,7 @@ function worker({ kept = null, network }) {
   const store = new Map(kept ? [["/", kept]] : []);
   const cache = { match: async (key) => store.get(key)?.clone(), put: async (key, value) => void store.set(key, value) };
   const self = { addEventListener: (name, run) => { on[name] = run; }, skipWaiting() {}, clients: { claim: async () => {} }, registration: {} };
-  vm.runInNewContext(source, { self, caches: { open: async () => cache }, fetch: network, URL, Promise, setTimeout, clearTimeout });
+  vm.runInNewContext(source, { self, caches: { open: async () => cache }, fetch: network, Response, URL, Promise, setTimeout, clearTimeout });
   const open = (path, over = {}) => {
     const event = { request: { mode: "navigate", method: "GET", url: `https://x.test${path}`, ...over }, preloadResponse: undefined, waits: [], waitUntil(work) { this.waits.push(work); }, respondWith(answer) { this.answer = answer; } };
     on.fetch(event);
@@ -59,4 +59,13 @@ test("the API, files, forms and addresses with parameters go to the server untou
   for (const [path, over] of [["/api/today", { mode: "cors" }], ["/api/mail/google/callback"], ["/?code=1"], ["/main.js", { mode: "no-cors" }], ["/", { method: "POST" }]]) {
     assert.equal(app.open(path, over).answer, undefined, path);
   }
+});
+
+test("a page whose head came but whose body is still on the way counts as slow", async () => {
+  const body = () => new ReadableStream({ async start(stream) { await after(700); stream.enqueue(new TextEncoder().encode("new")); stream.close(); } });
+  const app = worker({ kept: html("old"), network: async () => html(body()) });
+  const event = app.open("/");
+  assert.equal(await (await event.answer).text(), "old");
+  await Promise.all(event.waits);
+  assert.equal(await app.store.get("/").text(), "new");
 });
