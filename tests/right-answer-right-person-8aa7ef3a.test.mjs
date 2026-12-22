@@ -20,11 +20,11 @@ function questions() {
 
 test("«Ліди»: пізня відповідь попередньої папки не стає під назву нової, і картка — лише відкритої людини", async () => {
   const { asked, api } = questions();
-  const leadsState = { view: "crm:1", offset: 0, q: "", provider: "", page: null, card: null, notice: "", notes: new Map() };
+  const leadsState = { view: "crm:1", offset: 0, q: "", provider: "", page: null, pageAt: "", selected: new Set(), card: null, notice: "", notes: new Map() };
   // `loadPage` є і в іншого екрана, тож береться саме з файлу «Лідів».
   const leads = readFileSync(new URL("../app/screens/mail-leads.js", import.meta.url), "utf8");
-  const context = vm.createContext({ leadsState, api, renderLeads: () => {}, URLSearchParams, window: { setTimeout: () => 0 } });
-  vm.runInContext([declaration(mainSource(), "answerTurn"), ...["pageTurn", "loadPage", "openCard"].map((name) => declaration(leads, name))].join("\n"), context);
+  const context = vm.createContext({ leadsState, api, renderLeads: () => {}, rememberPlace: () => {}, keepPage: () => {}, URLSearchParams, window: { setTimeout: () => 0 } });
+  vm.runInContext([declaration(mainSource(), "answerTurn"), ...["pageTurn", "readError", "pageAddress", "loadPage", "openCard"].map((name) => declaration(leads, name))].join("\n"), context);
   const main = { get: (name) => vm.runInContext(name, context) };
   void main.get("loadPage")();
   leadsState.view = "crm:2";
@@ -60,7 +60,7 @@ test("«Нові ліди»: поки читається наступна люд
 test("«Звіт команди»: сьогодні не закріплюється, а цифри попереднього дня під новою датою не стоять", async () => {
   const { asked, api } = questions();
   const work = { period: "day", date: "", picked: "", switching: false, user: "", data: null, report: null, loading: false, error: "" };
-  const main = loadMain(["answerTurn", "loadTurn", "workToday", "workPaths", "answerHolds", "seenWork", "workFlights", "readWork", "showSeen", "load", "pickDate"], { work, api, render: () => {}, recallRead: () => undefined, rememberRead: () => {}, URLSearchParams });
+  const main = loadMain(["answerTurn", "loadTurn", "workToday", "workPaths", "answerHolds", "seenWork", "workFlights", "readWork", "showSeen", "load", "pickDate"], { work, api, render: () => {}, recallRead: () => undefined, rememberRead: () => {}, URLSearchParams }, [], { first: "screens/work.js" });
   void main.get("load")();
   asked[0].resolve({ from: "2026-12-21", period: "day" }); asked[1].resolve({ date: "2026-12-21", today: "2026-12-21", user: "all" }); await settle();
   assert.equal(work.date, "2026-12-21");

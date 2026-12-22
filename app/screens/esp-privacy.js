@@ -7,7 +7,7 @@
 // адреси, тож вставлена знову вона не піде. Читати — право журналу, видаляти —
 // лише адміністратор.
 
-import { api, escapeAttr, escapeHtml, refreshIcons } from "../core.js";
+import { answerTurn, api, escapeAttr, escapeHtml, patchHtml, refreshIcons } from "../core.js";
 
 const privacy = { email: "", person: null, error: "", notice: "", busy: false };
 
@@ -49,23 +49,23 @@ export function renderEspPrivacy() {
   const root = document.getElementById("espPrivacyBody");
   if (!root) return;
   const person = privacy.person;
-  root.innerHTML = `
+  patchHtml(root, `
     ${privacy.notice ? `<p class="esp-notice ${privacy.error ? "is-bad" : ""}">${escapeHtml(privacy.notice)}</p>` : ""}
     <form class="esp-form" id="espPrivacyFindForm">
       <input name="email" type="email" value="${escapeAttr(privacy.email)}" placeholder="olena@northwind.com" required />
       <button type="submit"${privacy.busy ? " disabled" : ""}><i data-lucide="search"></i><span>${privacy.busy ? "Шукаю..." : "Показати дані"}</span></button>
       ${person?.found ? '<button type="button" class="text-button" id="espPrivacyDownload"><i data-lucide="download"></i><span>Файл для людини (JSON)</span></button>' : ""}
     </form>
-    ${person ? personHtml(person) : '<p class="esp-subtle">Введіть адресу людини, що запитала про свої дані.</p>'}
+    ${person ? `<div data-key="person-${escapeAttr(person.email)}">${personHtml(person)}</div>` : '<p class="esp-subtle">Введіть адресу людини, що запитала про свої дані.</p>'}
     ${person && (person.found || !person.erased) ? `
       <h3 class="esp-title">Видалити назавжди</h3>
       <p class="esp-subtle">Зникне все, що називає ${escapeHtml(person.email)}: рядки в кампаніях, тексти листів і відповідей у журналі. Лічильники сендерів лишаються, у виключеннях — хеш адреси, тож вставлена знову вона не піде. Відмінити не можна.</p>
-      <form class="esp-form" id="espPrivacyEraseForm">
+      <form class="esp-form" id="espPrivacyEraseForm" data-key="erase-${escapeAttr(person.email)}">
         <input name="confirm" placeholder="Введіть адресу ще раз" autocomplete="off" required />
         <input name="note" placeholder="Підстава (лист людини, дата)" />
         <button type="submit" class="danger-button"${privacy.busy ? " disabled" : ""}><i data-lucide="trash-2"></i><span>Видалити</span></button>
-      </form>` : ""}`;
-  refreshIcons();
+      </form>` : ""}`);
+  refreshIcons(root);
 }
 
 /** From a lead's card: this person's data, ready to give them or to erase. */
@@ -85,9 +85,20 @@ export async function showPrivacyFor(email) {
   }
 }
 
+const findTurn = answerTurn();
+
 async function find(email) {
+  const mine = findTurn.next();
   privacy.email = email;
-  privacy.person = (await api(`/api/esp/people/export?email=${encodeURIComponent(email)}`)).person;
+  const { person } = await api(`/api/esp/people/export?email=${encodeURIComponent(email)}`);
+  // Тим часом запитали про іншу людину: ці дані — не під її адресу.
+  if (findTurn.is(mine)) privacy.person = person;
+}
+
+const erasedHooks = new Set();
+/** Хто тримає рядки людей у пам'яті вкладки, прибирає їх, щойно людину видалено. */
+export function onPersonErased(hook) {
+  erasedHooks.add(hook);
 }
 
 const root = document.getElementById("espPrivacyBody");
@@ -103,6 +114,7 @@ root?.addEventListener("submit", async (event) => {
       privacy.notice = "";
     } else if (form.id === "espPrivacyEraseForm") {
       const { erased } = await api("/api/esp/people/erase", { method: "POST", body: JSON.stringify({ email: privacy.email, confirm: values.confirm, note: values.note }) });
+      for (const hook of erasedHooks) hook();
       await find(privacy.email);
       privacy.notice = `Видалено: рядків журналу — ${erased.journalLines}, рядків у кампаніях — ${erased.campaignRows}. У виключеннях лишився хеш адреси.`;
     }

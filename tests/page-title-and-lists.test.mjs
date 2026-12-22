@@ -46,7 +46,9 @@ test("По днях, ліди пошти і черга «До роботи» п�
   assert.match(work, /patchHtml\(root, /);
   assert.doesNotMatch(work, /\.innerHTML = /);
   assert.match(work, /const key = \[viewDate\(\), work\.user, work\.filter\]\.join\("\|"\);/);
-  assert.match(leads, /const restore = keepScroll\(main, \[".leads-table-wrap"\]\);/);
+  // «Ліди» таблицю не перестворюють: patchHtml міняє рядки на місці, і прокрутка лишається сама.
+  assert.match(leads, /patchHtml\(document\.getElementById\(id\), html\(\)\)/);
+  assert.doesNotMatch(leads, /document\.getElementById\(id\)\.innerHTML/);
   const today = readFileSync(new URL("../app/screens/today.js", import.meta.url), "utf8");
   assert.match(today, /const restoreScroll = keepScroll\(host, \[".today-queue", ".today-thread"\]\);/);
   const todayCss = readFileSync(new URL("../app/styles/today.css", import.meta.url), "utf8");

@@ -23,8 +23,10 @@ import vm from "node:vm";
 const APP = new URL("../app/", import.meta.url);
 const MODULES = ["core.js", "controls.js", ...readdirSync(new URL("screens/", APP)).filter((name) => name.endsWith(".js")).sort().map((name) => `screens/${name}`)];
 
-export function mainSource() {
-  return MODULES.map((file) => readFileSync(new URL(file, APP), "utf8"))
+/** `first` — the screen whose declarations win when two screens use one name (`screens/work.js`). */
+export function mainSource(first = "") {
+  const order = first ? [first, ...MODULES.filter((file) => file !== first)] : MODULES;
+  return order.map((file) => readFileSync(new URL(file, APP), "utf8"))
     .join("\n")
     .replace(/^import \{[^}]*\} from "[^"]+";\n/gm, "")
     .replace(/^export (?=(?:async function|function|const|let) )/gm, "");
@@ -58,8 +60,8 @@ export function statement(source, prefix) {
  * fresh context whose globals are `globals`. `get(name)` reads anything the
  * excerpt declared, `let` and `const` included.
  */
-export function loadMain(names, globals = {}, statements = []) {
-  const source = mainSource();
+export function loadMain(names, globals = {}, statements = [], { first = "" } = {}) {
+  const source = mainSource(first);
   const code = [
     ...names.map((name) => declaration(source, name)),
     ...statements.map((prefix) => statement(source, prefix))

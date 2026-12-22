@@ -8,11 +8,48 @@
   min-width: 0;
 }
 
-#leadsMain {
+#leadsMain,
+#leadsList,
+#leadsCard {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   gap: 12px;
   min-width: 0;
+}
+
+/* Частини екрана — сталі контейнери; порожній не лишає по собі відступу. */
+#leadsList > :empty {
+  display: none;
+}
+
+/* Спільне `overflow: hidden` робило з .mail-main контейнер прокрутки, і шапка таблиці не
+   трималась екрана. `clip` так само обрізає кути, але прокручується сторінка. */
+#leadsMain .mail-main {
+  overflow: clip;
+}
+
+/* Не прочиталося: пояснення й «Повторити» поруч, показане лишається. */
+.leads-again {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+  font-size: 13px;
+}
+
+.mail-main > .leads-again {
+  padding: 8px 14px;
+}
+
+/* На телефоні бічна панель — стрічка: повідомлення в ній не стискається в стовпчик. */
+.mail-side > .leads-again {
+  flex: 0 0 auto;
+  max-width: 280px;
+  padding: 4px 10px;
+}
+
+.leads-card-waiting {
+  margin: 0;
 }
 
 /* Таблиця лідів — без своєї прокрутки, на всю висоту; прокручується сторінка
@@ -491,8 +528,25 @@
   width: 200px;
 }
 
+/* Місце під два рядки стоїть одразу: перевірка й провайдери, прийшовши, не зсувають таблицю. */
 .leads-check {
-  align-items: flex-start;
+  align-content: flex-start;
+  min-height: 84px;
+}
+
+.leads-check-hint summary {
+  width: fit-content;
+  cursor: pointer;
+}
+
+/* Розгорнута підказка — на весь рядок, згорнута стоїть поруч із кнопкою. */
+.leads-check-hint[open] {
+  flex-basis: 100%;
+}
+
+/* Лише на телефоні: там провайдери згорнуто. */
+.leads-providers-fold {
+  display: none;
 }
 
 .leads-check-line {
@@ -508,9 +562,12 @@
   margin-left: 0;
 }
 
+.leads-check-line small {
+  flex-basis: 100%;
+}
+
 .leads-check-line small,
 .leads-check-hint {
-  flex-basis: 100%;
   color: var(--muted);
   font-size: 12px;
 }
@@ -612,4 +669,33 @@
 .leads-chip[data-tip]:hover::after,
 .leads-chip[data-tip]:focus-visible::after {
   opacity: 1;
+}
+
+/* Тут крапки стоять ліворуч, і підказка від правого краю чипа виходила за екран:
+   вона відкривається від лівого краю всієї панелі. */
+@media (max-width: 1000px) {
+  .leads-toolbar {
+    position: relative;
+  }
+
+  .leads-chip[data-tip] {
+    position: static;
+  }
+
+  .leads-chip[data-tip]::after {
+    right: auto;
+    left: 0;
+    width: min(280px, 100%);
+  }
+}
+
+/* Телефон: провайдери — під один рядок, чипи відкриваються натисканням. */
+@media (max-width: 640px) {
+  .leads-providers-fold {
+    display: inline-flex;
+  }
+
+  .leads-providers:not(.is-open) {
+    display: none;
+  }
 }
