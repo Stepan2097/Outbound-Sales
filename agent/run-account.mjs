@@ -314,10 +314,8 @@ log(`сесію відкрито (${session.sessionId}${session.resumed ? ', п�
   // and the page is judged again. A checkpoint or code is never touched.
   if (!signedIn && /login form|сторінка входу/.test(reason)) {
     try {
-      const saved = await portal.credentials();
-      if (await signInWithPassword(page, saved)) {
+      if (await signInWithPassword(page, () => portal.credentials())) {
         log('🔑 на сторінці входу підставлено збережений пароль акаунта');
-        await portal.log('agent.login', 'Saved password entered on the sign-in page', { url }, 'info');
         ({ signedIn, url, reason, seen } = await settle(page, 60000));
       }
     } catch (error) {

@@ -78,12 +78,16 @@ export async function settle(page, timeoutMs = 40000) {
  * running is a profile the next visit is refused, and the account would then
  * look broken for a reason that has nothing to do with LinkedIn.
  */
-export async function probeLogin({ api, chromium, profileRemoteId, timeoutMs = 40000 }) {
+export async function probeLogin({ api, chromium, profileRemoteId, timeoutMs = 40000, credentials = null }) {
   const session = await api.open(profileRemoteId, chromium);
   try {
     const page = session.context.pages()[0] || await session.context.newPage();
     await page.goto('https://www.linkedin.com/feed/', { waitUntil: 'domcontentloaded', timeout: 60000 });
-    const state = await settle(page, timeoutMs);
+    let state = await settle(page, timeoutMs);
+    // A parked account is opened by nobody else, so the saved password goes in here too.
+    if (!state.signedIn && credentials && /login form|сторінка входу/.test(state.reason)) {
+      if (await signInWithPassword(page, credentials).catch(() => false)) state = await settle(page, timeoutMs);
+    }
     session.signedIn?.(state.signedIn);
     // Не ввійшли — що саме на екрані (власник 23.10: «чіткіше формулюй чому
     // заблокований, а краще скрін відправляй»): заголовок сторінки і знімок.
@@ -120,29 +124,60 @@ export function describeLoginState(state = {}) {
 }
 
 /**
- * The sign-in page, filled from the account's saved login (власник 21.12:
- * «скрипт на сторінці логіну підставить пароль»). Only when the page really is
- * the form, with a password field on it: a checkpoint, a code or a chooser is
- * left exactly as it is. Returns true when the form was submitted; the caller
- * settles again and judges the result. The password is typed, never logged.
+ * Mark the sign-in form a person would see. LinkedIn's «Welcome back» page
+ * (22.12, Susana Alvarez) holds two copies of the form, one under the other,
+ * outside any <form>, with hashed ids and `type=button` — so it is found by what
+ * is on top at the middle of the password field, and by the button's own words.
  */
-export async function signInWithPassword(page, { login = null, password = null } = {}) {
-  if (!password) return false;
-  const field = page.locator('input#password, input[name="session_password"]').first();
-  if (!(await field.count().catch(() => 0)) || !(await field.isVisible().catch(() => false))) return false;
-  if (login) {
-    const user = page.locator('input#username, input[name="session_key"]').first();
-    if (await user.count().catch(() => 0) && await user.isVisible().catch(() => false)) {
-      const current = await user.inputValue().catch(() => '');
-      if (!current.trim()) { await user.click(); await user.type(login, { delay: 60 }); }
-    }
-  }
-  await field.click();
+export function markSignIn() {
+  const onTop = (el) => {
+    const box = el.getBoundingClientRect();
+    if (!box.width || !box.height) return false;
+    const hit = document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2);
+    return Boolean(hit && (hit === el || el.contains(hit)));
+  };
+  document.querySelectorAll('[data-sign-in]').forEach((el) => el.removeAttribute('data-sign-in'));
+  const password = [...document.querySelectorAll('input[type="password"]')].find(onTop);
+  if (!password) return null;
+  const words = /^(sign in|log in|увійти|войти|iniciar sesión)$/i;
+  const button = [...document.querySelectorAll('button')].find((el) =>
+    onTop(el) && (el.type === 'submit' || words.test((el.innerText || '').trim())) && words.test((el.innerText || '').trim()));
+  const user = [...document.querySelectorAll('input#username, input[name="session_key"], input[autocomplete~="username"]')].find(onTop);
+  password.setAttribute('data-sign-in', 'password');
+  button?.setAttribute('data-sign-in', 'button');
+  user?.setAttribute('data-sign-in', 'user');
+  return { button: Boolean(button), user: Boolean(user), userEmpty: Boolean(user && !user.value.trim()) };
+}
+
+/**
+ * The sign-in page, filled from the account's saved login (власник 21.12:
+ * «скрипт на сторінці логіну підставить пароль»). Only on linkedin.com and only
+ * when a password field is on the screen: a checkpoint or a code is left as it
+ * is. The password is asked for after the form is found, because the portal
+ * counts every time it hands one out. It is typed, never logged. Returns true
+ * when the form was submitted; the caller settles again and judges the result.
+ */
+export async function signInWithPassword(page, credentials, { leaveMs = 30000 } = {}) {
+  const at = new URL(page.url());
+  if (!/(^|\.)linkedin\.com$/.test(at.hostname) || !/\/(login|uas\/login)/.test(at.pathname)) return false;
+  const form = await page.evaluate(markSignIn);
+  if (!form) return false;
+  const { login = null, password = null } = await credentials() ?? {};
+  if (!password || (form.userEmpty && !login)) return false;
+  if (form.userEmpty) await page.locator('[data-sign-in="user"]').pressSequentially(login, { delay: 60 });
+  const field = page.locator('[data-sign-in="password"]');
   await field.fill('');
-  await field.type(password, { delay: 70 });
+  try {
+    await field.pressSequentially(password, { delay: 70 });
+  } catch {
+    // Playwright's own message can quote what was being typed.
+    throw new Error('поле пароля не прийняло введення');
+  }
   await sleep(600);
-  const submit = page.locator('button[type="submit"]').first();
-  if (await submit.count().catch(() => 0)) await submit.click();
+  if (form.button) await page.locator('[data-sign-in="button"]').click();
   else await field.press('Enter');
+  // The form stays on the screen while LinkedIn answers; judged now, it would read as refused.
+  const deadline = Date.now() + leaveMs;
+  while (Date.now() < deadline && /\/(login|uas\/login)/.test(new URL(page.url()).pathname)) await sleep(500);
   return true;
 }

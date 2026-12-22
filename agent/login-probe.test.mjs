@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { settle } from './lib/login-probe.mjs';
+import { settle, signInWithPassword } from './lib/login-probe.mjs';
 
 // `settle` is the one judgement both the visit and the daily check read. It is
 // tested against a page double rather than a browser: what matters is the
@@ -62,30 +62,40 @@ test('сторінка, яка поїхала з-під запиту, не вв�
 });
 
 // 21.12: the sign-in page gets the account's saved password, typed, and nothing else.
-function formPage({ visible = true, userValue = '' } = {}) {
-  const typed = [];
-  const field = (name, value = '') => ({
-    count: async () => (visible ? 1 : 0), isVisible: async () => visible, inputValue: async () => value,
-    click: async () => {}, fill: async () => {}, press: async () => typed.push([name, 'Enter']),
-    type: async (text) => typed.push([name, text]), first() { return this; }
-  });
-  const submit = { count: async () => 1, click: async () => typed.push(['submit']), first() { return this; } };
-  return { typed, locator: (selector) => /password/.test(selector) ? field('password') : /username|session_key/.test(selector) ? field('login', userValue) : submit };
+function formPage({ url = 'https://www.linkedin.com/login/', form = { button: true, user: false, userEmpty: false } } = {}) {
+  const did = [];
+  let at = url;
+  return { did, url: () => at, evaluate: async () => form, locator: (selector) => {
+    const name = selector.match(/"(\w+)"/)[1];
+    return { fill: async () => {}, pressSequentially: async (text) => did.push([name, text]),
+      press: async (key) => { did.push([name, key]); at = 'https://www.linkedin.com/feed/'; },
+      click: async () => { did.push([name, 'click']); at = 'https://www.linkedin.com/feed/'; } };
+  } };
 }
+const saved = async () => ({ login: 'a@b.c', password: 'secret' });
 
-test('signInWithPassword types the saved password and submits the form', async () => {
-  const { signInWithPassword } = await import('./lib/login-probe.mjs');
+test('the «Welcome back» page gets the password and its own Sign in button', async () => {
   const page = formPage();
-  assert.equal(await signInWithPassword(page, { login: 'a@b.c', password: 'secret' }), true);
-  assert.deepEqual(page.typed, [['login', 'a@b.c'], ['password', 'secret'], ['submit']]);
+  assert.equal(await signInWithPassword(page, saved), true);
+  assert.deepEqual(page.did, [['password', 'secret'], ['button', 'click']]);
 });
 
-test('signInWithPassword does nothing without a saved password or without the form', async () => {
-  const { signInWithPassword } = await import('./lib/login-probe.mjs');
-  const none = formPage();
-  assert.equal(await signInWithPassword(none, { login: 'a@b.c', password: null }), false);
-  assert.deepEqual(none.typed, []);
-  const hidden = formPage({ visible: false });
-  assert.equal(await signInWithPassword(hidden, { password: 'secret' }), false);
-  assert.deepEqual(hidden.typed, []);
+test('an empty e-mail field is filled too, and without a saved e-mail nothing is sent', async () => {
+  const form = { button: false, user: true, userEmpty: true };
+  const page = formPage({ form });
+  assert.equal(await signInWithPassword(page, saved), true);
+  assert.deepEqual(page.did, [['user', 'a@b.c'], ['password', 'secret'], ['password', 'Enter']]);
+  const bare = formPage({ form });
+  assert.equal(await signInWithPassword(bare, async () => ({ login: null, password: 'secret' })), false);
+  assert.deepEqual(bare.did, []);
+});
+
+test('no form, a checkpoint or another site: the password is not even asked for', async () => {
+  let asked = 0;
+  const ask = async () => { asked += 1; return saved(); };
+  for (const page of [formPage({ form: null }), formPage({ url: 'https://www.linkedin.com/checkpoint/challenge/' }), formPage({ url: 'https://linkedin.com.example.net/login/' })]) {
+    assert.equal(await signInWithPassword(page, ask), false);
+    assert.deepEqual(page.did, []);
+  }
+  assert.equal(asked, 0);
 });

@@ -57,6 +57,9 @@ import {
 import { nextCandidates, takeFromCampaigns } from "./feed.mjs";
 import { reassignBlockedAccount } from "./reassign.mjs";
 
+/** How many times a day the saved LinkedIn password is handed to the agent, per account. */
+const LOGIN_PASSWORD_TRIES = 3;
+
 /**
  * The warm-up's HTTP surface, mounted under /api/warmup.
  *
@@ -4146,12 +4149,22 @@ export async function handleWarmupApi({ request, response, url, sendJson, readJs
       // error, the session's record and the screenshot, the model answers
       // before the report goes to the group (власник 03.11).
       // The saved password of this one account, for the sign-in page the agent
-      // lands on when LinkedIn has logged the profile out (власник 21.12). Only
-      // the account the agent is working on, only when a password was saved; it
-      // is never written to a log or an event.
+      // lands on when LinkedIn has logged the profile out (власник 21.12). The
+      // value never goes to a log or an event; that it was handed out does — and
+      // that record is the limit: LinkedIn locks an account that keeps trying a
+      // password, so after three in a day it waits for a person. No record, no password.
       if (action === "login.credentials") {
+        const none = (reason) => { sendJson(response, 200, { success: true, login: null, password: null, reason }); return true; };
         const password = account.password_cipher ? decryptSecret(account.password_cipher) : null;
-        sendJson(response, 200, { success: true, login: account.login || null, password: password || null });
+        if (!password) return none("no_password");
+        const since = new Date(Date.now() - 24 * 60 * 60_000).toISOString();
+        const tries = await anty.from("wl_events").select("id").eq("account_id", account.id)
+          .eq("type", "login.password_used").gte("created_at", since).limit(LOGIN_PASSWORD_TRIES).rows();
+        if (tries.length >= LOGIN_PASSWORD_TRIES) return none("daily_limit");
+        const noted = await logEvent({ accountId: account.id, type: "login.password_used",
+          message: `Агент узяв збережений пароль для сторінки входу — ${account.label}` }, { returning: true });
+        if (!noted) return none("not_recorded");
+        sendJson(response, 200, { success: true, login: account.login || null, password });
         return true;
       }
 

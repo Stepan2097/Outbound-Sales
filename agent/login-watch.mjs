@@ -76,7 +76,7 @@ const antyApi = process.env.WARMUP_ANTY_API
 
 const probe = async (account) => {
   if (!antyApi) throw new Error('WARMUP_ANTY_API не заданий — нема де відкрити профіль');
-  return probeLogin({ api: antyApi, chromium, profileRemoteId: account.profileRemoteId });
+  return probeLogin({ api: antyApi, chromium, profileRemoteId: account.profileRemoteId, credentials: () => portal.credentials(account.id) });
 };
 
 let stopping = false;

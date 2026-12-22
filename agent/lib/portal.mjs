@@ -98,8 +98,8 @@ export class Portal {
     return answer?.success ? answer.explanation ?? null : null;
   }
   /** The saved sign-in of this account: { login, password } (either may be null). */
-  async credentials() {
-    const answer = await this.#post({ action: 'login.credentials' });
+  async credentials(accountId = this.accountId) {
+    const answer = await this.#post({ action: 'login.credentials', accountId });
     return answer?.success ? { login: answer.login ?? null, password: answer.password ?? null } : { login: null, password: null };
   }
   /** The screen a parked account stops on, for the portal to read into its note; health stays as it is. */
