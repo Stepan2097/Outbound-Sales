@@ -5,7 +5,7 @@
 export const PREVIEW_KEY = "outbound:preview:v1";
 const SESSION_KEY = "outbound:session:v1";
 const MAX_CHARS = 600_000;
-const WAIT_MS = 2500;
+const WAIT_MS = 4000;
 // Тут показують ключі доступу і паролі: їхня розмітка в браузері не лишається.
 const NEVER = new Set(["view-account", "view-warmup"]);
 
@@ -45,13 +45,15 @@ export function dropPreview() {
 export function settlePreview() {
   const preview = document.getElementById("bootPreview");
   if (!preview) return;
-  // Майже все: список розмов доходить раніше за саму розмову, і на половині мигало «Оберіть пінг ліворуч».
+  // Майже все, що було: екран малюється частинами.
   const enough = Math.max(60, Number(preview.dataset.chars) * 0.85 || 0);
   const until = Date.now() + WAIT_MS;
   const look = () => {
     if (!preview.isConnected) return;
     const live = document.querySelector(".workspace > .view.active");
-    if ((live?.textContent.length || 0) >= enough || Date.now() > until) return dropPreview();
+    // Головного на екрані ще нема — екран сам каже це міткою, скільки б тексту не було поруч.
+    const pending = live?.querySelector("[data-screen-pending]");
+    if ((!pending && (live?.textContent.length || 0) >= enough) || Date.now() > until) return dropPreview();
     setTimeout(look, 50);
   };
   look();

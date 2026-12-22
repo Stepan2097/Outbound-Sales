@@ -623,6 +623,15 @@ async function openToday({ keepSelection = false } = {}) {
     }
   }
   today.loading = true;
+  // Після перезавантаження відкрита розмова читається разом зі списком, а не після нього: список уже
+  // видно зі знімка, а замість розмови до 4 с стояло «Оберіть пінг ліворуч» (Тестер 22.12).
+  const early = Boolean(today.data && today.restoreSelected && inboxMode === "work" && today.blockFilter !== "archive");
+  if (early) {
+    today.selected = today.restoreSelected;
+    today.restoreSelected = "";
+    today.restoreFallback = allItems()[0]?.pingId || "";
+    void loadDetail(today.selected);
+  }
   render();
   try {
     today.data = await api(`/api/today?scope=${today.scope}`);
@@ -652,14 +661,16 @@ async function openToday({ keepSelection = false } = {}) {
   // а в списку вона стоїть угорі «Відкрита зараз». Не відкрилась (пінг видалено, чужий) — перша в черзі.
   const restoring = today.restoreSelected;
   today.restoreSelected = "";
-  if (restoring) today.selected = restoring;
+  if (early && today.selected) { /* Уже відкрито — чи людина тим часом вибрала іншу. */ }
+  else if (restoring) today.selected = restoring;
   else if (!keepSelection || !known.some((item) => item.pingId === today.selected)) today.selected = first?.pingId || "";
-  today.restoreFallback = restoring ? first?.pingId || "" : "";
+  if (!early) today.restoreFallback = restoring ? first?.pingId || "" : "";
   render();
   // «Усі розмови» читають пінги лише заради кнопки «До роботи»: картку не відкриваємо —
   // відкриття відповіді позначає її прочитаною.
   // Повернулись на екран, а відкритий «Архів»: читаємо його, картку ліда не відкриваємо.
   if (inboxMode === "work" && today.blockFilter === "archive") return void loadArchive();
+  if (early && today.selected && (today.detailLoading || today.detail?.item?.pingId === today.selected)) return;
   if (inboxMode !== "work") return void renderWarmupInbox();
   if (today.selected) void loadDetail(today.selected);
   else today.detail = null;
@@ -1214,7 +1225,8 @@ function pendingHtml(detail) {
 }
 
 function workHtml() {
-  if (today.detailLoading && !today.detail) return `<p class="today-empty">Відкриваю…</p>`;
+  // data-screen-pending: минулий вигляд екрана (app/boot-preview.js) стоїть, доки тут не буде самої розмови.
+  if (!today.detail && !today.detailError && (today.detailLoading || (today.loading && !today.loadedAt))) return `<p class="today-empty" data-screen-pending>Відкриваю…</p>`;
   if (today.detailError) return `<p class="today-empty is-error">${escapeHtml(today.detailError)}</p>`;
   const detail = today.detail;
   if (!detail) return `<p class="today-empty">Оберіть пінг ліворуч.</p>`;

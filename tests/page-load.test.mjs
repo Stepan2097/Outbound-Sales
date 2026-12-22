@@ -200,3 +200,63 @@ test("the look is kept with its scroll, and never under the accounts chosen afte
     assert.equal(store.has(PREVIEW_KEY), false, "екран із ключами не лишається");
   } finally { Object.assign(globalThis, before); }
 });
+
+test("the look stays until the conversation itself is there, however long the list beside it is", async () => {
+  let pending = true;
+  const live = { textContent: "x".repeat(5000), querySelector: () => pending ? {} : null };
+  const box = { isConnected: true, dataset: { chars: "5000" }, remove() { this.isConnected = false; } };
+  const before = globalThis.document;
+  globalThis.document = { getElementById: () => box, querySelector: () => live };
+  try {
+    const { settlePreview } = await import(`../app/boot-preview.js?settle=${Date.now()}`);
+    settlePreview();
+    await new Promise((resolve) => setTimeout(resolve, 120));
+    assert.equal(box.isConnected, true, "список є, розмови ще нема");
+    pending = false;
+    await new Promise((resolve) => setTimeout(resolve, 120));
+    assert.equal(box.isConnected, false);
+  } finally { globalThis.document = before; }
+});
+
+function todayBoot({ item, list, saved = "p-2" }) {
+  const asked = [];
+  const today = { data: { blocks: { replies: [{ pingId: "p-1" }, { pingId: "p-2" }] } }, scope: "all", restoreSelected: saved, selected: "", drafts: new Map(), detail: null, blockFilter: "" };
+  const main = loadMain(["openToday", "loadDetail", "allItems"], {
+    today, inboxMode: "work", BLOCKS: [["replies"]], applySavedWorkspace() {}, render() {}, renderWarmupInbox() {}, loadArchive() {}, silentItems: () => [], rememberScreen() {}, recallScreen: () => null, writeDraft() {}, queueMicrotask,
+    document: { querySelector: () => null },
+    api: (path) => { asked.push(path.split("&")[0]); return path.startsWith("/api/today/item") ? item(path) : path.startsWith("/api/today?") ? list() : Promise.resolve({}); }
+  });
+  return { run: () => main.get("openToday")(), today, asked };
+}
+const detailOf = (path) => ({ item: { pingId: new URL(path, "https://x").searchParams.get("pingId"), channel: "email" } });
+const blocks = { blocks: { replies: [{ pingId: "p-1" }, { pingId: "p-3" }] } };
+
+test("after a reload the open conversation is read beside the list, once, and stays open", async () => {
+  let release;
+  const app = todayBoot({ item: async (path) => detailOf(path), list: () => new Promise((resolve) => { release = () => resolve(blocks); }) });
+  const running = app.run();
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.equal(app.today.detail?.item.pingId, "p-2", "розмова є, хоч список ще читається");
+  release();
+  await running;
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.equal(app.today.selected, "p-2", "лишається, навіть коли вийшла з черги");
+  assert.equal(app.asked.filter((path) => path.startsWith("/api/today/item")).length, 1);
+});
+
+test("a person picked while the list was still coming is not replaced; a conversation that is gone gives way to the first", async () => {
+  let release;
+  const picked = todayBoot({ item: async (path) => detailOf(path), list: () => new Promise((resolve) => { release = () => resolve(blocks); }) });
+  const running = picked.run();
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  picked.today.selected = "p-3";
+  picked.today.detail = { item: { pingId: "p-3" } };
+  release();
+  await running;
+  assert.equal(picked.today.selected, "p-3");
+  const gone = todayBoot({ item: async (path) => { if (path.includes("p-2")) throw new Error("нема"); return detailOf(path); }, list: async () => blocks });
+  await gone.run();
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.equal(gone.today.detail?.item.pingId, "p-1");
+  assert.ok(!gone.today.detailError);
+});
