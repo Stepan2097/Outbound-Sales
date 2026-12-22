@@ -893,6 +893,11 @@ export async function handleEspApi({ request, response, url, sendJson, readJson,
       sendJson(response, 404, { success: false, error: "Такої розмови немає." });
       return true;
     }
+    // Сторінка каже, кому людина пише; не збіглося з розмовою — лист не йде нікому.
+    if (body.contact && String(body.contact).trim().toLowerCase() !== conversation.contact) {
+      sendJson(response, 409, { success: false, code: "other_contact", error: "На екрані інша людина, ніж у цій розмові. Лист не пішов: відкрийте розмову ще раз." });
+      return true;
+    }
     if (stubFor(conversation.sender) && !esp.sequenceOn) {
       sendJson(response, 409, { success: false, code: "not_connected", error: `Пошту ${conversation.sender} не підключено (працює заглушка) — відповідь нікуди б не пішла, тож її не надіслано й не записано.` });
       return true;

@@ -1,8 +1,9 @@
 // Tab-local display snapshots and short-lived safe reads. Every key belongs to
 // the authenticated person, role and workspace; nothing is recalled before the
 // shell has established that scope. Writes invalidate answers, never get cached.
-const PREFIX = "outbound:screen:v2:";
-const LEGACY_PREFIX = "outbound:screen:v1:";
+// v3: знімки v2 могли нести рядок проксі з паролем (таск 8aa7ef3a) — вони стираються.
+const PREFIX = "outbound:screen:v3:";
+const LEGACY_PREFIXES = ["outbound:screen:v1:", "outbound:screen:v2:"];
 const MAX_SNAPSHOT_CHARS = 512_000;
 const MAX_SNAPSHOTS = 12;
 const MAX_READS = 80;
@@ -92,8 +93,23 @@ export async function loadScreens() {
     snapshots.clear();
     for (const row of rows || []) if (row?.scope === own && row.key) snapshots.set(row.key, { at: row.at, value: row.value });
     snapshotsFor = own;
+    const warmup = snapshots.get("warmup");
+    if (dropSavedProxies(warmup?.value)) {
+      return inStore("readwrite", (store) => store.put({ id: own + ":warmup", scope: own, key: "warmup", ...warmup }));
+    }
   });
   await Promise.race([read.catch(() => {}), new Promise((resolve) => setTimeout(resolve, 400))]);
+}
+
+/** Знімок «Акаунтів» до 22.12 зберігав рядок проксі з логіном і паролем; лишається «є чи нема». */
+export function dropSavedProxies(value) {
+  let found = false;
+  for (const profile of Array.isArray(value?.profiles) ? value.profiles : []) {
+    if (typeof profile?.proxy !== "string") continue;
+    profile.proxy = Boolean(profile.proxy);
+    found = true;
+  }
+  return found;
 }
 
 function forgetDbSnapshots(keepScope = "") {
@@ -168,7 +184,7 @@ export function invalidateScreens(keepScope = "") {
   try {
     const keepPrefix = keepScope ? PREFIX + keepScope + ":" : "";
     for (const key of storageKeys()) {
-      if ((key.startsWith(PREFIX) || key.startsWith(LEGACY_PREFIX)) && (!keepPrefix || !key.startsWith(keepPrefix))) window.sessionStorage.removeItem(key);
+      if ((key.startsWith(PREFIX) || LEGACY_PREFIXES.some((prefix) => key.startsWith(prefix))) && (!keepPrefix || !key.startsWith(keepPrefix))) window.sessionStorage.removeItem(key);
     }
   } catch { /* Nothing stored, nothing to forget. */ }
 }

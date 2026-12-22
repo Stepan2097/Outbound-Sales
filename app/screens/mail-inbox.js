@@ -36,6 +36,9 @@ export const unibox = {
   list: null,
   thread: null,
   openKey: null,
+  // Написане, що ще не пішло, — за розмовою: текст однієї людини не потрапляє в поле іншої.
+  unsent: new Map(),
+  sending: new Set(),
   selected: new Set(),
   notice: "",
   error: "",
@@ -85,10 +88,14 @@ export async function loadUniboxList() {
 }
 
 async function openThread(key) {
+  if (!key) return;
   unibox.openKey = key;
   unibox.notice = "";
+  if (unibox.thread?.thread.key !== key) unibox.thread = null;
   try {
     const answer = await api(`/api/esp/unibox/thread?key=${encodeURIComponent(key)}`);
+    // Поки розмова читалась, могли відкрити іншу: пізня відповідь на екран не стає.
+    if (unibox.openKey !== key) return;
     unibox.thread = answer;
     if (answer.thread.unread) {
       await api("/api/esp/unibox/read", { method: "POST", body: JSON.stringify({ key }) }).catch(() => null);
@@ -96,6 +103,7 @@ async function openThread(key) {
       if (row && row.unread) { row.unread = false; unibox.list.counts.unread = Math.max(0, unibox.list.counts.unread - 1); }
     }
   } catch (error) {
+    if (unibox.openKey !== key) return;
     unibox.openKey = null;
     unibox.notice = error?.message || "Розмова не відкрилась.";
   }
@@ -240,11 +248,11 @@ function threadHtml() {
       </header>
       <ul class="unibox-messages">${messages}</ul>
       ${row.unsubscribed ? '<p class="mail-banner"><i data-lucide="ban"></i><span>Людина відписалась — відповідати не можна.</span></p>' : `
-      <form class="unibox-reply" id="uniboxReply">
-        <textarea id="uniboxReplyText" rows="5" placeholder="Відповідь піде з ${escapeAttr(row.sender)} у цьому ж треді, простим текстом із підписом."></textarea>
+      <form class="unibox-reply" id="uniboxReply" data-key="${escapeAttr(row.key)}" data-contact="${escapeAttr(row.contact)}">
+        <textarea id="uniboxReplyText" rows="5" placeholder="Відповідь піде з ${escapeAttr(row.sender)} у цьому ж треді, простим текстом із підписом.">${escapeHtml(unibox.unsent.get(row.key) || "")}</textarea>
         <div class="unibox-reply-bar">
           <small>${escapeHtml(hint)}</small>
-          <button class="primary-button" type="submit"><i data-lucide="send"></i><span>Відповісти</span></button>
+          <button class="primary-button" type="submit"${unibox.sending.has(row.key) ? " disabled" : ""}><i data-lucide="send"></i><span>Відповісти</span></button>
         </div>
       </form>`}
       ${unibox.notice ? `<p class="esp-notice">${escapeHtml(unibox.notice)}</p>` : ""}
@@ -364,17 +372,43 @@ root()?.addEventListener("input", (event) => {
 root()?.addEventListener("submit", async (event) => {
   if (event.target.id !== "uniboxReply") return;
   event.preventDefault();
+  // Лист іде людині, чия розмова на екрані з цим полем, а не тій, яку саме відкривають.
+  const { key, contact } = event.target.dataset;
   const text = document.getElementById("uniboxReplyText")?.value || "";
+  if (!key || unibox.sending.has(key)) return;
   const button = event.target.querySelector("button[type=submit]");
   if (button) button.disabled = true;
+  unibox.sending.add(key);
+  unibox.unsent.set(key, text);
+  let notice;
   try {
-    const answer = await api("/api/esp/conversations/reply", { method: "POST", body: JSON.stringify({ key: unibox.openKey, text }) });
-    unibox.notice = answer.stub ? "Записано як надіслане через заглушку — у мережу не пішло." : "Надіслано.";
-    await openThread(unibox.openKey);
+    const answer = await api("/api/esp/conversations/reply", { method: "POST", body: JSON.stringify({ key, contact, text }) });
+    unibox.unsent.delete(key);
+    notice = answer.stub ? "Записано як надіслане через заглушку — у мережу не пішло." : "Надіслано.";
+    unibox.sending.delete(key);
+    if (unibox.openKey === key) await openThread(key);
   } catch (error) {
-    unibox.notice = error?.message || "Відповідь не пішла.";
-    renderUnibox();
-    const field = document.getElementById("uniboxReplyText");
-    if (field) field.value = text;
+    unibox.sending.delete(key);
+    notice = error?.message || "Відповідь не пішла.";
   }
+  // За цей час могли перейти до іншої людини: тоді рядок каже, про кого він, і поле не чіпає.
+  if (unibox.openKey === key) {
+    unibox.notice = notice;
+    renderUnibox();
+  } else if (!unibox.openKey) {
+    unibox.notice = `${contact}: ${notice}`;
+    renderUnibox();
+  } else {
+    unibox.notice = `${contact}: ${notice}`;
+    const line = document.querySelector("#uniboxMail .esp-notice");
+    if (line) line.textContent = unibox.notice;
+    else document.querySelector("#uniboxMail .unibox-thread")?.insertAdjacentHTML("beforeend", `<p class="esp-notice">${escapeHtml(unibox.notice)}</p>`);
+  }
+});
+
+// Набране лишається за своєю розмовою, коли екран перемальовується чи відкривають іншу.
+root()?.addEventListener("input", (event) => {
+  if (event.target.id !== "uniboxReplyText") return;
+  const key = event.target.form?.dataset.key;
+  if (key) unibox.unsent.set(key, event.target.value);
 });

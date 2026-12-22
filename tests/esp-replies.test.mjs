@@ -177,3 +177,24 @@ test("on the stub, outside the acceptance cycle, a quick reply is refused — no
   assert.equal(answer.status, 409);
   assert.equal(answer.payload.code, "not_connected");
 });
+
+test("a reply whose page showed another person is refused before anything is sent or journalled (8aa7ef3a)", async (t) => {
+  const w = await world(t);
+  await w.cstore.enroll(w.campaign.id, [{ email: "olena@northwind.com", name: "Olena Koval", country: "Poland" }]);
+  await w.cstore.setState(w.campaign.id, "running");
+  await w.tick(TUESDAY);
+  w.connector.deliver(ANNA, reply("olena@northwind.com", "Thursday?"), { threadId: w.connector.sent[0].threadId });
+  await w.poll(at(1));
+  const { handleEspApi } = await import("../esp/api.mjs");
+  const before = await allEntries();
+  let answer = null;
+  await handleEspApi({
+    request: { method: "POST", auth: { profile: { role: "admin", email: "a@b.c" } } }, response: {}, url: new URL("http://x/api/esp/conversations/reply"),
+    sendJson: (_r, status, payload) => { answer = { status, payload }; },
+    readJson: async () => ({ key: conversations(before)[0].key, contact: "somebody@else.com", text: "hi" }),
+    esp: { connector: w.connector, sequenceOn: true }
+  });
+  assert.deepEqual([answer.status, answer.payload.code], [409, "other_contact"]);
+  assert.equal((await allEntries()).length, before.length);
+  assert.equal(w.connector.sent.length, 1);
+});

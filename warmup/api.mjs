@@ -15,7 +15,7 @@ import {
 } from "./strategy.mjs";
 import { SESSION_WINDOW, insideWindow, nextSession, windowLabel } from "./schedule.mjs";
 import { HEALTH_LABEL, HEALTH_VALUES, deriveStatus, isHealth, pauseCause } from "./status.mjs";
-import { PLATFORMS, parseProxy, platformOf, proxyString, retag, userTags, withUserTags } from "./platform.mjs";
+import { PLATFORMS, parseProxy, platformOf, retag, userTags, withUserTags } from "./platform.mjs";
 import { CLAIM_STATUS, OUTREACH_COLUMNS, OUTREACH_STATUSES, describeClaim, describeOutreach, linkedinSlug, personSnapshot, sentBy } from "./outreach.mjs";
 import {
   ACCEPTED_STATUS, INVITE_HELD_OUTCOMES, INVITE_OUTCOMES, INVITE_PERSON_OUTCOMES, MAX_INVITES_PER_RUN, MAX_INVITE_CHECKS_PER_RUN,
@@ -1016,7 +1016,8 @@ function profilesView() {
         // Anty's own tags on the profile («живий», «Ban») — shown and edited in the table.
         tags: userTags(row.tags),
         startPage: row.start_page,
-        proxy: row.proxy?.host ? proxyString(row.proxy) : null,
+        // Лише «є чи нема»: рядок проксі несе логін і пароль, а сторінці вони ні до чого.
+        proxy: Boolean(row.proxy?.host),
         lastLaunchedAt: row.last_launched_at,
         owner: row.created_by_name?.trim() || row.created_by_email || null,
         ownerEmail: row.created_by_email,

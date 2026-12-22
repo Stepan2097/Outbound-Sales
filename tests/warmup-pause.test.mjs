@@ -493,8 +493,12 @@ test("a pause for LinkedIn's weekly invitation limit reads as the limit, with it
   rows.wl_events.find((row) => row.type === "run.warning").created_at = `${isoOf(morning(0))}T07:00:00.000Z`;
   rows.wl_events.filter((row) => row.type === "run.warning")[1].created_at = `${isoOf(morning(0))}T07:05:00.000Z`;
 
+  rows.anty_browser_profiles[0].proxy = { type: "http", host: "10.0.0.1", port: 8080, username: "proxy-login", password: "proxy-pass" };
   const list = await call({ method: "GET", path: "/api/warmup/profiles" });
   const row = list.payload.profiles.find((profile) => profile.account?.id === "acc-1");
+  // Сторінці досить знати, що проксі є: логін і пароль у браузер не йдуть (таск 8aa7ef3a).
+  assert.equal(row.proxy, true);
+  assert.doesNotMatch(JSON.stringify(list.payload), /proxy-login|proxy-pass|10\.0\.0\.1/);
   assert.equal(row.status, "limited", "the newest warning was the limit");
   assert.deepEqual(row.pause, { until: pausedUntil, cause: "invite_limit" });
 

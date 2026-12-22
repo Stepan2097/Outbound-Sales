@@ -39,12 +39,12 @@ test("display snapshots cannot be recalled anonymously or across users/workspace
 test("a page reload keeps only the newly authenticated person's display snapshots", async () => {
   setCacheScope("reload-workspace:user-a");
   rememberScreen("contacts", { name: "same user" });
-  storage.set('outbound:screen:v2:someone-else:contacts', JSON.stringify({ at: Date.now(), value: { name: "other user" } }));
+  storage.set('outbound:screen:v3:someone-else:contacts', JSON.stringify({ at: Date.now(), value: { name: "other user" } }));
   const reloaded = await import("../app/cache.js?reload-isolation-test");
   assert.equal(reloaded.recallScreen("contacts"), null, "auth must finish first");
   reloaded.setCacheScope("reload-workspace:user-a");
   assert.equal(reloaded.recallScreen("contacts").value.name, "same user");
-  assert.equal(storage.has('outbound:screen:v2:someone-else:contacts'), false);
+  assert.equal(storage.has('outbound:screen:v3:someone-else:contacts'), false);
 });
 
 test("scope changes reset in-memory screens and advance the guard even for same-user relogin", () => {
