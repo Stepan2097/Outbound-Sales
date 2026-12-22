@@ -575,6 +575,36 @@
   }
 }
 
+@media (max-width: 720px) {
+  /* Стрілки, «Сьогодні», «Вчора» й дата — одним рядком. */
+  .work-dates {
+    flex: 1 1 100%;
+    flex-wrap: nowrap;
+    gap: 4px;
+  }
+
+  .work-dates > * {
+    flex: none;
+  }
+
+  .work-dates button:not(.icon-button) {
+    padding-inline: 8px;
+  }
+
+  .work-dates input[type="date"] {
+    flex: 1 1 0;
+    min-width: 0;
+    padding-inline: 6px;
+  }
+
+  /* Довге ім'я переноситься: перші цифри видно без прокрутки вбік. */
+  .work-team td:first-child {
+    min-width: 130px;
+    overflow-wrap: anywhere;
+    white-space: normal;
+  }
+}
+
 /* Заплановані: кому писати повторно сьогодні; перенесені — з червоною позначкою. */
 .work-plan {
   display: grid;

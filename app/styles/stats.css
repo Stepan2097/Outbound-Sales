@@ -53,5 +53,7 @@
 .stats-subtle { color: var(--muted); }
 @media (max-width: 720px) {
   .stats-funnel-row { grid-template-columns: 110px 1fr 40px; }
+  /* Довга адреса переноситься: перші цифри видно без прокрутки вбік. */
+  .stats-table td:not(.is-number) { min-width: 140px; overflow-wrap: anywhere; white-space: normal; }
 }
 .stats-note { margin: -4px 0 10px; font-size: 12px; }

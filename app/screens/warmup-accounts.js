@@ -262,7 +262,7 @@ function warmupRelativeTime(iso) {
   if (!iso) return "—";
   const minutes = Math.round((Date.parse(iso) - Date.now()) / 60000);
   if (!Number.isFinite(minutes)) return "—";
-  const time = new Date(iso).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  const time = new Date(iso).toLocaleTimeString("uk-UA", { hour: "2-digit", minute: "2-digit" });
   if (minutes <= 0) return time;
   if (minutes < 60) return `${time} · через ${minutes} хв`;
   return `${time} · через ${Math.round(minutes / 60)} год`;
@@ -274,7 +274,7 @@ function warmupNextSessionCell(profile) {
   if (profile.isRunningNow) return '<span class="warmup-due">відкритий зараз</span>';
   if (!next) return "";
   if (next.overdue) return '<span class="warmup-due">сесія зараз</span>';
-  const time = new Date(next.at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  const time = new Date(next.at).toLocaleTimeString("uk-UA", { hour: "2-digit", minute: "2-digit" });
   return `<span title="Сесія прогріву: стрічка, перегляди, запити в друзі. Розмови читаються окремо, протягом дня.">прогрів ${next.today ? "о" : "завтра о"} ${time}</span>`;
 }
 

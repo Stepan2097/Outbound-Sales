@@ -384,6 +384,7 @@ details.esp-row > summary {
   font: 12.5px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+}
 
 /* ESP 16: звіти й строк зберігання. */
 
@@ -503,6 +504,7 @@ details.esp-row > summary {
 }
 
 .esp-report-split td:first-child {
+  min-width: 140px;
   white-space: normal;
   overflow-wrap: anywhere;
 }
@@ -525,4 +527,7 @@ details.esp-row > summary {
 .esp-report-retention p {
   margin: 4px 0 0;
 }
+
+@media (max-width: 640px) {
+  .esp-report-splits { grid-template-columns: minmax(0, 1fr); }
 }

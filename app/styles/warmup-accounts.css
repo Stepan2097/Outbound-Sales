@@ -249,6 +249,9 @@
   grid-template-columns: minmax(0, 1fr) auto auto;
   background: var(--surface);
 }
+.warmup-queue-list li:has(> :nth-child(4)) {
+  grid-template-columns: minmax(0, 1fr) auto auto auto;
+}
 /* Permanent, against a real person, once. It should not look like the button
    next to it. */
 .warmup-queue-list a {
@@ -258,12 +261,17 @@
   white-space: nowrap;
 }
 @media (max-width: 640px) {
-  .warmup-queue-list li {
+  .warmup-queue-list li,
+  .warmup-queue-list li:has(> :nth-child(4)) {
     grid-template-columns: auto minmax(0, 1fr);
   }
 
   .warmup-queue-list .warmup-lead-who {
     grid-column: 1 / -1;
+  }
+
+  .warmup-queue-list .pill {
+    justify-self: start;
   }
 }
 /* A queue belongs to the account, so a person claimed by a different campaign
@@ -367,6 +375,7 @@
     padding: 0;
   }
 
+  .warmup-list-panel .warmup-state-cell .pill,
   .warmup-list-panel .warmup-state-next,
   .warmup-list-panel .warmup-invites-health {
     white-space: normal;
@@ -403,6 +412,7 @@
 
 .wa-section {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 10px;
   padding: 14px 0 0;
   border-top: 1px solid var(--line);
@@ -693,10 +703,11 @@
   gap: 4px;
 }
 .warmup-invites-health {
+  /* В один рядок із попередженням LinkedIn вона виштовхувала «Кампанію» й край картки за екран. */
+  max-width: 180px;
   font-size: 11px;
   color: var(--muted);
   font-variant-numeric: tabular-nums;
-  white-space: nowrap;
 }
 .warmup-invites-bar {
   display: block;

@@ -67,7 +67,7 @@
 
 .warmup-mail-table th,
 .warmup-mail-table td {
-  padding: 10px 12px;
+  padding: 10px 8px;
   border-bottom: 1px solid var(--line);
   text-align: left;
   vertical-align: top;
@@ -83,21 +83,21 @@
 
 .warmup-mail-table th {
   vertical-align: bottom;
-  white-space: nowrap;
 }
 
 .warmup-mail-table tbody td {
   vertical-align: middle;
 }
 
-.warmup-mail-status {
-  white-space: nowrap;
-}
-
 .warmup-mail-status .pill {
-  display: block;
+  display: flex;
   width: fit-content;
+  height: auto;
+  min-height: 26px;
   margin-top: 4px;
+  padding-block: 3px;
+  border-radius: 13px;
+  white-space: normal;
 }
 
 .warmup-mail-table small {
@@ -112,7 +112,7 @@
 }
 
 .warmup-mail-progress {
-  width: 90px;
+  width: 72px;
   height: 6px;
   margin: 0 0 6px auto;
   border-radius: 3px;
@@ -127,8 +127,7 @@
 }
 
 .warmup-mail-action {
-  text-align: right;
-  white-space: nowrap;
+  min-width: 176px;
 }
 
 .warmup-mail-log {
@@ -399,7 +398,8 @@
 }
 
 .warmup-mail-table td .acc-state {
-  display: inline-flex;
+  display: flex;
+  width: fit-content;
   margin-top: 4px;
 }
 
@@ -429,7 +429,7 @@
 /* Вхід — кнопка з підписом, окремим рядком над рештою дій (таск 8aa7ef3a). */
 .warmup-mail-action .acc-signin {
   display: flex;
-  margin: 0 0 6px auto;
+  margin: 6px 0;
   border-color: var(--accent);
   color: var(--accent-ink);
 }
@@ -445,7 +445,6 @@
 
 .warmup-mail-action .warmup-mail-refusal {
   max-width: 260px;
-  margin-left: auto;
   white-space: normal;
   overflow-wrap: anywhere;
 }
@@ -457,10 +456,6 @@
 .warmup-mail-tag-row td {
   padding-top: 0;
   background: var(--surface-sunk);
-}
-
-.warmup-mail-action {
-  white-space: nowrap;
 }
 
 .warmup-mail-action .icon-button {
@@ -483,8 +478,17 @@
   border: 0;
   background: none;
   gap: 6px;
+  justify-content: flex-start;
+  max-width: 100%;
   color: var(--ink);
   text-align: left;
+  white-space: normal;
+}
+
+/* Довга адреса переноситься, а не виштовхує кнопки рядка за край таблиці. */
+.warmup-mail-email strong {
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .warmup-mail-email:hover,
@@ -495,6 +499,7 @@
 }
 
 .warmup-mail-email svg {
+  flex: none;
   width: 14px;
   height: 14px;
   color: var(--muted);
@@ -609,6 +614,11 @@
 /* Телефон: пошта — картка (адреса, стан, дія, нижче числа), статистика по днях гортається у своєму
    контейнері (таск 8aa7ef3a). */
 @media (max-width: 720px) {
+  /* «Запустити всі» з'являється з даними: рядок кнопок стоїть окремо, сторінка не зсувається. */
+  .warmup-mail-head-actions {
+    flex: 1 1 100%;
+  }
+
   .warmup-mail-page .blk-list > .table-wrap {
     overflow: visible;
     border: 0;
@@ -655,7 +665,6 @@
     flex-wrap: wrap;
     align-items: center;
     gap: 8px;
-    white-space: normal;
   }
 
   .warmup-mail-table > tbody > tr.warmup-mail-row > td[data-label]::before {
@@ -666,29 +675,12 @@
     font-size: 12px;
   }
 
-  .warmup-mail-email {
-    max-width: 100%;
-    justify-content: flex-start;
-    white-space: normal;
-  }
-
-  .warmup-mail-email strong {
-    min-width: 0;
-    overflow-wrap: anywhere;
-  }
-
-  .warmup-mail-email svg {
-    flex: none;
-  }
-
-  .warmup-mail-progress,
-  .warmup-mail-action .acc-signin,
-  .warmup-mail-action .warmup-mail-refusal {
+  .warmup-mail-progress {
     margin-left: 0;
   }
 
   .warmup-mail-action .acc-signin {
-    margin-bottom: 0;
+    margin: 0;
   }
 
   .warmup-mail-action .warmup-mail-refusal {

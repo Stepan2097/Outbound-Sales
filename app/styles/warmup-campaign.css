@@ -707,11 +707,13 @@
    кампанії, а стратегія прогріву — останнім рядком через тонку лінію. */
 .warmup-overview {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 14px;
 }
 .warmup-overview .warmup-funnel-panel {
   display: grid;
   gap: 8px;
+  margin-bottom: 14px;
 }
 .warmup-funnel-head {
   display: flex;
@@ -748,6 +750,7 @@
 .warmup-overview .home-step-value {
   grid-area: value;
   font-size: 22px;
+  white-space: nowrap;
 }
 .warmup-overview .home-step-label {
   grid-area: label;
