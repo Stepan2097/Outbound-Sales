@@ -18,12 +18,14 @@ function harness(read) {
     "contactFolderId", "crmContactRows", "contactTotal", "contactOffset", "contactSearch", "selectedContactId",
     "contactRecord", "contactDrafts", "contactDraftsBusy", "contactDraftsError", "contactDraftForm", "contactsLoadedAt",
     "contactsLoading", "contactsError", "fetchContactFolders", "loadContactFolders", "loadContactPage", "selectContactFolder",
-    "openContactsScreen", "openContact"
+    "openContactsScreen", "openContact", "takeContact", "takeDraftForm", "contactPagePath", "contactListShown",
+    "contactOpenId", "contactPreview", "contactCardError", "contactCustomOpen", "contactBeforeCall"
   ];
   const globals = {
     api: (path, options) => { asked.push({ path, signal: options?.signal }); return read(path, options); },
     cachedRead: (key, loader, options) => loader({ signal: options?.signal }),
-    renderContacts: () => {}, refreshIcons: () => {}, rememberContacts: () => {}, recallContacts: () => false,
+    answerTurn: () => { let current = 0; return { next: () => (current += 1), is: (mine) => mine === current }; },
+    renderContacts: () => {}, renderContactCard: () => {}, refreshIcons: () => {}, rememberContacts: () => {}, recallContacts: () => false,
     loadContactHistory: () => {}, loadContactMail: () => {}, AbortController, URLSearchParams,
     document: { getElementById: (id) => {
       if (!elements.has(id)) elements.set(id, { value: "", addEventListener: (type, fn) => { handlers[`${id}:${type}`] = fn; } });

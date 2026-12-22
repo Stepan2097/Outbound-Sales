@@ -445,7 +445,32 @@
 
 .contacts-sidebar > .panel, .contacts-detail > .panel { min-width: 0; }
 
-@media (max-width: 900px) { .contacts-layout { grid-template-columns: minmax(0, 1fr); } }
+@media (max-width: 900px) {
+  .contacts-layout { grid-template-columns: minmax(0, 1fr); }
+
+  /* Картка тут стоїть під списком: поки нікого не вибрано, порожня не займає місця. */
+  .contacts-detail:has(#contactCardBody > .empty-state) { display: none; }
+
+  .contact-card-panel { scroll-margin-top: var(--sp-2); }
+}
+
+/* Що не прочиталось: одне речення й «Повторити» поруч із тим, що вже показано. */
+
+.contact-problem,
+.contact-history > .contact-problem {
+  margin: 0;
+  color: var(--red);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+
+.contact-card > .contact-problem { margin-bottom: 10px; }
+
+.contact-card-wait {
+  margin: 10px 0 0;
+  color: var(--muted);
+  font-size: 13px;
+}
 
 /* ── Повідомлення, які модель написала людині ──────────────────────────────
    Одна кнопка в шапці блоку, під нею — те, що з неї вийшло. Текст не йде сам:

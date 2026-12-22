@@ -5,7 +5,7 @@
 // Telegram.
 
 import {
-  HISTORY_EVENT_LABEL, api, escapeAttr, escapeHtml, linkIfUrl, onScreen, refreshIcons, relativeTime, setHtml, setText, uaPlural
+  HISTORY_EVENT_LABEL, answerTurn, api, escapeAttr, escapeHtml, linkIfUrl, onScreen, patchHtml, refreshIcons, relativeTime, setText, uaPlural
 } from "../core.js";
 import { cachedRead, onCacheReset, onReadsInvalidated, recallScreen, rememberScreen } from "../cache.js";
 import { loadPitchProducts, pitchProducts } from "../pitch-products.js";
@@ -18,26 +18,35 @@ import {
 // «Оновити» тут нема, тож нова папка чи нова людина з'являється, коли повертаєшся
 // на екран, а не коли пам'ятаєш, що її треба шукати.
 // Продукт чернеток — картки «Смислів» (16.10), той самий список, що в кампаніях.
-onScreen("contacts", { open: () => { void loadPitchProducts(); void openContactsScreen(); } });
+onScreen("contacts", { open: () => {
+  // Картка вже може стояти (збережена людина), тож продукти стають у форму, щойно прийшли.
+  void loadPitchProducts().then(() => { if (selectedContactId) renderContactCard(); });
+  void openContactsScreen();
+} });
 
 const CONTACTS_STALE_MS = 60_000;
 
 async function openContactsScreen() {
-  // After a reload the last folder and page are drawn at once from this tab's
-  // memory (`app/cache.js`); being as old as they are, they are also stale, so
-  // the CRM is read again right behind them.
-  if (recallContacts()) renderContacts();
-  const stale = Date.now() - contactsLoadedAt > CONTACTS_STALE_MS;
-  // «…/#contacts/<id>» — одна людина відкривається одразу (таск 92abd9df: показати збережене без підготовки).
+  // After a reload the last folder, page and person are drawn at once from this
+  // tab's memory (`app/cache.js`); being as old as they are, they are also stale,
+  // so the CRM is read again right behind them.
+  // «…/#contacts/<id>» — одна людина відкривається одразу (таск 92abd9df: показати збережене без підготовки);
+  // вона сильніша за збережену, тож адреса читається до пам'яті.
   const linked = String(globalThis.location?.hash || "").match(/^#contacts\/([\w-]+)/)?.[1];
-  if (linked) selectedContactId = linked;
-  const selectedAtOpen = selectedContactId;
+  const recalled = recallContacts();
+  const stale = Date.now() - contactsLoadedAt > CONTACTS_STALE_MS;
+  if (linked) takeContact(linked);
+  if (recalled || linked) renderContacts();
+  // Картка не чекає на папки. Мить паузи — для showContactCard: він відкриває екран і
+  // тут-таки свою людину, і попередню тоді читати ні до чого.
+  const before = contactReads.cardMine;
+  const card = Promise.resolve().then(() => (selectedContactId && !contactDraftsBusy && contactReads.cardMine === before ? openContact(selectedContactId) : null));
   try {
     await loadContactFolders({ force: stale });
-    if (selectedAtOpen && selectedContactId === selectedAtOpen && !contactDraftsBusy) await openContact(selectedAtOpen, { keepDraftForm: true });
   } catch {
     // Помилку CRM уже видно в самому списку (contactsError).
   }
+  await card;
 }
 
 // Контакти CRM. Папка на двадцять дві тисячі людей не їздить у /api/state, тож
@@ -71,6 +80,18 @@ let contactSearch = "";
 let selectedContactId = null;
 
 let contactRecord = null;
+
+// Чия картка зараз у стані (запис, чернетки, форма). Та сама людина відкривається ще
+// раз — показане лишається до нової відповіді; інша — починає з чистого.
+let contactOpenId = "";
+
+// Рядок списку цієї людини: картка стоїть із нього, поки CRM віддає повний запис.
+let contactPreview = null;
+
+let contactCardError = "";
+
+// «Додаткові поля CRM» відкриті: перемальовування їх не закриває.
+let contactCustomOpen = false;
 
 // Запит, наші повідомлення і відповіді. Читається з прогріву окремо від картки,
 // бо картка — з CRM, і одна не має чекати на другу.
@@ -110,12 +131,17 @@ let contactsLoadedAt = 0;
 
 let contactsRecalled = false;
 
-/** Папки й сторінка списку, як їх востаннє показали, — щоб після перезавантаження екран не стояв порожній. */
+// Остання прочитана сторінка списку разом із запитом, на який вона відповідь: за
+// ним видно, чи рядки на екрані ще ті, що просять, і лише таку пару запам'ятовують.
+let contactListShown = null;
+
+/** Папки, сторінка списку й вибрана людина, як їх востаннє показали, — щоб після перезавантаження екран не стояв порожній. */
 function rememberContacts() {
-  if (contactsError || !contactFoldersLoaded) return;
+  if (contactsError || !contactFoldersLoaded || !contactListShown) return;
+  const { path, ...list } = contactListShown;
   rememberScreen("contacts", {
-    folders: contactFolders, folderId: contactFolderId, rows: crmContactRows,
-    total: contactTotal, offset: contactOffset, search: contactSearch, foldersAt: contactsLoadedAt
+    folders: contactFolders, foldersAt: contactsLoadedAt, ...list, selectedId: selectedContactId,
+    card: contactRecord ? { contact: contactRecord, drafts: contactDrafts, beforeCall: contactBeforeCall } : null
   });
 }
 
@@ -133,6 +159,16 @@ function recallContacts() {
   contactOffset = Number(saved.offset) || 0;
   contactSearch = String(saved.search || "");
   contactsLoadedAt = Number(saved.foldersAt) || 0;
+  contactListShown = { path: contactPagePath(), folderId: contactFolderId, rows: crmContactRows, total: contactTotal, offset: contactOffset, search: contactSearch };
+  if (saved.selectedId && !selectedContactId) {
+    takeContact(saved.selectedId);
+    if (String(saved.card?.contact?.id ?? "") === selectedContactId) {
+      contactRecord = saved.card.contact;
+      contactDrafts = saved.card.drafts || null;
+      contactBeforeCall = saved.card.beforeCall || null;
+      takeDraftForm();
+    }
+  }
   // Пошук, з яким цю сторінку читали, стоїть і в полі — інакше список і поле
   // говорили б різне.
   const input = document.getElementById("contactSearchInput");
@@ -148,7 +184,7 @@ let contactsError = "";
 // to a contact ID: A → B → A must not accept the first A's late answer.
 const contactReads = {
   session: 0, folders: null, pageController: null, pageKey: "", pagePromise: null,
-  pageGeneration: 0, cardController: null, cardGeneration: 0, historyGeneration: 0,
+  pageTurn: answerTurn(), cardController: null, cardTurn: answerTurn(), cardMine: 0, historyGeneration: 0,
   mailGeneration: 0
 };
 
@@ -159,8 +195,8 @@ onReadsInvalidated((prefix) => {
 
 function resetContacts() {
   contactReads.session += 1;
-  contactReads.pageGeneration += 1;
-  contactReads.cardGeneration += 1;
+  contactReads.pageTurn.next();
+  contactReads.cardMine = contactReads.cardTurn.next();
   contactReads.historyGeneration += 1;
   contactReads.mailGeneration += 1;
   contactReads.pageController?.abort();
@@ -178,8 +214,14 @@ function resetContacts() {
   contactTotal = 0;
   contactOffset = 0;
   contactSearch = "";
+  contactListShown = null;
   selectedContactId = null;
+  contactOpenId = "";
+  contactPreview = null;
+  contactCardError = "";
+  contactCustomOpen = false;
   contactRecord = null;
+  contactBeforeCall = null;
   contactHistory = null;
   contactHistoryFor = "";
   contactHistoryNotice = "";
@@ -312,9 +354,9 @@ function renderContactFolderPicker() {
   const total = groups.reduce((sum, group) => sum + group.folders.length, 0);
   contactFolderActive = Math.min(Math.max(contactFolderActive, 0), Math.max(total - 1, 0));
   let index = 0;
-  options.innerHTML = total
+  patchHtml(options, total
     ? groups.map((group) => `${group.label ? `<div class="folder-picker-group">${escapeHtml(group.label)}</div>` : ""}${group.folders.map((item) => contactFolderOptionHtml(item, index++)).join("")}`).join("")
-    : `<div class="folder-picker-empty">Немає папки «${escapeHtml(contactFolderQuery.trim())}»</div>`;
+    : `<div class="folder-picker-empty">Немає папки «${escapeHtml(contactFolderQuery.trim())}»</div>`);
 }
 
 function contactFolderShown() {
@@ -365,21 +407,21 @@ function renderContacts() {
       : "Вибери папку, щоб побачити людей"
   );
 
-  setHtml("crmContactList", contactsError
-    ? `<div class="empty-state">${escapeHtml(contactsError)}</div>`
-    : crmContactRows.length
-      ? crmContactRows.map((contact) => `
-        <article class="contact-row ${contact.id === selectedContactId ? "active" : ""}" data-contact="${escapeAttr(contact.id)}">
+  // Невдале оновлення не ховає людей, яких уже показано: пояснення стає над ними.
+  const problem = contactsError ? contactProblemHtml(contactsError, "data-contacts-again") : "";
+  patchHtml(document.getElementById("crmContactList"), crmContactRows.length
+    ? problem + crmContactRows.map((contact) => `
+        <article class="contact-row ${String(contact.id) === String(selectedContactId) ? "active" : ""}" data-key="${escapeAttr(contact.id)}" data-contact="${escapeAttr(contact.id)}">
           <strong>${escapeHtml(contact.name || "Без імені")}</strong>
           <span>${escapeHtml([contact.position, contact.company].filter(Boolean).join(" · ") || "посада і компанія невідомі")}</span>
           <small>${escapeHtml([contact.country, contact.lead_status].filter(Boolean).join(" · "))}${contactChannelHint(contact)}</small>
         </article>
       `).join("")
-      : `<div class="empty-state">${contactsLoading ? "Читаємо контакти..." : contactFolderId ? "У цій папці нічого не знайшлося" : "Папку не вибрано"}</div>`);
+    : `<div class="empty-state">${problem || (contactsLoading ? "Читаємо контакти..." : contactFolderId ? "У цій папці нічого не знайшлося" : "Папку не вибрано")}</div>`);
 
   const from = contactTotal ? contactOffset + 1 : 0;
   const to = Math.min(contactOffset + CONTACT_PAGE_SIZE, contactTotal);
-  setHtml("contactPager", contactTotal > CONTACT_PAGE_SIZE
+  patchHtml(document.getElementById("contactPager"), contactTotal > CONTACT_PAGE_SIZE
     ? `
       <button type="button" id="contactPrevBtn" ${contactOffset === 0 ? "disabled" : ""}><i data-lucide="chevron-left"></i><span>Назад</span></button>
       <span>${from}–${to} з ${contactTotal}</span>
@@ -388,6 +430,12 @@ function renderContacts() {
     : "");
 
   renderContactCard();
+  refreshIcons();
+}
+
+/** Що не прочиталось, одним реченням, і кнопка, яка читає саме це ще раз. */
+function contactProblemHtml(text, again) {
+  return `<p class="contact-problem" role="status"><span>${escapeHtml(text)}</span> <button type="button" class="text-button" ${again}>Повторити</button></p>`;
 }
 
 /** Якими каналами до цієї людини взагалі можна дотягнутися. */
@@ -425,7 +473,7 @@ const contactFieldLabels = {
  * «запиту не було» є твердженням, і його не можна вимовити, не знаючи.
  */
 function contactRequestPill() {
-  if (contactHistoryNotice) {
+  if (contactHistoryNotice && !contactHistory) {
     return { text: "—", tone: "tone-muted", title: "Прогрів не відповів, тож про запит нічого не відомо" };
   }
   if (!contactHistory) {
@@ -447,44 +495,66 @@ function renderContactPill() {
   pill.title = title;
 }
 
+/** Людина на картці: повний запис, а доки його нема — те, що є в рядку списку. */
+function contactShown() {
+  if (contactRecord) return contactRecord;
+  if (!selectedContactId) return null;
+  contactPreview ||= crmContactRows.find((row) => String(row.id) === selectedContactId) || null;
+  return contactPreview || { id: selectedContactId };
+}
+
+// Поля, під які місце стоїть одразу, коли про людину ще нічого не прочитано.
+const CONTACT_FIRST_FIELDS = ["company", "position", "country", "email", "phone", "linkedin"];
+
+function contactFieldsHtml(contact) {
+  const partial = !contactRecord;
+  const rows = Object.entries(contactFieldLabels).map(([key, label]) => {
+    // У рядку списку LinkedIn може бути сторінкою компанії: профіль людини знає лише повний запис.
+    const value = partial && key === "linkedin" ? "" : contact[key];
+    const awaited = partial && (contactPreview ? key === "linkedin" && contactPreview.linkedin : CONTACT_FIRST_FIELDS.includes(key));
+    if (!value) return awaited ? `<div><dt>${escapeHtml(label)}</dt><dd>—</dd></div>` : "";
+    const text = key === "created_at" ? new Date(value).toLocaleDateString([], { dateStyle: "medium" }) : String(value);
+    return `<div><dt>${escapeHtml(label)}</dt><dd>${key === "linkedin" ? contactLinkedInLink(text) : linkIfUrl(text)}</dd></div>`;
+  }).join("");
+  if (rows) return rows;
+  return partial ? "" : "<div><dt>Порожньо</dt><dd>CRM не знає про цю людину нічого, крім імені</dd></div>";
+}
+
 function renderContactCard() {
-  const contact = contactRecord;
+  const body = document.getElementById("contactCardBody");
+  const contact = contactShown();
   if (!contact) {
     setText("contactCardTitle", "Контакт не вибрано");
     setText("contactCardSubtitle", "");
     const pill = document.getElementById("contactCardPill");
     if (pill) { pill.className = "pill tone-muted"; pill.textContent = "—"; }
-    setHtml("contactCardBody", `<div class="empty-state">Контакт не вибрано.</div>`);
+    patchHtml(body, `<div class="empty-state">Контакт не вибрано.</div>`);
     return;
   }
 
-  setText("contactCardTitle", contact.name || "Без імені");
-  setText("contactCardSubtitle", [contact.position, contact.company].filter(Boolean).join(" · ") || "посада і компанія невідомі");
+  const known = Boolean(contactRecord || contactPreview);
+  setText("contactCardTitle", known ? contact.name || "Без імені" : contactCardError ? "Контакт не прочитався" : "Читаємо контакт...");
+  setText("contactCardSubtitle", known ? [contact.position, contact.company].filter(Boolean).join(" · ") || "посада і компанія невідомі" : "");
   renderContactPill();
 
-  const rows = Object.entries(contactFieldLabels)
-    .map(([key, label]) => {
-      const value = contact[key];
-      if (!value) return "";
-      const text = key === "created_at" ? new Date(value).toLocaleDateString([], { dateStyle: "medium" }) : String(value);
-      return `<div><dt>${escapeHtml(label)}</dt><dd>${key === "linkedin" ? contactLinkedInLink(text) : linkIfUrl(text)}</dd></div>`;
-    })
-    .filter(Boolean)
-    .join("");
-
   const custom = contact.custom_fields && typeof contact.custom_fields === "object" && Object.keys(contact.custom_fields).length
-    ? `<details class="contact-custom"><summary>Додаткові поля CRM</summary><pre>${escapeHtml(JSON.stringify(contact.custom_fields, null, 2))}</pre></details>`
+    ? `<details class="contact-custom"${contactCustomOpen ? " open" : ""}><summary>Додаткові поля CRM</summary><pre>${escapeHtml(JSON.stringify(contact.custom_fields, null, 2))}</pre></details>`
     : "";
 
-  renderKeepingFocus(() => setHtml("contactCardBody", `
-    <dl class="contact-fields">${rows || `<div><dt>Порожньо</dt><dd>CRM не знає про цю людину нічого, крім імені</dd></div>`}</dl>
+  // Спершу хто це й що вже писали, а чернетки — після листування. Ключ — людина:
+  // набране для однієї не може лишитись у полі іншої.
+  patchHtml(body, `<div class="contact-card" data-key="contact-${escapeAttr(contact.id)}">
+    ${contactCardError ? contactProblemHtml(contactCardError, 'data-contact-again="card"') : ""}
+    <dl class="contact-fields">${contactFieldsHtml(contact)}</dl>
+    ${contactRecord || contactCardError ? "" : `<p class="contact-card-wait">Читаємо решту картки...</p>`}
     ${contact.description ? `<div class="contact-note"><strong>Нотатка з CRM</strong><p>${escapeHtml(contact.description)}</p></div>` : ""}
     ${custom}
     ${contactBeforeCallHtml()}
-    ${contactMessagesHtml()}
     ${contactHistoryFor && contactHistoryFor === String(contact.id) ? contactConversationHtml() : ""}
     ${contact.email ? contactMailHtml(contact.email) : ""}
-  `));
+    ${contactMessagesHtml(contact)}
+  </div>`);
+  refreshIcons();
 }
 
 /**
@@ -498,7 +568,7 @@ function contactBeforeCallHtml() {
     ? "<p>Сигналів за 90 днів не знайдено</p>"
     : `<ol>${(data.facts || []).map((row) => `<li>${escapeHtml(row.text)} <small>${escapeHtml([row.whose === "person" ? "пост людини" : row.publisher, row.date].filter(Boolean).join(" · "))} · <a href="${escapeAttr(row.url)}" target="_blank" rel="noopener">джерело</a></small></li>`).join("")}</ol>
        ${(data.questions || []).length ? `<strong>Питання${data.productName ? ` · ${escapeHtml(data.productName)}` : ""}</strong><ul>${data.questions.map((row) => `<li title="${escapeAttr(row.basis || "")}">${escapeHtml(row.text)}</li>`).join("")}</ul>` : ""}`;
-  return `<section class="contact-history contact-before-call"><strong>Перед розмовою</strong>${body}<small>зібрано ${escapeHtml(new Date(data.checkedAt).toLocaleDateString([], { dateStyle: "medium" }))}</small></section>`;
+  return `<section class="contact-history contact-before-call" data-key="before-call"><strong>Перед розмовою</strong>${body}<small>зібрано ${escapeHtml(new Date(data.checkedAt).toLocaleDateString([], { dateStyle: "medium" }))}</small></section>`;
 }
 
 const MAIL_EVENT_LABEL = {
@@ -521,12 +591,11 @@ function contactMailHtml(email) {
   const key = String(email).trim().toLowerCase();
   if (contactMailFor !== key) {
     void loadContactMail(key);
-    return '<section class="contact-history"><strong>Пошта</strong><p>Читаємо журнал пошти...</p></section>';
+    return '<section class="contact-history" data-key="mail"><strong>Пошта</strong><p>Читаємо журнал пошти...</p></section>';
   }
-  const body = contactMailNotice
-    ? `<p>Журнал пошти не прочитався: ${escapeHtml(contactMailNotice)}</p>`
-    : !contactMail
-      ? "<p>Читаємо журнал пошти...</p>"
+  const problem = contactMailNotice ? contactProblemHtml(`Журнал пошти не прочитався: ${contactMailNotice}`, 'data-contact-again="mail"') : "";
+  const body = !contactMail
+    ? problem ? "" : "<p>Читаємо журнал пошти...</p>"
       : !contactMail.length
         ? "<p>Холодних листів цій людині ще не було.</p>"
         : `<ol class="mail-feed">${contactMail.map((event) => {
@@ -548,13 +617,14 @@ function contactMailHtml(email) {
             ${detail}
           </li>`;
         }).join("")}</ol>`;
-  return `<section class="contact-history"><strong>Пошта</strong>${body}</section>`;
+  return `<section class="contact-history" data-key="mail"><strong>Пошта</strong>${problem}${body}</section>`;
 }
 
 async function loadContactMail(key) {
   const generation = ++contactReads.mailGeneration;
+  // Та сама адреса — прочитане лишається на місці до нової відповіді.
+  if (contactMailFor !== key) contactMail = null;
   contactMailFor = key;
-  contactMail = null;
   contactMailNotice = "";
   try {
     const payload = await api(`/api/esp/contacts/timeline?email=${encodeURIComponent(key)}`);
@@ -565,25 +635,6 @@ async function loadContactMail(key) {
     contactMailNotice = error?.message || "Журнал пошти не відповів.";
   }
   renderContactCard();
-  refreshIcons();
-}
-
-/**
- * Картка перемальовується цілком, а людина може саме писати в «що врахувати»: без
- * цього курсор зникав би щоразу, коли дочитується листування. Фокус і місце
- * курсору повертаються на поле з тим самим id.
- */
-function renderKeepingFocus(render) {
-  const body = document.getElementById("contactCardBody");
-  const active = document.activeElement;
-  const id = active && body?.contains?.(active) ? active.id : "";
-  const caret = id && typeof active.selectionStart === "number" ? [active.selectionStart, active.selectionEnd] : null;
-  render();
-  if (!id) return;
-  const next = document.getElementById(id);
-  if (!next || typeof next.focus !== "function") return;
-  next.focus();
-  if (caret && typeof next.setSelectionRange === "function") next.setSelectionRange(caret[0], caret[1]);
 }
 
 /**
@@ -654,17 +705,17 @@ function contactDraftHtml({ title, hint, text, copyText, count, label }) {
  * про це сервер, а тут лише показ. Текст ніколи не йде сам: він копіюється, а
  * надсилає його людина.
  */
-function contactMessagesHtml() {
+function contactMessagesHtml(contact) {
   const drafts = contactDrafts;
-  const choice = contactDraftChoice(contactRecord);
+  const choice = contactDraftChoice(contact);
   const products = pitchProducts();
   const productOptions = pitchProductOptions(products, choice.productId, escapeAttr, escapeHtml);
   const languageOptions = CONTACT_DRAFT_LANGUAGES
     .map(([code, label]) => `<option value="${code}"${code === choice.language ? " selected" : ""}>${escapeHtml(label)}</option>`)
     .join("");
-  const pill = drafts ? (drafts.provider === "local" ? "чернетка з брифу" : "AI") : "немає";
+  const pill = drafts ? (drafts.provider === "local" ? "чернетка з брифу" : "AI") : contactRecord ? "немає" : "—";
   const form = `
-    <form class="contact-draft-form" id="contactDraftForm" data-contact-draft-form>
+    <form class="contact-draft-form" id="contactDraftForm" data-contact-draft-form data-key="draft-${escapeAttr(contact.id)}">
       <div class="split-fields">
         <label>
           <span>Продукт</span>
@@ -680,11 +731,16 @@ function contactMessagesHtml() {
         <input id="contactInstructionInput" type="text" data-draft-field="instruction" value="${escapeAttr(choice.instruction)}" placeholder="Наприклад: коротше, без згадки ціни, зайти через їхній новий застосунок" />
       </label>
       <div class="button-row">
-        <button class="primary-button" type="submit" id="contactGenerateBtn"${contactDraftsBusy ? " disabled" : ""}><i data-lucide="sparkles"></i><span>${contactDraftsBusy ? "Пишемо..." : "Згенерувати три чернетки"}</span></button>
+        <button class="primary-button" type="submit" id="contactGenerateBtn"${contactDraftsBusy || !contactRecord ? " disabled" : ""}><i data-lucide="sparkles"></i><span>${contactDraftsBusy ? "Пишемо..." : "Згенерувати три чернетки"}</span></button>
       </div>
     </form>`;
   const problem = contactDraftsError ? `<p class="contact-messages-problem">${escapeHtml(contactDraftsError)}</p>` : "";
   const head = `<div class="contact-messages-head"><strong>Повідомлення</strong><span class="pill tone-muted" id="contactDraftsPill">${pill}</span></div>`;
+
+  // Чи є вже чернетки, знає лише повний запис: до нього «немає» було б вигадкою.
+  if (!drafts && !contactRecord) {
+    return `<section class="contact-messages">${head}${form}${contactCardError ? "" : `<p class="contact-messages-hint">Читаємо чернетки...</p>`}</section>`;
+  }
 
   if (!drafts) {
     return `<section class="contact-messages">
@@ -728,7 +784,7 @@ function contactMessagesHtml() {
 
 async function generateContactMessages() {
   const contactId = selectedContactId;
-  const generation = contactReads.cardGeneration;
+  const mine = contactReads.cardMine;
   if (!contactId || !contactRecord || contactDraftsBusy) return;
   contactDraftsBusy = true;
   contactDraftsError = "";
@@ -740,15 +796,15 @@ async function generateContactMessages() {
     });
     // Людину могли перемкнути, поки модель писала: чужі тексти на чужій картці
     // гірші за відсутні.
-    if (selectedContactId !== contactId || generation !== contactReads.cardGeneration) return;
+    if (selectedContactId !== contactId || !contactReads.cardTurn.is(mine)) return;
     contactDrafts = payload.drafts || null;
+    rememberContacts();
   } catch (error) {
-    if (selectedContactId === contactId && generation === contactReads.cardGeneration) contactDraftsError = error.message || "Не вдалося написати повідомлення.";
+    if (selectedContactId === contactId && contactReads.cardTurn.is(mine)) contactDraftsError = error.message || "Не вдалося написати повідомлення.";
   } finally {
-    if (generation === contactReads.cardGeneration) contactDraftsBusy = false;
-    if (selectedContactId === contactId && generation === contactReads.cardGeneration) {
+    if (contactReads.cardTurn.is(mine)) contactDraftsBusy = false;
+    if (selectedContactId === contactId && contactReads.cardTurn.is(mine)) {
       renderContactCard();
-      refreshIcons();
     }
   }
 }
@@ -796,7 +852,6 @@ export async function loadContactFolders({ force = false } = {}) {
       if (session === contactReads.session) {
         contactsLoading = false;
         renderContacts();
-        refreshIcons();
       }
     }
   })();
@@ -804,42 +859,50 @@ export async function loadContactFolders({ force = false } = {}) {
   try { await loading; } finally { if (contactReads.folders === loading) contactReads.folders = null; }
 }
 
-function loadContactPage() {
-  if (!contactFolderId) return Promise.resolve();
+/** Запит, на який список на екрані має бути відповіддю: папка, сторінка, пошук. */
+function contactPagePath() {
   const params = new URLSearchParams({
     folderId: contactFolderId,
     limit: String(CONTACT_PAGE_SIZE),
     offset: String(contactOffset)
   });
   if (contactSearch) params.set("search", contactSearch);
-  const path = `/api/contacts?${params}`;
+  return `/api/contacts?${params}`;
+}
+
+function loadContactPage() {
+  if (!contactFolderId) return Promise.resolve();
+  const path = contactPagePath();
   if (contactReads.pageKey === path && contactReads.pagePromise) return contactReads.pagePromise;
   contactReads.pageController?.abort();
   const controller = new AbortController();
   contactReads.pageController = controller;
-  const generation = ++contactReads.pageGeneration;
+  const mine = contactReads.pageTurn.next();
   contactReads.pageKey = path;
   contactsLoading = true;
   renderContacts();
   const loading = (async () => {
     try {
       const page = await cachedRead(`contacts:page:${path}`, ({ signal }) => api(path, { signal }), { ttlMs: CONTACTS_STALE_MS, signal: controller.signal });
-      if (generation !== contactReads.pageGeneration) return;
+      if (!contactReads.pageTurn.is(mine)) return;
       crmContactRows = page.contacts || [];
       contactTotal = page.total || 0;
       contactsError = "";
+      contactListShown = { path, folderId: contactFolderId, rows: crmContactRows, total: contactTotal, offset: contactOffset, search: contactSearch };
       rememberContacts();
     } catch (error) {
-      if (generation !== contactReads.pageGeneration || error.name === "AbortError") return;
-      crmContactRows = [];
-      contactTotal = 0;
+      if (!contactReads.pageTurn.is(mine) || error.name === "AbortError") return;
+      // Ті самі папка, сторінка й пошук — показане лишається; під іншими воно було б чужим.
+      if (contactListShown?.path !== path) {
+        crmContactRows = [];
+        contactTotal = 0;
+      }
       contactsError = error.message || "CRM не відповіла.";
     } finally {
-      if (generation === contactReads.pageGeneration) {
+      if (contactReads.pageTurn.is(mine)) {
         contactsLoading = false;
         contactReads.pagePromise = null;
         renderContacts();
-        refreshIcons();
       }
     }
   })();
@@ -864,50 +927,83 @@ async function selectContactFolder(folderId) {
  */
 export function showContactCard(contactId) {
   document.querySelector('.nav-item[data-view="contacts"]')?.click();
-  return openContact(String(contactId));
+  const opening = openContact(String(contactId));
+  revealContactCard();
+  return opening;
 }
 
-async function openContact(contactId, { keepDraftForm = false } = {}) {
+/** В одну колонку картка стоїть під списком: вибір людини переводить до неї. */
+function revealContactCard() {
+  if (!window.matchMedia?.("(max-width: 900px)").matches) return;
+  document.querySelector(".contact-card-panel")?.scrollIntoView?.({ block: "start", behavior: "smooth" });
+}
+
+/** Вибрати людину. Інша, ніж була, — стан картки починається з чистого; та сама — лишається. */
+function takeContact(contactId) {
+  const id = String(contactId);
+  selectedContactId = id;
+  // Адреса «#contacts/<id>» іде за вибором, інакше перезавантаження повертало б до людини з посилання.
+  const hash = String(globalThis.location?.hash || "");
+  if (/^#contacts\/[\w-]+/.test(hash) && hash !== `#contacts/${id}`) window.history.replaceState(null, "", `#contacts/${id}`);
+  if (contactOpenId === id) return;
+  contactOpenId = id;
+  contactPreview = null;
+  contactRecord = null;
+  contactDrafts = null;
+  contactBeforeCall = null;
+  contactDraftsBusy = false;
+  contactDraftsError = "";
+  contactDraftForm = { productId: "", language: "", instruction: "" };
+  contactCardError = "";
+  contactCustomOpen = false;
+}
+
+/**
+ * Продукт, мова й побажання беруться з того, що вже писали цій людині, щоб повтор не
+ * починався з чужих налаштувань. Вибране, поки картка вантажилась, сильніше.
+ */
+function takeDraftForm() {
+  if (!contactDrafts) return;
+  contactDraftForm = {
+    productId: contactDraftForm.productId || contactDrafts.productId || "",
+    language: contactDraftForm.language || contactDrafts.language || "",
+    instruction: contactDraftForm.instruction || contactDrafts.instruction || ""
+  };
+}
+
+async function openContact(contactId) {
+  const id = String(contactId);
+  // Модель саме пише цій людині: нове читання викинуло б її відповідь.
+  if (contactDraftsBusy && contactOpenId === id) return;
   contactReads.cardController?.abort();
   const controller = new AbortController();
   contactReads.cardController = controller;
-  const generation = ++contactReads.cardGeneration;
-  selectedContactId = contactId;
-  if (!keepDraftForm) {
-    contactRecord = null;
-    contactDrafts = null;
-    contactBeforeCall = null;
-    contactDraftsBusy = false;
-    contactDraftsError = "";
-    contactDraftForm = { productId: "", language: "", instruction: "" };
-  }
-  void loadContactHistory(contactId);
-  if (keepDraftForm && contactRecord?.email) void loadContactMail(String(contactRecord.email).trim().toLowerCase());
+  const mine = contactReads.cardTurn.next();
+  contactReads.cardMine = mine;
+  takeContact(id);
+  contactCardError = "";
+  void loadContactHistory(id);
+  if (contactRecord?.email) void loadContactMail(String(contactRecord.email).trim().toLowerCase());
+  rememberContacts();
   renderContacts();
   try {
-    const payload = await cachedRead(`contacts:card:${contactId}`, ({ signal }) => api(`/api/contacts/${encodeURIComponent(contactId)}`, { signal }), { ttlMs: 30_000, signal: controller.signal });
+    const payload = await cachedRead(`contacts:card:${id}`, ({ signal }) => api(`/api/contacts/${encodeURIComponent(id)}`, { signal }), { ttlMs: 30_000, signal: controller.signal });
     // Людину могли перемкнути, поки відповідь ішла: чужа картка з чужими текстами
     // гірша за порожню.
-    if (selectedContactId !== contactId || generation !== contactReads.cardGeneration) return;
+    if (selectedContactId !== id || !contactReads.cardTurn.is(mine)) return;
+    const first = !contactRecord;
     contactRecord = payload.contact;
     contactDrafts = payload.drafts || null;
     contactBeforeCall = payload.beforeCall || null;
-    // Продукт, мова й побажання беруться з того, що вже писали цій людині, щоб
-    // повтор не починався з чужих налаштувань.
-    if (contactDrafts && !keepDraftForm) {
-      contactDraftForm = {
-        productId: contactDrafts.productId || "",
-        language: contactDrafts.language || "",
-        instruction: contactDrafts.instruction || ""
-      };
-    }
+    if (first) takeDraftForm();
+    rememberContacts();
   } catch (error) {
     if (error.name === "AbortError") return;
-    if (selectedContactId !== contactId || generation !== contactReads.cardGeneration) return;
-    contactsError = error.message || "Не вдалося прочитати контакт.";
+    if (selectedContactId !== id || !contactReads.cardTurn.is(mine)) return;
+    // Не прочиталась одна людина — список лишається, пояснення стоїть на її картці.
+    contactCardError = error.message || "Не вдалося прочитати контакт.";
   }
-  renderContacts();
-  refreshIcons();
+  renderContactCard();
 }
 
 /**
@@ -917,9 +1013,12 @@ async function openContact(contactId, { keepDraftForm = false } = {}) {
  */
 async function loadContactHistory(contactId) {
   const generation = ++contactReads.historyGeneration;
+  // Та сама людина — прочитане лишається на місці до нової відповіді.
+  if (contactHistoryFor !== contactId) {
+    contactHistory = null;
+    contactOutreach = null;
+  }
   contactHistoryFor = contactId;
-  contactHistory = null;
-  contactOutreach = null;
   contactHistoryNotice = "";
   try {
     const payload = await warmupApi(`/history?crmContactId=${encodeURIComponent(contactId)}`);
@@ -932,20 +1031,19 @@ async function loadContactHistory(contactId) {
     contactHistoryNotice = error.message || "Прогрів не відповів.";
   }
   renderContactCard();
-  refreshIcons();
 }
 
 function contactConversationHtml() {
-  const body = contactHistoryNotice
-    ? `<p>Листування не прочиталося: ${escapeHtml(contactHistoryNotice)}</p>`
-    : !contactHistory
-      ? `<p>Читаємо листування...</p>`
+  const problem = contactHistoryNotice ? contactProblemHtml(`Листування не прочиталося: ${contactHistoryNotice}`, 'data-contact-again="history"') : "";
+  const body = !contactHistory
+    ? problem ? "" : `<p>Читаємо листування...</p>`
       : !contactHistory.length
         ? `<p>Ще нічого.</p>`
         : `<ol class="history-feed">${contactHistory.map(historyEntryHtml).join("")}</ol>`;
   return `
-    <section class="contact-history">
+    <section class="contact-history" data-key="linkedin">
       <strong>Листування в LinkedIn</strong>
+      ${problem}
       ${body}
     </section>
   `;
@@ -1003,9 +1101,12 @@ document.addEventListener("click", (event) => {
 });
 
 document.getElementById("crmContactList").addEventListener("click", async (event) => {
+  if (event.target.closest("[data-contacts-again]")) return void (await loadContactFolders({ force: true }));
   const row = event.target.closest("[data-contact]");
   if (!row) return;
-  await openContact(row.dataset.contact);
+  const opening = openContact(row.dataset.contact);
+  revealContactCard();
+  await opening;
 });
 
 document.getElementById("contactPager").addEventListener("click", async (event) => {
@@ -1023,7 +1124,7 @@ let contactSearchTimer = null;
 document.getElementById("contactSearchInput").addEventListener("input", (event) => {
   const value = event.target.value.trim();
   window.clearTimeout(contactSearchTimer);
-  contactReads.pageGeneration += 1;
+  contactReads.pageTurn.next();
   contactReads.pageController?.abort();
   contactReads.pagePromise = null;
   contactSearchTimer = window.setTimeout(async () => {
@@ -1052,7 +1153,19 @@ document.getElementById("contactCardBody").addEventListener("input", rememberCon
 
 document.getElementById("contactCardBody").addEventListener("change", rememberContactDraftField);
 
+// «toggle» не спливає, тож ловиться на шляху вниз.
+document.getElementById("contactCardBody").addEventListener("toggle", (event) => {
+  if (event.target.matches?.(".contact-custom")) contactCustomOpen = event.target.open;
+}, true);
+
 document.getElementById("contactCardBody").addEventListener("click", async (event) => {
+  const again = event.target.closest("[data-contact-again]")?.dataset.contactAgain;
+  if (again === "card") return void (await openContact(selectedContactId));
+  if (again) {
+    const reading = again === "mail" ? loadContactMail(contactMailFor) : loadContactHistory(selectedContactId);
+    renderContactCard();
+    return void (await reading);
+  }
   const copy = event.target.closest("[data-copy-text]");
   if (!copy) return;
   const label = copy.querySelector("span");

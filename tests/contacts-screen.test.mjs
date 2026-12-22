@@ -34,7 +34,9 @@ const NAMES = [
   "fetchContactFolders", "loadContactFolders", "loadContactPage", "selectContactFolder", "openContact",
   "loadContactHistory", "openContactsScreen", "contactsRecalled", "rememberContacts", "recallContacts",
   "contactDrafts", "contactBeforeCall", "contactDraftsBusy", "contactDraftsError", "contactDraftLanguage", "CONTACT_DRAFT_LANGUAGE_LABEL",
-  "contactDraftForm", "CONTACT_DRAFT_LANGUAGES", "contactDraftChoice", "renderKeepingFocus", "rememberContactDraftField",
+  "contactDraftForm", "CONTACT_DRAFT_LANGUAGES", "contactDraftChoice", "rememberContactDraftField",
+  "contactOpenId", "contactPreview", "contactCardError", "contactCustomOpen", "contactListShown", "contactPagePath", "contactProblemHtml",
+  "contactShown", "CONTACT_FIRST_FIELDS", "contactFieldsHtml", "revealContactCard", "takeContact", "takeDraftForm",
   "CONTACT_PRODUCT_KEY", "rememberedContactProduct", "rememberContactProduct",
   "wordCountLabel", "contactDraftHtml", "contactMessagesHtml", "contactBeforeCallHtml", "generateContactMessages"
 ];
@@ -81,7 +83,9 @@ function screen({ api, warmupApi, screens = new Map() } = {}) {
     escapeAttr: (value) => String(value ?? "").replace(/"/g, "&quot;"),
     uaPlural: (count, one, few, many) => (count % 10 === 1 && count % 100 !== 11 ? one : count % 10 >= 2 && count % 10 <= 4 && (count % 100 < 10 || count % 100 >= 20) ? few : many),
     setText: (id, value) => { byId(id).textContent = value; },
-    setHtml: (id, html) => { byId(id).innerHTML = html; },
+    // Сам patchHtml перевірений у patch-html.test.mjs; тут важить, що й куди йому віддають.
+    patchHtml: (target, html) => { target.innerHTML = html; },
+    answerTurn: () => { let current = 0; return { next: () => (current += 1), is: (mine) => mine === current }; },
     relativeTime: () => "вчора",
     linkIfUrl: (value) => value,
     refreshIcons: () => {},
@@ -339,7 +343,7 @@ test("на картці є форма: продукт, мова, «що врах
   openCardWithProducts(s, { country: "Ukraine" });
   s.get("renderContactCard")();
   const body = s.ids.contactCardBody.innerHTML;
-  assert.match(body, /<form class="contact-draft-form" id="contactDraftForm" data-contact-draft-form>/);
+  assert.match(body, /<form class="contact-draft-form" id="contactDraftForm" data-contact-draft-form data-key="draft-7">/);
   assert.match(body, /<select id="contactProductSelect"[^>]*>.*<option value="" selected>Без продукту — AI підбере з каталогу<\/option><option value="p-ad">FB аудит<\/option><option value="p-course">FB навчання<\/option>/s, "продукти — картки «Смислів»; не вибрано — AI підбере з каталогу");
   assert.match(body, /<select id="contactLanguageSelect"[^>]*>.*<option value="en">English<\/option><option value="uk" selected>Українською<\/option><option value="ru">Русский<\/option>/s, "для контакту з України мова за замовчуванням українська");
   assert.match(body, /<input id="contactInstructionInput" type="text" data-draft-field="instruction" value=""/);
@@ -398,28 +402,22 @@ test("вибране у формі переживає перемальовува
   assert.equal(s.get("contactDraftChoice")({ country: "Poland" }).productId, "");
 });
 
-test("перемальовування не відбирає фокус у поля «що врахувати»: курсор лишається там, де був", () => {
+test("перемальовування не відбирає фокус у поля «що врахувати»: та сама картка йде через patchHtml з тим самим ключем і набраним текстом", async () => {
+  // Що patchHtml лишає поле, фокус і курсор за тим самим ключем — patch-html.test.mjs (typedKept).
   const s = screen();
   openCardWithProducts(s);
-  const input = s.byId("contactInstructionInput");
-  Object.assign(input, {
-    id: "contactInstructionInput",
-    selectionStart: 5,
-    selectionEnd: 5,
-    focus: () => s.calls.push("focus"),
-    setSelectionRange: (from, to) => s.calls.push({ caret: [from, to] })
-  });
-  s.byId("contactCardBody").contains = (node) => node === input;
-  s.main.context.document.activeElement = input;
+  const patched = [];
+  s.main.context.patchHtml = (target, html) => { patched.push([target, html]); };
   s.get("renderContactCard")();
-  assert.ok(s.calls.includes("focus"), "фокус не повернувся");
-  assert.deepEqual(s.calls.find((call) => call.caret), { caret: [5, 5] });
-
-  // Фокус був деінде — нічого не чіпаємо.
-  s.calls.length = 0;
-  s.main.context.document.activeElement = { id: "somewhereElse" };
+  await edit(s, "input", "instruction", "коротше");
   s.get("renderContactCard")();
-  assert.deepEqual(s.calls, []);
+  assert.equal(patched.length, 2);
+  for (const [target, html] of patched) {
+    assert.equal(target, s.ids.contactCardBody);
+    assert.match(html, /^<div class="contact-card" data-key="contact-7">/);
+    assert.match(html, /data-key="draft-7"/);
+  }
+  assert.match(patched[1][1], /id="contactInstructionInput"[^>]*value="коротше"/);
 });
 
 test("відправка форми запускає генерацію, а відправка чогось іншого на картці — ні", async () => {
