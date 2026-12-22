@@ -1357,6 +1357,19 @@ function say(text, tone = "is-ok") {
 
 const isWarmupFolder = () => (triage.warmupFolders || []).includes(String(triage.folderId || ""));
 
+/** Чи та сама людина ще на екрані: поки дія йшла, могли натиснути «Пропустити», і картка вже чужа. */
+const stillOn = (contact) => !triage.loading && triage.item?.contact?.id === contact.id;
+
+/** Дію завершено: далі наступна людина, а якщо до неї вже перейшли, її картка й текст лишаються. */
+function nextAfter(contact) {
+  if (stillOn(contact)) return loadNext();
+  readTexts();
+  renderTriage();
+}
+
+/** Підсумок про людину, якої на екрані вже немає, каже, про кого він. */
+const about = (contact, text) => (stillOn(contact) ? text : `${contact.name || "Попередній контакт"}: ${text}`);
+
 /** «Лише прогрів» (таск 88192844): людина в друзях заради прогріву, не лід; пошук Facebook для неї знімається. */
 async function decideWarmup() {
   const contact = triage.item?.contact;
@@ -1365,9 +1378,9 @@ async function decideWarmup() {
     await api("/api/triage/decide", { method: "POST", body: JSON.stringify({ contactId: contact.id, decision: "warmup" }) });
     say(`${contact.name || "Контакт"}: лише для прогріву, у «Нових» більше не з'явиться і не збагачується.`);
   } catch (error) {
-    return say(error.message, "is-bad"), renderTriage();
+    return say(about(contact, error.message), "is-bad"), readTexts(), renderTriage();
   }
-  await loadNext();
+  await nextAfter(contact);
 }
 
 async function setWarmupFolder(on) {
@@ -1389,9 +1402,9 @@ async function decideInvalid() {
     await api("/api/triage/decide", { method: "POST", body: JSON.stringify({ contactId: contact.id, decision: "invalid" }) });
     say(`${contact.name || "Контакт"} — не валідний, більше не з'явиться.`);
   } catch (error) {
-    return say(error.message, "is-bad"), renderTriage();
+    return say(about(contact, error.message), "is-bad"), readTexts(), renderTriage();
   }
-  await loadNext();
+  await nextAfter(contact);
 }
 
 async function skip() {
@@ -1478,6 +1491,7 @@ function tookNewContact() {
 
 async function sendLinkedin(outreachId) {
   readTexts();
+  const { contact } = triage.item;
   const friend = triage.item.linkedin.friends.find((row) => row.outreachId === outreachId);
   if (!triage.texts.linkedin.trim()) return say("Порожнє повідомлення — напишіть або згенеруйте текст.", "is-bad"), renderTriage();
   triage.sending = "linkedin";
@@ -1487,16 +1501,17 @@ async function sendLinkedin(outreachId) {
     tookNewContact();
     void loadRecent();
     const when = (iso) => new Date(iso).toLocaleString("uk-UA", { weekday: "short", hour: "2-digit", minute: "2-digit" });
-    say(answer.goesOutNow
+    say(about(contact, answer.goesOutNow
       ? `Повідомлення піде з ${friend?.accountName || "акаунта"} за кілька хвилин — окремою короткою сесією.`
       : answer.limitReached
         ? `Денний ліміт повідомлень ${friend?.accountName || "акаунта"}${answer.perDay ? ` (${answer.perDay})` : ""} вичерпано — повідомлення піде ${answer.goesOutAt ? when(answer.goesOutAt) : "у наступну сесію"}.`
-        : `Повідомлення стало в чергу ${friend?.accountName || "акаунта"}${answer.goesOutAt ? ` — піде ${when(answer.goesOutAt)}` : ""}: акаунт зараз не можна відкрити (пауза чи потрібен вхід).`);
+        : `Повідомлення стало в чергу ${friend?.accountName || "акаунта"}${answer.goesOutAt ? ` — піде ${when(answer.goesOutAt)}` : ""}: акаунт зараз не можна відкрити (пауза чи потрібен вхід).`));
     triage.sending = "";
-    await loadNext();
+    await nextAfter(contact);
   } catch (error) {
     triage.sending = "";
-    say(error.message || "Не вдалося поставити повідомлення в чергу.", "is-bad");
+    say(about(contact, error.message || "Не вдалося поставити повідомлення в чергу."), "is-bad");
+    readTexts();
     renderTriage();
   }
 }
@@ -1504,6 +1519,9 @@ async function sendLinkedin(outreachId) {
 async function sendEmail() {
   readTexts();
   const contact = triage.item.contact;
+  // Скринька й текст — ті, що на екрані зараз: поки листи йдуть, картка може стати іншою людиною.
+  const { mailbox } = triage;
+  const { subject, body } = triage.texts;
   triage.sending = "email";
   renderTriage();
   // One letter per ticked address, all from the one mailbox chosen.
@@ -1513,7 +1531,7 @@ async function sendEmail() {
   for (const row of chosen) {
     try {
       const lead = { email: row.address, crmContactId: contact.id, name: contact.name, company: contact.company, country: contact.country, position: contact.position, source: "CRM", sourceDate: contact.created_at, verification: row.check?.status, verifiedAt: row.check?.checkedAt };
-      const answer = await api("/api/esp/send-one", { method: "POST", body: JSON.stringify({ lead, mailbox: triage.mailbox, subject: triage.texts.subject, body: triage.texts.body, source: "triage" }) });
+      const answer = await api("/api/esp/send-one", { method: "POST", body: JSON.stringify({ lead, mailbox, subject, body, source: "triage" }) });
       if (answer.ok) went.push(row.address); else failed.push(`${row.address}: ${answer.error || "не пішов"}`);
     } catch (error) {
       failed.push(`${row.address}: ${error.message || "не пішов"}`);
@@ -1522,12 +1540,13 @@ async function sendEmail() {
   triage.sending = "";
   if (went.length) tookNewContact();
   if (failed.length) {
-    say(`${went.length ? `Надіслано з ${triage.mailbox}: ${went.join(", ")}. ` : ""}Не пішло — ${failed.join("; ")}`, "is-bad");
+    say(about(contact, `${went.length ? `Надіслано з ${mailbox}: ${went.join(", ")}. ` : ""}Не пішло — ${failed.join("; ")}`), "is-bad");
+    readTexts();
     return renderTriage();
   }
-  say(`Надіслано з ${triage.mailbox}: ${went.join(", ")}.`);
+  say(about(contact, `Надіслано з ${mailbox}: ${went.join(", ")}.`));
   void loadRecent();
-  await loadNext();
+  await nextAfter(contact);
 }
 
 async function invite() {
@@ -1540,13 +1559,14 @@ async function invite() {
     tookNewContact();
     const account = triage.inviteAccounts.find((row) => row.id === triage.inviteAccount);
     void loadRecent();
-    say(`Запит у друзі від ${account?.label || "акаунта"} стоїть у черзі — після прийняття людина повернеться сюди першою.`);
+    say(about(contact, `Запит у друзі від ${account?.label || "акаунта"} стоїть у черзі — після прийняття людина повернеться сюди першою.`));
     triage.sending = "";
     triage.skip.push(String(contact.id));
-    await loadNext();
+    await nextAfter(contact);
   } catch (error) {
     triage.sending = "";
-    say(error.message || "Запит не поставлено.", "is-bad");
+    say(about(contact, error.message || "Запит не поставлено."), "is-bad");
+    readTexts();
     renderTriage();
   }
 }

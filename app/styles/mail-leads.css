@@ -173,6 +173,7 @@
 
 .leads-add {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 8px;
   padding: 14px;
   border: 1px solid var(--line);
@@ -183,6 +184,7 @@
 .leads-add label {
   color: var(--muted);
   font-size: 13px;
+  overflow-wrap: anywhere;
 }
 
 .leads-add textarea {
@@ -190,8 +192,18 @@
   font-size: 13px;
 }
 
+.leads-add-bar .primary-button {
+  max-width: 100%;
+}
+
+.leads-add-bar .primary-button span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 .leads-add-bar {
   display: flex;
+  flex-wrap: wrap;
   gap: 8px;
 }
 
@@ -249,8 +261,34 @@
   text-decoration: underline;
 }
 
+/* Довге переноситься: одним рядком адреса чи ім'я виштовхували решту колонок за край таблиці. */
+.leads-name {
+  white-space: normal;
+}
+
 .leads-email {
+  position: relative;
+  min-width: 200px;
+  overflow-wrap: anywhere;
+}
+
+.leads-table td.leads-email {
+  padding-left: 27px;
+}
+
+.leads-email .leads-dot {
+  position: absolute;
+  top: 16px;
+  left: 12px;
+}
+
+.leads-table td:nth-child(6) small {
   white-space: nowrap;
+}
+
+.leads-provider {
+  min-width: 100px;
+  overflow-wrap: anywhere;
 }
 
 .leads-campaigns {
@@ -260,7 +298,9 @@
 }
 
 .leads-campaigns .pill {
-  max-width: 180px;
+  display: block;
+  align-content: center;
+  max-width: 130px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -268,7 +308,6 @@
 
 .leads-date {
   color: var(--muted);
-  white-space: nowrap;
 }
 
 /* ── картка ───────────────────────────────────────────────────────────── */
@@ -289,6 +328,7 @@
 .leads-card-side,
 .leads-card-main {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 10px;
   padding: 16px;
   border: 1px solid var(--line);
@@ -345,6 +385,7 @@
 
 .leads-note {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 8px;
 }
 
@@ -363,7 +404,13 @@
   gap: 4px;
 }
 
+.leads-tabs .segmented {
+  flex-shrink: 1;
+  min-width: 0;
+}
+
 .leads-tabs .icon-button {
+  flex: none;
   margin-left: auto;
 }
 
@@ -494,6 +541,15 @@
   }
 }
 
+/* Вужче за цю ширину всі колонки не вміщаються: таблиця їде вбік, а вниз гортається сторінка. */
+@media (max-width: 1400px) {
+  #leadsMain .leads-table-wrap {
+    overflow: auto hidden;
+    /* grammar.css замикає прокрутку в довгих списках; тут рух униз має гортати сторінку. */
+    overscroll-behavior: auto;
+  }
+}
+
 /* Телефон (Тестер 22.12): шапка й панель інструментів були ширші за екран, і прокрутити їх не можна. */
 @media (max-width: 640px) {
   .leads-head {
@@ -503,13 +559,6 @@
   .leads-chips {
     flex-wrap: wrap;
     max-width: 100%;
-  }
-
-  /* Колонки на телефон не вміщаються: таблиця їде вбік, а вниз і далі гортається сторінка. */
-  #leadsMain .leads-table-wrap {
-    overflow: auto hidden;
-    /* grammar.css замикає прокрутку в довгих списках; тут рух пальця вниз має гортати сторінку. */
-    overscroll-behavior: auto;
   }
 
   #leadsMain .leads-table {

@@ -186,6 +186,26 @@ test("розгорнуте й згорнуте всередині картки �
   assert.match(page.html(), /data-tri-more="about-p2" >/);
 });
 
+test("«Пропустити», поки йдуть листи на дві адреси: друга дістає лист своєї людини, а нова картка й текст лишаються", async () => {
+  const page = await opened(lead("p1", { email: { addresses: [mail("a@x.com"), mail("b@x.com")] } }));
+  Object.assign(page.triage, { mailbox: "s@x.com", selected: new Set(["a@x.com", "b@x.com"]) });
+  await page.type("subject", "Тема першої");
+  await page.type("body", "Лист першої");
+  await page.click({ triage: "send-email" });
+  await page.click({ triage: "skip" });
+  await page.answer("/triage/next", lead("p2"));
+  await page.type("subject", "Тема другої");
+  await page.type("body", "Лист другої");
+  await page.answer("/send-one", { ok: true });
+  const second = JSON.parse(page.asked.find((row) => row.path.includes("/send-one")).options.body);
+  assert.deepEqual([second.lead.email, second.subject, second.body], ["b@x.com", "Тема першої", "Лист першої"]);
+  await page.answer("/send-one", { ok: true });
+  assert.equal(page.triage.item.contact.id, "p2");
+  assert.equal(page.triage.texts.body, "Лист другої");
+  assert.match(page.triage.notice, /^Лід p1: Надіслано/);
+  assert.equal(page.log.filter((row) => row === "GET /api/triage/next").length, 2, "зайвого «наступного» не питаємо");
+});
+
 test("інша людина — інша картка, редактор і форма; набране й переклад попередньої до неї не потрапляють", async () => {
   const page = await opened(lead("p1", { email: { addresses: [mail("a@x.com")] } }));
   for (const part of ["lead", "message", "linkedin", "pair", "email"]) assert.match(page.html(), new RegExp(`data-key="${part}-p1"`), part);

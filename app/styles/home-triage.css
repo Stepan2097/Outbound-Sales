@@ -239,6 +239,12 @@
   gap: 8px;
 }
 
+/* Довга адреса скриньки в підписі переноситься, а не виносить кнопку за край картки на телефоні. */
+:is(.triage-actions, .tri-send) .primary-button {
+  max-width: 100%;
+  white-space: normal;
+}
+
 .triage-invite {
   display: grid;
   gap: 8px;

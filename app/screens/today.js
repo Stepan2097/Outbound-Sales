@@ -1566,7 +1566,10 @@ const queuePaneHtml = () => `${noticeHtml(" today-queue-notice")}${queueHtml()}`
 function frameHtml() {
   return `<section class="panel blk-queue today">
       <header class="today-head"><div class="today-head-main"><div class="today-filter"><button type="button" class="today-filter-button" disabled><span>${inboxMode === "all" ? "Усі розмови" : "До роботи"}</span><b>—</b></button></div></div></header>
-      ${inboxMode === "all" ? "" : `<div class="today-layout">
+      ${inboxMode === "all" ? "" : `<div class="today-toolbar">
+        <label class="warmup-inbox-search today-search"><i data-lucide="search"></i><input type="search" aria-label="Пошук у черзі" placeholder="Ім'я, компанія або слово з повідомлення" disabled /></label>
+      </div>
+      <div class="today-layout">
         <aside class="today-queue"><p class="today-empty" data-screen-pending>Збираю пінги…</p></aside>
         <article class="today-work"><p class="today-empty">—</p></article>
       </div>`}

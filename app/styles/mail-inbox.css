@@ -17,6 +17,13 @@
 .unibox-picked {
   color: var(--muted);
   font-size: 13px;
+  white-space: nowrap;
+}
+
+/* Дії над вибраними не вміщаються в один рядок на вузькому екрані: «Прочитано» й сторінки були за краєм. */
+#unibox .mail-list-bar {
+  flex-wrap: wrap;
+  row-gap: 0;
 }
 
 .unibox-list {

@@ -45,6 +45,7 @@ export const unibox = {
   sending: new Set(),
   selected: new Set(),
   notice: "",
+  failed: "", // текст невдалої відправки: такий рядок червоний
   error: "",
   // Розмова, яку щойно відкрили: після читання екран стає на її останній лист.
   toLast: "",
@@ -276,7 +277,7 @@ function listHtml() {
         <button type="button" class="icon-button" data-unibox-page="1" aria-label="Наступна сторінка"${to < list.total ? "" : " disabled"}><i data-lucide="chevron-right"></i></button>
       </div>
     </div>`;
-  const notice = `${unibox.error ? `<div class="mail-banner" role="status"><i data-lucide="circle-alert"></i><p>${escapeHtml(unibox.error)} Нижче — те, що прочитали раніше.</p>${retry}</div>` : ""}${unibox.notice ? `<p class="esp-notice">${escapeHtml(unibox.notice)}</p>` : ""}`;
+  const notice = `${unibox.error ? `<div class="mail-banner" role="status"><i data-lucide="circle-alert"></i><p>${escapeHtml(unibox.error)} Нижче — те, що прочитали раніше.</p>${retry}</div>` : ""}${noticeHtml()}`;
   if (!rows.length) {
     const filtered = Object.values(unibox.filters).some(Boolean);
     const empty = filtered ? "Під ці фільтри листів немає." : unibox.folder === "inbox" ? "Відповідей на холодні листи ще немає." : unibox.folder === "starred" ? "Зірочкою ще нічого не позначено." : unibox.folder === "bounced" ? "Недоставлених листів немає." : unibox.folder === "auto" ? "Автовідповідей немає." : unibox.folder === "unsubscribed" ? "Ніхто не відписався." : "Холодних листів ще не надсилали.";
@@ -310,9 +311,15 @@ function threadHtml() {
         <h2>${escapeHtml(row.subject || "(без теми)")}</h2>
         <p>${escapeHtml(row.name || row.contact)}${row.company ? ` · ${escapeHtml(row.company)}` : ""} · ${escapeHtml(row.contact)} · пише ${escapeHtml(row.sender)}${row.campaignName ? ` · кампанія «${escapeHtml(row.campaignName)}»` : ""}</p>
       </header>
-      ${answer ? lettersHtml(answer) : '<div class="empty-state">Читаємо листи...</div>'}
-      ${unibox.notice ? `<p class="esp-notice">${escapeHtml(unibox.notice)}</p>` : ""}
+      ${answer ? lettersHtml(answer) : `<div class="empty-state">Читаємо листи...</div>${noticeHtml()}`}
     </div>`;
+}
+
+/** Підсумок дії: у розмові над полем відповіді, бо під кнопкою його не видно без прокрутки. */
+function noticeHtml() {
+  if (!unibox.notice) return "";
+  const bad = unibox.notice === unibox.failed;
+  return `<p class="esp-notice${bad ? " is-bad" : ""}" data-key="notice" role="${bad ? "alert" : "status"}">${escapeHtml(unibox.notice)}</p>`;
 }
 
 function lettersHtml(answer) {
@@ -335,6 +342,7 @@ function lettersHtml(answer) {
     : answer.liveSend ? `Піде справжній лист із ${row.sender} у цьому ж треді.` : "Відправка вимкнена до приймання ESP 11 — шлюз відповідь відхилить.";
   return `
       <ul class="unibox-messages">${messages}</ul>
+      ${noticeHtml()}
       ${row.unsubscribed ? '<p class="mail-banner"><i data-lucide="ban"></i><span>Людина відписалась — відповідати не можна.</span></p>' : `
       <form class="unibox-reply" id="uniboxReply" data-key="${escapeAttr(row.key)}" data-contact="${escapeAttr(row.contact)}">
         <textarea id="uniboxReplyText" rows="5" placeholder="Відповідь піде з ${escapeAttr(row.sender)} у цьому ж треді, простим текстом із підписом."${sending ? " readonly" : ""}>\n${escapeHtml(unibox.unsent.get(row.key) || "")}</textarea>
@@ -492,6 +500,7 @@ root()?.addEventListener("submit", async (event) => {
   // За цей час могли перейти до іншої людини: тоді рядок каже, про кого він, і її поле не чіпає.
   const here = unibox.openKey === key;
   unibox.notice = here ? notice : `${contact}: ${notice}`;
+  unibox.failed = sent ? "" : unibox.notice;
   // Поле порожнє одразу після відправки, а не коли перечитається розмова.
   renderUnibox();
   if (sent && here) await readThread(key);
