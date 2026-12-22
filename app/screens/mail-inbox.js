@@ -7,7 +7,7 @@
 //
 // Відкриттів і кліків немає: листи без пікселів і переписаних посилань.
 
-import { api, escapeAttr, escapeHtml, onScreen, refreshIcons } from "../core.js";
+import { answerTurn, api, escapeAttr, escapeHtml, onScreen, patchHtml, refreshIcons, uaPlural } from "../core.js";
 
 const CHANNEL_KEY = "unibox:channel";
 const LABEL_TONE = { positive: "tone-live", negative: "tone-warn", referral: "tone-done", neutral: "tone-muted" };
@@ -32,8 +32,12 @@ export const unibox = {
   channel: readChannel(),
   folder: "inbox",
   filters: { label: "", campaign: "", sender: "", q: "" },
+  // Те, що зараз у полі пошуку: воно попереду filters.q, поки людина друкує.
+  typed: "",
   offset: 0,
   list: null,
+  // Для якого вибору (папка, фільтри, сторінка) прочитано `list`.
+  listFor: "",
   thread: null,
   openKey: null,
   // Написане, що ще не пішло, — за розмовою: текст однієї людини не потрапляє в поле іншої.
@@ -42,7 +46,8 @@ export const unibox = {
   selected: new Set(),
   notice: "",
   error: "",
-  loading: false,
+  // Розмова, яку щойно відкрили: після читання екран стає на її останній лист.
+  toLast: "",
   dismissed: new Set()
 };
 
@@ -56,12 +61,21 @@ function saveChannel(channel) {
   try { window.localStorage.setItem(CHANNEL_KEY, channel); } catch { /* лише зручність */ }
 }
 
-onScreen("mail-inbox", { open: () => void openUnibox(), warm: () => ["/api/esp/unibox?folder=inbox&offset=0", "/api/esp/inbox"] });
+const listTurn = answerTurn();
+const threadTurn = answerTurn();
+
+onScreen("mail-inbox", {
+  open: () => void openUnibox(),
+  // Свіжа відповідь замість збереженої: міняються рядки й цифри, розмова й набране лишаються.
+  fresh: () => void loadUniboxList(),
+  warm: () => ["/api/esp/unibox?folder=inbox&offset=0", "/api/esp/inbox"]
+});
 
 async function openUnibox() {
   if (!document.getElementById("unibox")) return;
   renderUnibox();
-  if (unibox.channel === "mail") await loadUniboxList();
+  // І біля журналу: цифри папок стоять поруч.
+  await loadUniboxList();
 }
 
 /** The letters or the mailboxes' journal — the two halves of this screen. */
@@ -71,50 +85,111 @@ export function showInboxChannel(channel) {
   renderUnibox();
 }
 
-export async function loadUniboxList() {
+function listPath() {
   const params = new URLSearchParams({ folder: unibox.folder, offset: String(unibox.offset) });
   for (const [key, value] of Object.entries(unibox.filters)) if (value) params.set(key, value);
-  unibox.loading = true;
+  return `/api/esp/unibox?${params}`;
+}
+
+export async function loadUniboxList() {
+  const mine = listTurn.next();
+  const path = listPath();
+  unibox.error = "";
+  // Обрали іншу папку чи фільтр: рядки ще попередні, і список каже, що оновлюється.
+  if (!unibox.list || unibox.listFor !== path) renderUnibox();
   try {
-    unibox.list = await api(`/api/esp/unibox?${params}`, { stale: true });
-    unibox.offset = unibox.list.offset;
-    unibox.error = "";
+    const list = await api(path, { stale: true });
+    if (!listTurn.is(mine)) return;
+    unibox.list = list;
+    unibox.offset = list.offset;
+    unibox.listFor = listPath();
   } catch (error) {
+    if (!listTurn.is(mine)) return;
     unibox.error = error?.status === 403 ? "Пошту бачить команда з правом читати відповіді — його дає адміністратор." : error?.message || "Вхідні листи не прочиталися.";
-  } finally {
-    unibox.loading = false;
   }
   renderUnibox();
 }
 
+const listRow = (key) => unibox.list?.rows.find((row) => row.key === key);
+/** Прочитана розмова, якщо це саме та, що відкрита. */
+const shownThread = () => (unibox.thread?.thread.key === unibox.openKey ? unibox.thread : null);
+
 async function openThread(key) {
   if (!key) return;
-  unibox.openKey = key;
-  unibox.notice = "";
-  if (unibox.thread?.thread.key !== key) unibox.thread = null;
+  if (!unibox.openKey) rememberListPlace();
+  Object.assign(unibox, { openKey: key, toLast: key, notice: "" });
+  // Хто це й про що, відомо з рядка: шапка стоїть одразу, листи доїжджають.
+  if (listRow(key)) renderUnibox();
+  await readThread(key);
+}
+
+/** Прочитати відкриту розмову (вперше чи ще раз після дії) і змінити на екрані лише нове. */
+async function readThread(key) {
+  const mine = threadTurn.next();
+  let answer;
   try {
-    const answer = await api(`/api/esp/unibox/thread?key=${encodeURIComponent(key)}`);
-    // Поки розмова читалась, могли відкрити іншу: пізня відповідь на екран не стає.
-    if (unibox.openKey !== key) return;
-    unibox.thread = answer;
-    if (answer.thread.unread) {
-      await api("/api/esp/unibox/read", { method: "POST", body: JSON.stringify({ key }) }).catch(() => null);
-      const row = unibox.list?.rows.find((item) => item.key === key);
-      if (row && row.unread) { row.unread = false; unibox.list.counts.unread = Math.max(0, unibox.list.counts.unread - 1); }
-    }
+    answer = await api(`/api/esp/unibox/thread?key=${encodeURIComponent(key)}`);
   } catch (error) {
-    if (unibox.openKey !== key) return;
-    unibox.openKey = null;
-    unibox.notice = error?.message || "Розмова не відкрилась.";
+    if (!threadTurn.is(mine) || unibox.openKey !== key) return;
+    const text = error?.message || "Розмова не відкрилась.";
+    // Уже показана розмова лишається, і підсумок дії («Надіслано.») теж.
+    if (shownThread()) {
+      unibox.notice ||= text;
+      return renderUnibox();
+    }
+    closeThread();
+    unibox.notice = text;
+    return renderUnibox();
   }
+  // Поки розмова читалась, могли відкрити іншу: пізня відповідь на екран не стає.
+  if (!threadTurn.is(mine) || unibox.openKey !== key) return;
+  unibox.thread = answer;
+  renderUnibox();
+  if (unibox.toLast === key) {
+    unibox.toLast = "";
+    showLastLetter();
+  }
+  if (answer.thread.unread) await markRead(key);
+}
+
+async function markRead(key) {
+  try {
+    await api("/api/esp/unibox/read", { method: "POST", body: JSON.stringify({ key }) });
+  } catch { return; }
+  const row = listRow(key);
+  if (!row?.unread) return;
+  row.unread = false;
+  // `counts.unread` — лише «Вхідні» (esp/unibox.mjs, inFolder), а розмова могла бути з іншої папки.
+  if (row.human && !row.unsubscribed) unibox.list.counts.unread = Math.max(0, unibox.list.counts.unread - 1);
   renderUnibox();
 }
 
 function closeThread() {
-  unibox.openKey = null;
-  unibox.thread = null;
-  unibox.notice = "";
+  Object.assign(unibox, { openKey: null, thread: null, toLast: "", notice: "" });
   renderUnibox();
+  restoreListPlace();
+}
+
+// ── прокрутка ─────────────────────────────────────────────────────────────
+
+const listPlace = { page: 0, list: 0 };
+
+function rememberListPlace() {
+  listPlace.page = document.scrollingElement?.scrollTop || 0;
+  listPlace.list = document.querySelector("#uniboxMail .unibox-list")?.scrollTop || 0;
+}
+
+function restoreListPlace() {
+  const list = document.querySelector("#uniboxMail .unibox-list");
+  if (list) list.scrollTop = listPlace.list;
+  if (document.scrollingElement) document.scrollingElement.scrollTop = listPlace.page;
+}
+
+/** Останній лист і поле відповіді — на екрані; коротку розмову, що й так уміщається, не рухаємо (80 px — меню внизу на телефоні). */
+function showLastLetter() {
+  const thread = document.querySelector("#uniboxMail .unibox-thread");
+  if (!thread || thread.getBoundingClientRect().bottom <= window.innerHeight - 80) return;
+  thread.querySelector(".unibox-message:last-child")?.scrollIntoView({ block: "start" });
 }
 
 // ── малювання ─────────────────────────────────────────────────────────────
@@ -137,31 +212,33 @@ function toolbarHtml() {
   const labels = list?.labels || {};
   const option = (value, text, current) => `<option value="${escapeAttr(value)}"${current === value ? " selected" : ""}>${escapeHtml(text)}</option>`;
   return `
-    <label class="mail-search"><i data-lucide="search"></i><input type="search" id="uniboxSearch" placeholder="Пошук у листах: адреса, ім'я, компанія, тема, текст" value="${escapeAttr(unibox.filters.q)}" autocomplete="off" /></label>
+    <label class="mail-search"><i data-lucide="search"></i><input type="search" id="uniboxSearch" placeholder="Пошук у листах: адреса, ім'я, компанія, тема, текст" value="${escapeAttr(unibox.typed)}" autocomplete="off" /></label>
     <select id="uniboxLabel" aria-label="Які листи">${option("", "Усі листи", unibox.filters.label)}${option("unread", "Непрочитані", unibox.filters.label)}${Object.entries(labels).map(([key, text]) => option(key, `Відповідь: ${text}`, unibox.filters.label)).join("")}</select>
     <select id="uniboxCampaign" aria-label="Кампанія">${option("", "Усі кампанії", unibox.filters.campaign)}${(list?.campaigns || []).map((row) => option(row.id, row.name, unibox.filters.campaign)).join("")}</select>
     <select id="uniboxSender" aria-label="Пошта">${option("", "Усі пошти", unibox.filters.sender)}${(list?.senders || []).map((email) => option(email, email, unibox.filters.sender)).join("")}</select>`;
 }
 
 function sideHtml() {
-  const counts = unibox.list?.counts || {};
+  const counts = unibox.list?.counts;
   const folders = unibox.list?.folders || { inbox: "Вхідні", auto: "Автовідповіді", unsubscribed: "Відписки", bounced: "Bounce", starred: "Із зірочкою", sent: "Надіслані" };
   const mail = Object.entries(folders).map(([key, text]) => {
     // Every folder says how many it holds (05.11: «не пише кількість вхідних із зірочкою і надісланих»).
-    const count = counts[key] ?? 0;
+    // Поки не прочитано — «—»: нуль означав би, що листів нема.
+    const count = counts?.[key] ?? "—";
+    const fresh = key === "inbox" && counts?.unread ? `<span class="unibox-new">${counts.unread} ${uaPlural(counts.unread, "новий", "нові", "нових")}</span> / ` : "";
     const active = unibox.channel === "mail" && unibox.folder === key;
-    return `<button type="button" class="${active ? "is-active" : ""}" data-unibox-folder="${key}"${active ? ' aria-current="page"' : ""}><i data-lucide="${FOLDER_ICON[key]}"></i><span>${escapeHtml(text)}</span><b>${count}</b></button>`;
+    return `<button type="button" class="unibox-folder${active ? " is-active" : ""}" data-unibox-folder="${key}"${active ? ' aria-current="page"' : ""}><i data-lucide="${FOLDER_ICON[key]}"></i><span>${escapeHtml(text)}</span><b>${fresh}${count}</b></button>`;
   }).join("");
   return `
     <div class="mail-side-title">Пошта</div>
     ${mail}
-    <button type="button" class="${unibox.channel === "events" ? "is-active" : ""}" data-unibox-events><i data-lucide="list-checks"></i><span>Журнал пошт</span></button>`;
+    <button type="button" class="unibox-folder${unibox.channel === "events" ? " is-active" : ""}" data-unibox-events><i data-lucide="list-checks"></i><span>Журнал пошт</span></button>`;
 }
 
 function bannerHtml() {
   const problems = (unibox.list?.problems || []).filter((row) => !unibox.dismissed.has(row.code));
   return problems.map((row) => `
-    <div class="mail-banner" role="status">
+    <div class="mail-banner" role="status" data-key="problem:${escapeAttr(row.code)}">
       <i data-lucide="circle-alert"></i>
       <p>${escapeHtml(row.text)}</p>
       <button type="button" class="icon-button" data-unibox-dismiss="${escapeAttr(row.code)}" aria-label="Сховати" title="Сховати"><i data-lucide="x"></i></button>
@@ -175,9 +252,11 @@ function labelPill(label) {
 
 function listHtml() {
   const list = unibox.list;
-  if (unibox.error && !list) return `<div class="empty-state">${escapeHtml(unibox.error)}</div>`;
-  if (!list) return '<div class="empty-state">Читаємо вхідні листи...</div>';
+  const retry = '<button type="button" class="text-button" data-unibox-refresh><i data-lucide="refresh-cw"></i><span>Повторити</span></button>';
+  if (unibox.error && !list) return `<div class="empty-state"><span>${escapeHtml(unibox.error)}</span>${retry}</div>`;
+  if (!list) return '<div class="mail-list-bar"><div class="mail-pager"><span>—</span></div></div><div class="empty-state" data-screen-pending>Читаємо вхідні листи...</div>';
   const rows = list.rows;
+  const waiting = unibox.listFor !== listPath() && !unibox.error;
   const allChecked = rows.length > 0 && rows.every((row) => unibox.selected.has(row.key));
   const from = list.total ? list.offset + 1 : 0;
   const to = list.offset + rows.length;
@@ -192,24 +271,24 @@ function listHtml() {
         <button type="button" class="text-button" data-unibox-bulk="read"><i data-lucide="mail-open"></i><span>Прочитано</span></button>`
         : `<button type="button" class="icon-button" data-unibox-refresh aria-label="Оновити" title="Оновити"><i data-lucide="refresh-cw"></i></button>`}
       <div class="mail-pager">
-        <span>${from}–${to} з ${list.total}</span>
+        <span>${waiting ? "Оновлюємо…" : `${from}–${to} з ${list.total}`}</span>
         <button type="button" class="icon-button" data-unibox-page="-1" aria-label="Попередня сторінка"${list.offset > 0 ? "" : " disabled"}><i data-lucide="chevron-left"></i></button>
         <button type="button" class="icon-button" data-unibox-page="1" aria-label="Наступна сторінка"${to < list.total ? "" : " disabled"}><i data-lucide="chevron-right"></i></button>
       </div>
     </div>`;
-  const notice = unibox.notice ? `<p class="esp-notice">${escapeHtml(unibox.notice)}</p>` : "";
+  const notice = `${unibox.error ? `<div class="mail-banner" role="status"><i data-lucide="circle-alert"></i><p>${escapeHtml(unibox.error)} Нижче — те, що прочитали раніше.</p>${retry}</div>` : ""}${unibox.notice ? `<p class="esp-notice">${escapeHtml(unibox.notice)}</p>` : ""}`;
   if (!rows.length) {
     const filtered = Object.values(unibox.filters).some(Boolean);
     const empty = filtered ? "Під ці фільтри листів немає." : unibox.folder === "inbox" ? "Відповідей на холодні листи ще немає." : unibox.folder === "starred" ? "Зірочкою ще нічого не позначено." : unibox.folder === "bounced" ? "Недоставлених листів немає." : unibox.folder === "auto" ? "Автовідповідей немає." : unibox.folder === "unsubscribed" ? "Ніхто не відписався." : "Холодних листів ще не надсилали.";
     return `${bar}${notice}<div class="empty-state">${empty}</div>`;
   }
-  return `${bar}${notice}<ul class="unibox-list">${rows.map((row) => `
-    <li class="unibox-row${row.unread ? " is-unread" : ""}${unibox.selected.has(row.key) ? " is-picked" : ""}">
+  return `${bar}${notice}<ul class="unibox-list" data-key="${escapeAttr(unibox.listFor)}">${rows.map((row) => `
+    <li class="unibox-row${row.unread ? " is-unread" : ""}${unibox.selected.has(row.key) ? " is-picked" : ""}" data-key="${escapeAttr(row.key)}">
       <input type="checkbox" data-unibox-pick="${escapeAttr(row.key)}" aria-label="Вибрати розмову з ${escapeAttr(who(row))}"${unibox.selected.has(row.key) ? " checked" : ""} />
       <button type="button" class="unibox-star${row.starred ? " is-on" : ""}" data-unibox-star="${escapeAttr(row.key)}" aria-pressed="${row.starred}" aria-label="${row.starred ? "Зняти зірочку" : "Позначити зірочкою"}"><i data-lucide="star"></i></button>
       <button type="button" class="unibox-open" data-unibox-open="${escapeAttr(row.key)}">
         ${rowIconHtml(row)}
-        <span class="unibox-who" title="${escapeAttr(row.contact)}">${escapeHtml(who(row))}<small>${row.count}</small></span>
+        <span class="unibox-who" title="${escapeAttr(row.company ? `${row.contact} · ${row.company}` : row.contact)}">${escapeHtml(who(row))}<small>${row.count}</small>${row.company ? `<span class="unibox-company">${escapeHtml(row.company)}</span>` : ""}</span>
         <span class="unibox-text"><span class="unibox-subject">${escapeHtml(row.subject || "(без теми)")}</span>${row.snippet ? `<span class="unibox-dot">•</span><span class="unibox-snippet">${escapeHtml(row.snippet)}</span>` : ""}</span>
         <span class="unibox-meta">${labelPill(row.label)}</span>
         <span class="unibox-date" title="${escapeAttr(new Date(row.lastAt).toLocaleString("uk-UA"))}">${escapeHtml(shortDate(row.lastAt))}</span>
@@ -218,10 +297,28 @@ function listHtml() {
 }
 
 function threadHtml() {
-  const answer = unibox.thread;
-  if (!answer) return '<div class="empty-state">Відкриваємо розмову...</div>';
+  const answer = shownThread();
+  const row = answer?.thread || listRow(unibox.openKey);
+  if (!row) return '<div class="empty-state">Відкриваємо розмову...</div>';
+  return `
+    <div class="mail-list-bar">
+      <button type="button" class="text-button" data-unibox-back><i data-lucide="arrow-left"></i><span>До списку</span></button>
+      <button type="button" class="unibox-star${row.starred ? " is-on" : ""}" data-unibox-star="${escapeAttr(row.key)}" aria-pressed="${row.starred}" aria-label="${row.starred ? "Зняти зірочку" : "Позначити зірочкою"}"><i data-lucide="star"></i></button>
+    </div>
+    <div class="unibox-thread" data-key="${escapeAttr(row.key)}">
+      <header>
+        <h2>${escapeHtml(row.subject || "(без теми)")}</h2>
+        <p>${escapeHtml(row.name || row.contact)}${row.company ? ` · ${escapeHtml(row.company)}` : ""} · ${escapeHtml(row.contact)} · пише ${escapeHtml(row.sender)}${row.campaignName ? ` · кампанія «${escapeHtml(row.campaignName)}»` : ""}</p>
+      </header>
+      ${answer ? lettersHtml(answer) : '<div class="empty-state">Читаємо листи...</div>'}
+      ${unibox.notice ? `<p class="esp-notice">${escapeHtml(unibox.notice)}</p>` : ""}
+    </div>`;
+}
+
+function lettersHtml(answer) {
   const row = answer.thread;
   const labels = answer.labels || {};
+  const sending = unibox.sending.has(row.key);
   const messages = row.messages.map((message) => `
     <li class="unibox-message is-${message.direction}">
       <div class="unibox-message-head">
@@ -237,26 +334,15 @@ function threadHtml() {
     ? (answer.replyOnStub ? "Тестовий цикл на заглушці: відповідь запишеться, у мережу не піде." : "Пошту ще не підключено — відповідь не піде.")
     : answer.liveSend ? `Піде справжній лист із ${row.sender} у цьому ж треді.` : "Відправка вимкнена до приймання ESP 11 — шлюз відповідь відхилить.";
   return `
-    <div class="mail-list-bar">
-      <button type="button" class="text-button" data-unibox-back><i data-lucide="arrow-left"></i><span>До списку</span></button>
-      <button type="button" class="unibox-star${row.starred ? " is-on" : ""}" data-unibox-star="${escapeAttr(row.key)}" aria-pressed="${row.starred}" aria-label="${row.starred ? "Зняти зірочку" : "Позначити зірочкою"}"><i data-lucide="star"></i></button>
-    </div>
-    <div class="unibox-thread">
-      <header>
-        <h2>${escapeHtml(row.subject || "(без теми)")}</h2>
-        <p>${escapeHtml(row.name || row.contact)}${row.company ? ` · ${escapeHtml(row.company)}` : ""} · ${escapeHtml(row.contact)} · пише ${escapeHtml(row.sender)}${row.campaignName ? ` · кампанія «${escapeHtml(row.campaignName)}»` : ""}</p>
-      </header>
       <ul class="unibox-messages">${messages}</ul>
       ${row.unsubscribed ? '<p class="mail-banner"><i data-lucide="ban"></i><span>Людина відписалась — відповідати не можна.</span></p>' : `
       <form class="unibox-reply" id="uniboxReply" data-key="${escapeAttr(row.key)}" data-contact="${escapeAttr(row.contact)}">
-        <textarea id="uniboxReplyText" rows="5" placeholder="Відповідь піде з ${escapeAttr(row.sender)} у цьому ж треді, простим текстом із підписом.">${escapeHtml(unibox.unsent.get(row.key) || "")}</textarea>
+        <textarea id="uniboxReplyText" rows="5" placeholder="Відповідь піде з ${escapeAttr(row.sender)} у цьому ж треді, простим текстом із підписом."${sending ? " readonly" : ""}>\n${escapeHtml(unibox.unsent.get(row.key) || "")}</textarea>
         <div class="unibox-reply-bar">
           <small>${escapeHtml(hint)}</small>
-          <button class="primary-button" type="submit"${unibox.sending.has(row.key) ? " disabled" : ""}><i data-lucide="send"></i><span>Відповісти</span></button>
+          <button class="primary-button" type="submit"${sending ? " disabled" : ""}><i data-lucide="send"></i><span>Відповісти</span></button>
         </div>
-      </form>`}
-      ${unibox.notice ? `<p class="esp-notice">${escapeHtml(unibox.notice)}</p>` : ""}
-    </div>`;
+      </form>`}`;
 }
 
 export function renderUnibox() {
@@ -266,14 +352,12 @@ export function renderUnibox() {
   const events = document.getElementById("uniboxEvents");
   if (!toolbar || !side || !mail) return;
   const onMail = unibox.channel === "mail";
-  // The search keeps its caret while the list behind it is redrawn.
-  const typing = document.activeElement?.id === "uniboxSearch";
   toolbar.hidden = !onMail;
-  if (!typing) toolbar.innerHTML = toolbarHtml();
-  side.innerHTML = sideHtml();
+  patchHtml(toolbar, toolbarHtml());
+  patchHtml(side, sideHtml());
   if (events) events.hidden = unibox.channel !== "events";
   mail.hidden = !onMail;
-  if (onMail) mail.innerHTML = `${bannerHtml()}<div class="mail-main">${unibox.openKey ? threadHtml() : listHtml()}</div>`;
+  if (onMail) patchHtml(mail, `${bannerHtml()}<div class="mail-main" data-key="${escapeAttr(unibox.openKey || "list")}">${unibox.openKey ? threadHtml() : listHtml()}</div>`);
   refreshIcons(document.getElementById("unibox"));
 }
 
@@ -283,8 +367,10 @@ async function mark(path, keys, extra = {}) {
   try {
     await api(`/api/esp/unibox/${path}`, { method: "POST", body: JSON.stringify({ keys, ...extra }) });
     unibox.notice = "";
+    return true;
   } catch (error) {
     unibox.notice = error?.status === 403 ? "Зірочки ставить той, хто має право відповідати на листи." : error?.message || "Не вдалося.";
+    return false;
   }
 }
 
@@ -313,8 +399,12 @@ root()?.addEventListener("click", async (event) => {
   const star = target.closest("[data-unibox-star]");
   if (star) {
     const on = star.getAttribute("aria-pressed") !== "true";
-    await mark("star", [star.dataset.uniboxStar], { on });
-    if (unibox.openKey) await openThread(unibox.openKey);
+    const key = star.dataset.uniboxStar;
+    if (await mark("star", [key], { on })) {
+      // Лише зірочка: розмова з набраною відповіддю стоїть, як стояла.
+      for (const row of [listRow(key), unibox.thread?.thread]) if (row?.key === key) row.starred = on;
+    }
+    renderUnibox();
     return loadUniboxList();
   }
   const bulk = target.closest("[data-unibox-bulk]")?.dataset.uniboxBulk;
@@ -330,12 +420,18 @@ root()?.addEventListener("click", async (event) => {
   if (target.closest("[data-unibox-back]")) { closeThread(); return loadUniboxList(); }
   const label = target.closest("[data-unibox-label]");
   if (label) {
+    const key = unibox.openKey;
+    let notice = "";
     try {
       await api("/api/esp/conversations/label", { method: "POST", body: JSON.stringify({ gmailId: label.dataset.gmail, label: label.dataset.uniboxLabel }) });
     } catch (error) {
-      unibox.notice = error?.status === 403 ? "Мітку виправляє той, хто має право відповідати на листи." : error?.message || "Мітка не змінилась.";
+      notice = error?.status === 403 ? "Мітку виправляє той, хто має право відповідати на листи." : error?.message || "Мітка не змінилась.";
     }
-    return openThread(unibox.openKey);
+    // За цей час могли відкрити іншу розмову — її не чіпаємо.
+    if (!key || unibox.openKey !== key) return;
+    unibox.notice = notice;
+    renderUnibox();
+    return readThread(key);
   }
 });
 
@@ -361,9 +457,10 @@ root()?.addEventListener("change", (event) => {
 let searchTimer = null;
 root()?.addEventListener("input", (event) => {
   if (event.target.id !== "uniboxSearch") return;
+  unibox.typed = event.target.value;
   window.clearTimeout(searchTimer);
   searchTimer = window.setTimeout(() => {
-    unibox.filters.q = event.target.value.trim();
+    unibox.filters.q = unibox.typed.trim();
     Object.assign(unibox, { offset: 0, openKey: null, thread: null });
     void loadUniboxList();
   }, 300);
@@ -376,34 +473,28 @@ root()?.addEventListener("submit", async (event) => {
   const { key, contact } = event.target.dataset;
   const text = document.getElementById("uniboxReplyText")?.value || "";
   if (!key || unibox.sending.has(key)) return;
-  const button = event.target.querySelector("button[type=submit]");
-  if (button) button.disabled = true;
   unibox.sending.add(key);
   unibox.unsent.set(key, text);
+  // Поле й кнопка замкнені, доки лист іде. Це малювання ще й дає полю надісланий текст «від екрана»:
+  // тоді порожнє значення після відправки для patchHtml нове, і поле очищається навіть із фокусом.
+  renderUnibox();
   let notice;
+  let sent = false;
   try {
     const answer = await api("/api/esp/conversations/reply", { method: "POST", body: JSON.stringify({ key, contact, text }) });
     unibox.unsent.delete(key);
+    sent = true;
     notice = answer.stub ? "Записано як надіслане через заглушку — у мережу не пішло." : "Надіслано.";
-    unibox.sending.delete(key);
-    if (unibox.openKey === key) await openThread(key);
   } catch (error) {
-    unibox.sending.delete(key);
     notice = error?.message || "Відповідь не пішла.";
   }
-  // За цей час могли перейти до іншої людини: тоді рядок каже, про кого він, і поле не чіпає.
-  if (unibox.openKey === key) {
-    unibox.notice = notice;
-    renderUnibox();
-  } else if (!unibox.openKey) {
-    unibox.notice = `${contact}: ${notice}`;
-    renderUnibox();
-  } else {
-    unibox.notice = `${contact}: ${notice}`;
-    const line = document.querySelector("#uniboxMail .esp-notice");
-    if (line) line.textContent = unibox.notice;
-    else document.querySelector("#uniboxMail .unibox-thread")?.insertAdjacentHTML("beforeend", `<p class="esp-notice">${escapeHtml(unibox.notice)}</p>`);
-  }
+  unibox.sending.delete(key);
+  // За цей час могли перейти до іншої людини: тоді рядок каже, про кого він, і її поле не чіпає.
+  const here = unibox.openKey === key;
+  unibox.notice = here ? notice : `${contact}: ${notice}`;
+  // Поле порожнє одразу після відправки, а не коли перечитається розмова.
+  renderUnibox();
+  if (sent && here) await readThread(key);
 });
 
 // Набране лишається за своєю розмовою, коли екран перемальовується чи відкривають іншу.

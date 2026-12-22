@@ -21,7 +21,9 @@ async function screen() {
   globalThis.window = { localStorage: { getItem: () => null, setItem() {} }, setTimeout, clearTimeout };
   globalThis.document = { activeElement: null, getElementById: (id) => nodes[id] || null, querySelector: () => null };
   const escape = (value) => String(value ?? "").replaceAll("&", "&amp;").replaceAll('"', "&quot;").replaceAll("<", "&lt;");
-  globalThis.__core = { api, escapeAttr: escape, escapeHtml: escape, onScreen() {}, refreshIcons() {} };
+  globalThis.__core = { api, escapeAttr: escape, escapeHtml: escape, onScreen() {}, refreshIcons() {}, uaPlural: (count, one, few, many) => many,
+    patchHtml: (target, html) => { target.innerHTML = html; },
+    answerTurn: () => { let current = 0; return { next: () => (current += 1), is: (mine) => mine === current }; } };
   const code = source.replace(/import (\{[^}]+\}) from "\.\.\/core\.js";/, `const $1 = globalThis.__core; /* ${copies += 1} */`);
   const { unibox } = await import(`data:text/javascript;base64,${Buffer.from(code).toString("base64")}`);
   const settle = () => new Promise((resolve) => setImmediate(resolve));

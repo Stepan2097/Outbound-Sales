@@ -120,6 +120,19 @@
   font-size: 12px;
 }
 
+.unibox-company {
+  display: block;
+  overflow: hidden;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 400;
+  text-overflow: ellipsis;
+}
+
+.unibox-new {
+  color: var(--accent);
+}
+
 .unibox-subject {
   color: var(--ink);
 }
@@ -179,6 +192,10 @@
   border: 1px solid var(--line);
   border-radius: 10px;
   background: var(--surface);
+}
+
+.unibox-message:last-child {
+  scroll-margin-top: 12px;
 }
 
 .unibox-message.is-in {
@@ -265,7 +282,7 @@
 @media (max-width: 720px) {
   .unibox-open {
     grid-template-columns: 26px minmax(0, 1fr) auto;
-    grid-template-areas: "icon who date" "icon text text";
+    grid-template-areas: "icon who date" "icon text text" "icon meta meta";
     row-gap: 2px;
     padding: 8px 0;
   }
@@ -274,7 +291,8 @@
   .unibox-who { grid-area: who; }
   .unibox-text { grid-area: text; }
   .unibox-date { grid-area: date; }
-  .unibox-meta { display: none; }
+  .unibox-meta { grid-area: meta; }
+  .unibox-meta:empty { display: none; }
 }
 
 /* Список листів гортається всередині себе й займає висоту до низу екрана
