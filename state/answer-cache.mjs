@@ -39,11 +39,17 @@ export async function cachedAnswer(key, make, { ttlMs = 20_000, staleMs = 10 * 6
     // its own, so a database read that never returns does not hold every screen behind it.
     if (kept.promise && Date.now() - kept.started < SHARE_PENDING_MS) return kept.promise;
     const age = Date.now() - kept.at;
-    if (age < ttlMs && sameRequests && kept.tables === allTableWrites()) return kept.value;
+    if (age < ttlMs && !kept.revised && sameRequests && kept.tables === allTableWrites()) return kept.value;
     if (age < staleMs && !kept.promise) {
       if (!kept.refreshing) {
         const requests = requestWrites;
-        kept.refreshing = Promise.resolve().then(make).then((value) => { store(key, value, everyWrite ? requests : null); return { value }; }, () => { kept.refreshing = null; return null; });
+        const revised = kept.revised;
+        kept.refreshing = Promise.resolve().then(make).then((value) => {
+          // Read before the change that was put into the kept answer meanwhile: it would undo it.
+          if (kept.revised !== revised) { kept.refreshing = null; return null; }
+          store(key, value, everyWrite ? requests : null);
+          return { value };
+        }, () => { kept.refreshing = null; return null; });
       }
       if (!wait) return kept.value;
       const remade = await kept.refreshing;
@@ -70,6 +76,19 @@ function store(key, value, requests) {
   entries.delete(key);
   entries.set(key, { value, at: Date.now(), requests: requests ?? requestWrites, tables: allTableWrites() });
   while (entries.size > MAX_ENTRIES) entries.delete(entries.keys().next().value);
+}
+
+/**
+ * Put a known small change into the kept answers instead of dropping them: the next look has it at once,
+ * and the whole answer is made again behind it. One still being made is dropped: it may be from before.
+ */
+export function reviseAnswers(prefix, change) {
+  for (const [key, kept] of [...entries]) {
+    if (!key.startsWith(prefix)) continue;
+    if (kept.promise) { entries.delete(key); continue; }
+    change(kept.value);
+    kept.revised = (kept.revised || 0) + 1;
+  }
 }
 
 /** Drop the kept answers whose key starts with `prefix`: the write that changed them says so itself. */

@@ -39,7 +39,7 @@ test("список розмов Workspace не викидає чужий зап�
 test("позначка «прочитано» й прив'язка контакту викидають кешований список розмов самі", async () => {
   const source = await readFile(new URL("../warmup/inbox.mjs", import.meta.url), "utf8");
   const body = (name) => source.slice(source.indexOf(`function ${name}(`), source.indexOf("\n}\n", source.indexOf(`function ${name}(`)));
-  assert.match(body("markRead"), /forgetThreadList\(\)/);
+  assert.match(body("markRead"), /reviseAnswers\("threads\|", seen\)[\s\S]*reviseAnswers\("inbox-view\|"/);
   assert.match(body("markContact"), /forgetThreadList\(\)/);
   assert.match(source, /cachedAnswer\(`threads\|\$\{accountId \|\| "\*"\}`[\s\S]{0,400}\{ everyWrite: false, wait \}\)/);
 });
@@ -71,5 +71,27 @@ test("готовий список розмов складається зі св�
     assert.equal(await kept("part|wait", make, { ttlMs: 0, everyWrite: false }), 1);
     await new Promise((resolve) => setTimeout(resolve, 5));
     assert.equal(await kept("part|wait", make, { ttlMs: 0, everyWrite: false, wait: true }), 2);
+  } finally { delete process.env.ANSWER_CACHE_IN_TESTS; }
+});
+
+test("«прочитано» видно в готовому списку одразу, а складання, почате до позначки, її не стирає", async () => {
+  process.env.ANSWER_CACHE_IN_TESTS = "1";
+  try {
+    const { cachedAnswer, reviseAnswers } = await import(`../state/answer-cache.mjs?revise=${Date.now()}`);
+    const tick = () => new Promise((resolve) => setTimeout(resolve, 5));
+    let read = false;
+    let release = null;
+    const ask = (make) => cachedAnswer("threads|*", make, { ttlMs: 0, everyWrite: false });
+    assert.deepEqual(await ask(async () => [{ unread: true }]), [{ unread: true }]);
+    await tick();
+    await ask(() => new Promise((resolve) => { release = () => resolve([{ unread: true }]); }));
+    await tick();
+    read = true;
+    reviseAnswers("threads|", (list) => { list[0].unread = false; });
+    release();
+    await tick();
+    assert.deepEqual(await ask(async () => [{ unread: !read, fresh: true }]), [{ unread: false }], "одразу з позначкою");
+    await tick();
+    assert.deepEqual(await ask(async () => []), [{ unread: false, fresh: true }], "за нею список складено заново");
   } finally { delete process.env.ANSWER_CACHE_IN_TESTS; }
 });

@@ -28,6 +28,8 @@ const brotli = promisify(brotliCompress);
 const gzipped = promisify(gzip);
 // `${release}|${path}|${encoding}` → bytes: a file is compressed once per release, not once per person.
 const packed = new Map();
+// `slot` → the bytes as sent and their validator: the page is put together out of 45 modules, once per release.
+const built = new Map();
 
 async function appFiles(dir) {
   const found = [];
@@ -162,11 +164,13 @@ export async function serveStaticFile(request, response, appRoot, pathname, cont
   }
   // Hash and send the same buffer. A release replaced between stat/read/send
   // must not get another release's strong validator or Content-Length.
-  let bytes;
-  try { bytes = bundle ? await stylesBundle(appRoot) : await readFile(filePath); } catch { return false; }
+  const kept = FILES_ARE_FIXED && release ? built.get(slot) : null;
+  let bytes = kept?.bytes;
+  if (!kept) try { bytes = bundle ? await stylesBundle(appRoot) : await readFile(filePath); } catch { return false; }
   if (!bytes) return false;
-  if (page && release) bytes = Buffer.from(withRelease(await packPage(bytes.toString("utf8"), appRoot), release));
-  const etag = `"${createHash("sha256").update(bytes).digest("hex")}"`;
+  if (page && release && !kept) bytes = Buffer.from(withRelease(await packPage(bytes.toString("utf8"), appRoot), release));
+  const etag = kept?.etag || `"${createHash("sha256").update(bytes).digest("hex")}"`;
+  if (FILES_ARE_FIXED && release && !kept && COMPRESSIBLE.test(type)) built.set(slot, { bytes, etag });
   validators.set(slot, { revision, etag });
   if (validators.size > MAX_VALIDATORS) validators.delete(validators.keys().next().value);
   if (matches(etag)) {

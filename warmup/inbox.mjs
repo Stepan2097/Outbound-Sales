@@ -11,7 +11,7 @@ import {
 import { OUTBOX_AUDIT_HIDDEN } from "./outbox.mjs";
 import { adoptable, adoptionEnabled, createContact, hasProfileWords, once } from "./people.mjs";
 import { likeLiteral } from "./rest.mjs";
-import { cachedAnswer, forgetAnswers } from "../state/answer-cache.mjs";
+import { cachedAnswer, forgetAnswers, reviseAnswers } from "../state/answer-cache.mjs";
 
 /**
  * The inbox: threads, messages, what has been read, and when an account was
@@ -1317,7 +1317,10 @@ export async function markRead(accountId, threadKey) {
     message: "Thread opened",
     meta: { threadKey, readAt: at }
   }).rows();
-  forgetThreadList();
+  // Відкрита розмова міняє одну позначку: список лишається, а не складається заново (2–9 с на кожен клік).
+  const seen = (threads) => { for (const thread of threads) if (thread.accountId === accountId && thread.threadKey === threadKey) thread.unread = false; };
+  reviseAnswers("threads|", seen);
+  reviseAnswers("inbox-view|", (view) => seen(view.threads));
   return at;
 }
 
