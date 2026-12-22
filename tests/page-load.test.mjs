@@ -260,3 +260,11 @@ test("a person picked while the list was still coming is not replaced; a convers
   assert.equal(gone.today.detail?.item.pingId, "p-1");
   assert.ok(!gone.today.detailError);
 });
+
+test("on a phone Conversations never grow wider than the screen, and the Leads table can be moved sideways", async () => {
+  const css = async (name) => readFileSync(`${appRoot}/styles/${name}`, "utf8");
+  const today = await css("today.css");
+  for (const block of [".today", ".today-toolbar"]) assert.match(today, new RegExp(`\\${block} \\{ display: grid; grid-template-columns: minmax\\(0, 1fr\\)`));
+  const phone = (await css("mail-leads.css")).split("@media (max-width: 640px)")[1];
+  assert.match(phone, /#leadsMain \.leads-table-wrap \{\s*overflow: auto hidden;/);
+});

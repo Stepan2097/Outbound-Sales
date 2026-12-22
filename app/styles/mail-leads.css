@@ -467,6 +467,15 @@
     flex-wrap: wrap;
     max-width: 100%;
   }
+
+  /* Колонки на телефон не вміщаються: таблиця їде вбік, а вниз і далі гортається сторінка. */
+  #leadsMain .leads-table-wrap {
+    overflow: auto hidden;
+  }
+
+  #leadsMain .leads-table {
+    min-width: 720px;
+  }
 }
 
 .leads-crm-note {

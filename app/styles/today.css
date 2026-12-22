@@ -4,7 +4,7 @@
 .today-page { margin-bottom: 14px; }
 .today-page:empty { display: none; }
 
-.today { display: grid; gap: 12px; }
+.today { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; }
 
 .today-head {
   display: flex;
@@ -16,7 +16,7 @@
 
 .today-head h2 { margin: 0; font-size: 17px; }
 .today-head p { margin: 2px 0 0; color: var(--muted); font-size: 13px; }
-.today-head-actions { display: flex; align-items: center; gap: 8px; }
+.today-head-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 
 
 .today-layout {
@@ -231,7 +231,7 @@
 .today-work-meta { margin-top: calc(-1 * var(--sp-2)); }
 
 /* ── «До роботи» в одному каркасі з «Усіма розмовами» (Марко 19.10, В1) ── */
-.today-toolbar { display: grid; gap: var(--sp-2); margin-bottom: var(--sp-3); }
+.today-toolbar { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--sp-2); margin-bottom: var(--sp-3); }
 .today-toolbar .inbox-accounts { margin: 0; }
 .today-search { max-width: 520px; }
 .today-thread { max-height: 420px; }
@@ -414,3 +414,8 @@
 .today-ask-lead { margin: 0; font-size: 13px; }
 .today-ask-empty { font-size: 13px; opacity: 0.8; }
 .today-notice.is-ok { color: inherit; }
+
+/* Телефон: кнопка «Не лід» стоїть праворуч, тож її меню відкривається вліво, а не за край екрана. */
+@media (max-width: 640px) {
+  .today-notlead-menu { left: auto; right: 0; }
+}
