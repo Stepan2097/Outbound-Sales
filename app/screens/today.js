@@ -1401,6 +1401,8 @@ function headHtml(item) {
 
 const noticeHtml = (extra = "") => (today.notice ? `<p class="today-notice ${today.tone}${extra}" role="status">${escapeHtml(today.notice)}</p>` : "");
 /** Телефон: список і картка по черзі, звідси — назад до списку (на широкому екрані кнопки не видно). */
+// Поле в каркасі й у готовій картці — той самий вузол: розмова його відкриває, а не ставить нове.
+const TEXT_ID = "todayText";
 const BACK_HTML = `<button type="button" class="text-button today-back" data-today="back"><i data-lucide="arrow-left"></i><span>Назад до списку</span></button>`;
 
 /** Каркас людини, яку щойно вибрали: хто це — уже з рядка, розмова й текст — коли прийдуть. */
@@ -1420,7 +1422,7 @@ function openingHtml(pingId) {
     ${noticeHtml()}
     ${writes && !today.detailError ? `<div class="today-draft">
         <div class="today-draft-head"><span>Повідомлення</span></div>
-        <textarea id="todayText" rows="6" data-ping="${id}" placeholder="Відкриваю розмову…" disabled></textarea>
+        <textarea id="${TEXT_ID}" rows="6" data-ping="${id}" placeholder="Відкриваю розмову…" disabled></textarea>
         <div class="today-actions"><button type="button" class="primary-button" data-today="send" data-ping="${id}" disabled><i data-lucide="send"></i><span>Погодити й надіслати</span></button></div>
       </div>` : ""}
     </div>
@@ -1461,7 +1463,7 @@ function workHtml() {
         </div>
         ${today.draftNote ? `<p class="today-draft-note">${escapeHtml(today.draftNote)}</p>` : ""}
         ${needsCampaign(detail) ? `<p class="today-draft-note">Кампанію можна обрати праворуч, але не обов'язково: без неї чернетка бере типові налаштування продукту.</p>` : ""}
-        <textarea id="todayText" rows="6" data-ping="${id}" placeholder="${writing ? "Модель пише чернетку…" : "Текст повідомлення"}"${sending ? " readonly" : ""}>${escapeHtml(today.text)}</textarea>
+        <textarea id="${TEXT_ID}" rows="6" data-ping="${id}" placeholder="${writing ? "Модель пише чернетку…" : "Текст повідомлення"}"${sending ? " readonly" : ""}>${escapeHtml(today.text)}</textarea>
         ${translationHtml()}
         <div class="today-actions">
           <button type="button" class="primary-button" data-today="send" data-ping="${id}" title="Піде з цього акаунта в найближчу сесію. Наступний пінг — через 3 робочі дні." ${canSend() ? "" : "disabled"}><i data-lucide="send"></i><span>${sending ? "Ставлю в чергу…" : "Погодити й надіслати"}</span></button>

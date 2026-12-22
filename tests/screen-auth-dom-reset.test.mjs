@@ -19,7 +19,7 @@ test("auth reset erases Warmup rendered content synchronously, before new screen
   };
   const resets = [];
   const main = loadMain([
-    "warmupState", "WARMUP_INITIAL", "warmupRecalled", "warmupInboxRecalled", "detailHome", "parkWarmupDetail", "resetWarmupScreen"
+    "warmupState", "WARMUP_INITIAL", "warmupRecalled", "warmupInboxRecalled", "detailHome", "parkWarmupDetail", "answerTurn", "profilesTurn", "detailTurn", "warmupSwitching", "warmupDetailCache", "warmupHealthDraft", "tagsEdit", "warmupPeople", "warmupNetwork", "resetWarmupScreen"
   ], { document: { getElementById }, onCacheReset: (reset) => { resets.push(reset); } }, [
     "onCacheReset(resetWarmupScreen);"
   ]);
