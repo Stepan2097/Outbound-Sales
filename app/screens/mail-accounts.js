@@ -9,9 +9,33 @@
 //
 // Повернення з Google — «#mail-warmup/mailbox/ok/<пошта>» або «…/error/<що не так>».
 
-import { api, escapeAttr, escapeHtml } from "../core.js";
+import { onCacheReset, rememberRead } from "../cache.js";
+import { answerTurn, api, escapeAttr, escapeHtml, patchHtml, refreshIcons } from "../core.js";
 
-export const accounts = { data: null, error: "", busy: "", notice: "", tone: "", checks: {}, dialog: false, dialogError: "", picked: "", tagging: "" };
+const emptyState = () => ({ data: null, error: "", denied: false, starting: "", checking: new Set(), notice: "", tone: "", checks: {}, dialog: false, dialogError: "", picked: "", tagging: "" });
+
+export const accounts = emptyState();
+const turn = answerTurn();
+let session = 0;
+let wrote = false;
+
+// Інша людина в цій вкладці не бачить чужих підключень.
+onCacheReset(() => {
+  session += 1;
+  turn.next();
+  wrote = false;
+  Object.assign(accounts, emptyState());
+});
+
+/** Після запису збережена відповідь і читання, почате до нього, вже застарілі — далі лише нове читання. */
+export function noteWrite() { wrote = true; }
+
+export async function readPage(path) {
+  if (!wrote) return api(path, { stale: true });
+  const answer = await api(path);
+  rememberRead(path, answer);
+  return answer;
+}
 
 let rerender = () => {};
 /** The page that shows all this — redrawn after every change here. */
@@ -30,12 +54,16 @@ export function readAccountsReturn() {
 }
 
 export async function loadAccounts() {
+  const mine = turn.next();
   try {
-    accounts.data = await api("/api/esp/oauth/google", { stale: true });
-    accounts.error = "";
+    const data = await readPage("/api/esp/oauth/google");
+    if (!turn.is(mine)) return;
+    Object.assign(accounts, { data, error: "", denied: false });
   } catch (error) {
-    accounts.error = error.message || "Не вдалося прочитати підключення пошт.";
+    if (!turn.is(mine)) return;
+    Object.assign(accounts, { error: error.message || "Не вдалося прочитати підключення пошт.", denied: error?.status === 403 });
   }
+  rerender();
 }
 
 const accountOf = (email) => (accounts.data?.mailboxes || []).find((row) => row.email === email) || null;
@@ -68,12 +96,14 @@ export function accountNotesHtml(email) {
 export function accountActionsHtml(email) {
   const data = accounts.data;
   const row = accountOf(email);
-  if (!data || !row) return "";
+  // Поки підключення читаються, місце під кнопку вже стоїть.
+  if (!data) return accounts.error ? "" : '<span class="acc-icon-place" aria-hidden="true"></span>';
+  if (!row) return "";
   const buttons = [];
   if (row.status === "broken" || (row.status === "not_signed_in" && !data.domainKey)) {
-    buttons.push(`<button type="button" class="icon-button acc-icon is-signin" data-acc-signin="${escapeAttr(email)}" title="${row.status === "broken" ? "Увійти знову через Google" : "Увійти через Google"}" aria-label="Увійти через Google ${escapeAttr(email)}" ${data.configured ? "" : "disabled"}><i data-lucide="log-in"></i></button>`);
+    buttons.push(`<button type="button" class="acc-signin" data-key="signin" data-acc-signin="${escapeAttr(email)}" title="${row.status === "broken" ? "Доступ зник — увійдіть знову" : "Пошта ще не увійшла через Google"}" aria-label="Увійти через Google ${escapeAttr(email)}" ${data.configured && !accounts.starting ? "" : "disabled"}><i data-lucide="log-in"></i><span>${accounts.starting === email ? "Відкриваю Google…" : "Увійти через Google"}</span></button>`);
   } else if (row.via === "google") {
-    buttons.push(`<button type="button" class="icon-button acc-icon" data-acc-check="${escapeAttr(email)}" title="Перевірити доступ" aria-label="Перевірити ${escapeAttr(email)}" ${accounts.busy === email ? "disabled" : ""}><i data-lucide="${accounts.busy === email ? "loader" : "mail-check"}"></i></button>`);
+    buttons.push(`<button type="button" class="icon-button acc-icon" data-key="check" data-acc-check="${escapeAttr(email)}" title="Перевірити доступ" aria-label="Перевірити ${escapeAttr(email)}" ${accounts.checking.has(email) ? "disabled" : ""}><i data-lucide="${accounts.checking.has(email) ? "loader" : "mail-check"}"></i></button>`);
   }
   // «Теги» and «Відключити» are gone from the row (власник 16.10: «повидаляй
   // зайве»): the tag follows «Призначення», and the bin takes a mailbox out.
@@ -106,8 +136,8 @@ export function addButtonHtml() {
 
 export function accountsNoticeHtml() {
   return [
-    accounts.notice ? `<p class="esp-notice ${accounts.tone}">${escapeHtml(accounts.notice)}</p>` : "",
-    accounts.error ? `<p class="esp-notice is-bad">${escapeHtml(accounts.error)}</p>` : ""
+    accounts.notice ? `<p class="esp-notice ${accounts.tone}" data-key="acc-notice"${accounts.tone === "is-bad" ? ' role="alert"' : ""}>${escapeHtml(accounts.notice)}</p>` : "",
+    accounts.error ? `<p class="esp-notice is-bad" data-key="acc-error" role="alert">Підключення пошт не прочитались: ${escapeHtml(accounts.error)}${accounts.denied ? "" : ' <button type="button" class="text-button" data-acc-again>Повторити</button>'}</p>` : ""
   ].join("");
 }
 
@@ -115,7 +145,7 @@ export function accountsNoticeHtml() {
 
 function setupHtml(data) {
   if (!data.canManage) return '<p class="acc-muted">Вхід через Google ще не налаштовано на сервері — це робить адміністратор один раз. Кнопка запрацює одразу після цього.</p>';
-  return `<details class="acc-setup">
+  return `<details class="acc-setup" data-patch-skip>
     <summary>Вхід через Google ще не налаштовано — що зробити один раз</summary>
     <ol>
       <li><b>console.cloud.google.com</b> → «APIs &amp; Services» → «Library» → увімкнути <b>Gmail API</b>.</li>
@@ -130,21 +160,26 @@ function setupHtml(data) {
 // Google's own four-colour «G», for the provider card and the sign-in button.
 const GOOGLE_G = `<svg viewBox="0 0 48 48" aria-hidden="true"><path fill="#EA4335" d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z"/><path fill="#4285F4" d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z"/><path fill="#FBBC05" d="M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z"/><path fill="#34A853" d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z"/></svg>`;
 
+/** Саме вікно не перемальовується (`open` ставить браузер), міняється лише вміст. */
 export function addDialogHtml() {
-  const data = accounts.data || {};
+  return `<dialog class="acc-dialog" id="mailAccountsDialog" data-patch-skip>${dialogBodyHtml()}</dialog>`;
+}
+
+function dialogBodyHtml() {
+  // Поки підключення не прочитані, невідомо, чи вхід налаштовано: кнопка стоїть, але не натискається.
+  const data = accounts.data || { configured: true };
   const open = accounts.picked === "google";
   const google = !data.configured ? setupHtml(data) : `
-    <button type="button" class="acc-google-signin" data-acc-google ${accounts.busy === "start" ? "disabled" : ""}>
+    <button type="button" class="acc-google-signin" data-acc-google ${accounts.starting || !accounts.data ? "disabled" : ""}>
       <span class="acc-google-g">${GOOGLE_G}</span>
-      <span>${accounts.busy === "start" ? "Відкриваю Google…" : "Увійти через Google"}</span>
+      <span>${accounts.starting === "new" ? "Відкриваю Google…" : "Увійти через Google"}</span>
     </button>
     <ul class="acc-google-steps">
       <li><i data-lucide="mouse-pointer-click"></i>оберіть пошту у вікні Google</li>
       <li><i data-lucide="check-check"></i>дозвольте всі пункти — надсилання, відповіді, мітки для прогріву</li>
       <li><i data-lucide="shield-check"></i>пароль платформа не бачить</li>
     </ul>`;
-  return `<dialog class="acc-dialog" id="mailAccountsDialog">
-    <form method="dialog" class="acc-dialog-head">
+  return `<form method="dialog" class="acc-dialog-head">
       <div>
         <h2>Додати пошту</h2>
         <p class="acc-muted">Де живе пошта?</p>
@@ -170,46 +205,66 @@ export function addDialogHtml() {
         <span class="acc-provider-text"><b>Microsoft</b><span>Outlook / Microsoft 365</span></span>
         <span class="acc-soon">скоро</span>
       </button>
-    </div>
-  </dialog>`;
+    </div>`;
 }
 
-/** After the page redrew: the window stays open if it was. */
-export function afterAccountsRender(wasOpen) {
-  if (wasOpen || accounts.dialog) document.getElementById("mailAccountsDialog")?.showModal?.();
+/** After the page redrew: the window's own content, and the window itself if it was asked for. */
+export function afterAccountsRender() {
+  const dialog = document.getElementById("mailAccountsDialog");
+  if (!dialog) return;
+  patchHtml(dialog, dialogBodyHtml());
+  refreshIcons(dialog);
+  if (accounts.dialog && !dialog.open) dialog.showModal?.();
 }
 
 // ── actions ────────────────────────────────────────────────────────────────
 
+/** Вхід веде сторінку в Google, тому одночасно — лише один. Відмова лишається біля своєї пошти. */
 async function startGoogle(mailbox = "") {
-  accounts.busy = "start";
+  if (accounts.starting) return;
+  const mine = session;
+  accounts.starting = mailbox || "new";
   accounts.dialogError = "";
+  delete accounts.checks[mailbox];
   rerender();
   try {
     const answer = await api("/api/esp/oauth/google/start", { method: "POST", body: JSON.stringify({ mailbox }) });
-    window.location.assign(answer.url);
+    if (mine === session) window.location.assign(answer.url);
   } catch (error) {
-    Object.assign(accounts, { busy: "", dialogError: error.message || "Не вдалося почати вхід.", dialog: true, picked: "google" });
+    if (mine !== session) return;
+    const text = error.message || "Не вдалося почати вхід.";
+    accounts.starting = "";
+    if (mailbox) accounts.checks[mailbox] = { ok: false, error: text };
+    else Object.assign(accounts, { dialogError: text, dialog: true, picked: "google" });
     rerender();
   }
 }
 
 async function check(mailbox) {
-  accounts.busy = mailbox;
+  if (accounts.checking.has(mailbox)) return;
+  const mine = session;
+  accounts.checking.add(mailbox);
   rerender();
+  noteWrite();
+  let answer;
   try {
-    const answer = await api("/api/esp/oauth/google/check", { method: "POST", body: JSON.stringify({ mailbox }) });
-    accounts.checks[mailbox] = answer;
-    if (answer.mailboxes) accounts.data.mailboxes = answer.mailboxes;
+    answer = await api("/api/esp/oauth/google/check", { method: "POST", body: JSON.stringify({ mailbox }) });
   } catch (error) {
-    accounts.checks[mailbox] = { ok: false, error: error.message };
+    answer = { ok: false, error: error.message };
   }
-  accounts.busy = "";
+  if (mine !== session) return;
+  accounts.checks[mailbox] = answer;
+  if (answer.mailboxes && accounts.data) {
+    turn.next(); // читання, почате до перевірки, її відповіді не затирає
+    accounts.data.mailboxes = answer.mailboxes;
+  }
+  accounts.checking.delete(mailbox);
   rerender();
 }
 
 async function drop(mailbox, reload) {
   if (!window.confirm(`Відключити ${mailbox}? Листи з неї перестануть іти, прогрів зупиниться, дозвіл у Google буде відкликано. Додати знову можна кнопкою «Додати пошту».`)) return;
+  noteWrite();
   try {
     await api("/api/esp/oauth/google/disconnect", { method: "POST", body: JSON.stringify({ mailbox }) });
     Object.assign(accounts, { notice: `Пошту ${mailbox} відключено.`, tone: "" });
@@ -223,6 +278,7 @@ async function saveTags(form, reload) {
   const email = form.dataset.accTagForm;
   const values = new FormData(form);
   const tags = [...values.getAll("tag"), ...String(values.get("custom") || "").split(",")].map((tag) => tag.trim()).filter(Boolean);
+  noteWrite();
   try {
     await api("/api/esp/senders/tags", { method: "POST", body: JSON.stringify({ email, tags }) });
     Object.assign(accounts, { tagging: "", notice: `${email}: теги збережено.`, tone: "is-ok" });
@@ -244,6 +300,7 @@ export function bindAccounts(root, reload) {
       accounts.tagging = tagging.dataset.accTags && accounts.tagging !== tagging.dataset.accTags ? tagging.dataset.accTags : "";
       return rerender();
     }
+    if (event.target.closest("[data-acc-again]")) return void loadAccounts();
     const target = event.target.closest("[data-acc-add], [data-acc-check], [data-acc-drop], [data-acc-signin], [data-acc-pick], [data-acc-google]");
     if (!target) return;
     if (target.dataset.accPick) {

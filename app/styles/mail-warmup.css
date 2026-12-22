@@ -426,8 +426,28 @@
   color: var(--ink);
 }
 
-.warmup-mail-action .acc-icon.is-signin {
-  color: var(--accent);
+/* Вхід — кнопка з підписом, окремим рядком над рештою дій (таск 8aa7ef3a). */
+.warmup-mail-action .acc-signin {
+  display: flex;
+  margin: 0 0 6px auto;
+  border-color: var(--accent);
+  color: var(--accent-ink);
+}
+
+/* Місце під кнопку, поки підключення читаються. */
+.warmup-mail-action .acc-icon-place {
+  display: inline-block;
+  width: 30px;
+  height: 30px;
+  margin: 0 0 0 4px;
+  vertical-align: middle;
+}
+
+.warmup-mail-action .warmup-mail-refusal {
+  max-width: 260px;
+  margin-left: auto;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 
 .warmup-mail-action .acc-icon.is-danger:hover {
@@ -584,4 +604,116 @@
   color: var(--muted);
   font-size: 12px;
   line-height: 1.35;
+}
+
+/* Телефон: пошта — картка (адреса, стан, дія, нижче числа), статистика по днях гортається у своєму
+   контейнері (таск 8aa7ef3a). */
+@media (max-width: 720px) {
+  .warmup-mail-page .blk-list > .table-wrap {
+    overflow: visible;
+    border: 0;
+  }
+
+  .warmup-mail-table,
+  .warmup-mail-table > tbody,
+  .warmup-mail-table > tbody > tr,
+  .warmup-mail-table > tbody > tr > td {
+    display: block;
+    min-width: 0;
+  }
+
+  .warmup-mail-table > thead {
+    display: none;
+  }
+
+  .warmup-mail-table > tbody > tr.warmup-mail-row {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 12px;
+    padding: 14px 0;
+    border-bottom: 1px solid var(--line);
+  }
+
+  .warmup-mail-table > tbody > tr.warmup-mail-row > td {
+    padding: 0;
+    border: 0;
+    text-align: left;
+    overflow-wrap: anywhere;
+  }
+
+  .warmup-mail-table > tbody > tr.warmup-mail-row > td:first-child,
+  .warmup-mail-table > tbody > tr.warmup-mail-row > td.warmup-mail-action {
+    grid-column: 1 / -1;
+  }
+
+  .warmup-mail-table > tbody > tr.warmup-mail-row > td.is-number {
+    order: 1;
+  }
+
+  .warmup-mail-table > tbody > tr.warmup-mail-row > td.warmup-mail-action {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    white-space: normal;
+  }
+
+  .warmup-mail-table > tbody > tr.warmup-mail-row > td[data-label]::before {
+    content: attr(data-label);
+    display: block;
+    margin-bottom: 2px;
+    color: var(--muted);
+    font-size: 12px;
+  }
+
+  .warmup-mail-email {
+    max-width: 100%;
+    justify-content: flex-start;
+    white-space: normal;
+  }
+
+  .warmup-mail-email strong {
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+
+  .warmup-mail-email svg {
+    flex: none;
+  }
+
+  .warmup-mail-progress,
+  .warmup-mail-action .acc-signin,
+  .warmup-mail-action .warmup-mail-refusal {
+    margin-left: 0;
+  }
+
+  .warmup-mail-action .acc-signin {
+    margin-bottom: 0;
+  }
+
+  .warmup-mail-action .warmup-mail-refusal {
+    max-width: none;
+  }
+
+  .warmup-mail-action .icon-button {
+    width: 40px;
+    height: 40px;
+    margin-left: 0;
+  }
+
+  .warmup-mail-action small {
+    flex: 1 1 100%;
+  }
+
+  .warmup-mail-cold small {
+    white-space: normal;
+  }
+
+  .warmup-mail-table > tbody > tr.warmup-mail-history-row > td {
+    padding: 0 0 14px;
+  }
+
+  .warmup-mail-history table {
+    min-width: 640px;
+  }
 }
