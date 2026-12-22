@@ -131,7 +131,7 @@ function enhancedLabel(select) {
   return { text: option ? option.textContent.trim() : "", placeholder: !option || option.value === "" };
 }
 
-function refreshEnhanced(select) {
+export function refreshEnhanced(select) {
   const node = select.__dd;
   if (!node) return;
   const { text, placeholder } = enhancedLabel(select);

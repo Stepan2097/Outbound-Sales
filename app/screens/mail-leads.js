@@ -9,7 +9,7 @@
 // адресою). Відкриттів і кліків немає.
 
 import { segmentedHtml } from "../controls.js";
-import { HISTORY_EVENT_LABEL, api, escapeAttr, escapeHtml, keepScroll, onScreen, refreshIcons } from "../core.js";
+import { HISTORY_EVENT_LABEL, answerTurn, api, escapeAttr, escapeHtml, keepScroll, onScreen, refreshIcons } from "../core.js";
 import { showPrivacyFor } from "../screens/esp-privacy.js";
 
 const EXCLUSIONS = "exclusions";
@@ -52,7 +52,7 @@ export const leadsState = {
   error: "",
   busy: false,
   card: null,        // { email, data, events, tab }
-  noteText: "",
+  notes: new Map(),   // ненадіслана нотатка — за адресою людини, щоб не перейшла в чужу картку
   allInFolder: false, // у папці CRM: вибрано всю папку (або все, що знайшов пошук), а не лише сторінку
   folderTarget: "",   // куди додати вибраних: "" — нова папка, інакше id папки CRM
   folderName: "",
@@ -136,14 +136,20 @@ async function loadSplit(folderId) {
   } catch { /* The split is extra: the page works without it. */ }
 }
 
+const pageTurn = answerTurn();
+
 async function loadPage() {
+  const mine = pageTurn.next();
   const params = new URLSearchParams({ offset: String(leadsState.offset) });
   if (leadsState.view.startsWith("crm:")) params.set("crm", leadsState.view.slice(4));
   else if (leadsState.view) params.set("list", leadsState.view);
   if (leadsState.q) params.set("q", leadsState.q);
   if (leadsState.provider && leadsState.view.startsWith("crm:")) params.set("provider", leadsState.provider);
   try {
-    leadsState.page = await api(`/api/esp/leads?${params}`, { stale: true });
+    const page = await api(`/api/esp/leads?${params}`, { stale: true });
+    // Папку, пошук чи сторінку вже змінили: ця відповідь — на попередній вибір.
+    if (!pageTurn.is(mine)) return;
+    leadsState.page = page;
     leadsState.offset = leadsState.page.offset;
     // A company folder's people are being gathered on the server: ask again shortly.
     if (leadsState.page.loading) {
@@ -151,6 +157,7 @@ async function loadPage() {
       window.setTimeout(() => { if (leadsState.view === view && !leadsState.card) void loadPage(); }, 4000);
     }
   } catch (error) {
+    if (!pageTurn.is(mine)) return;
     leadsState.notice = error?.message || "Список не прочитався.";
     leadsState.page = { rows: [], total: 0, offset: 0, limit: 50, verification: null };
   }
@@ -158,7 +165,7 @@ async function loadPage() {
 }
 
 async function openCard(email) {
-  leadsState.card = { email, data: null, events: null, tab: "all" };
+  const card = leadsState.card = { email, data: null, events: null, tab: "all" };
   leadsState.notice = "";
   renderLeads();
   try {
@@ -168,8 +175,10 @@ async function openCard(email) {
       // LinkedIn lives in the warm-up, keyed by the CRM contact with this address.
       api(`/api/warmup/history?email=${encodeURIComponent(email)}`).catch((error) => ({ error: error?.message || "LinkedIn-історія не прочиталась." }))
     ]);
-    Object.assign(leadsState.card, { data, events: timeline.events || [], anonymized: timeline.anonymized, linkedin });
+    if (leadsState.card !== card) return;
+    Object.assign(card, { data, events: timeline.events || [], anonymized: timeline.anonymized, linkedin });
   } catch (error) {
+    if (leadsState.card !== card) return;
     leadsState.card = null;
     leadsState.notice = error?.message || "Картка не відкрилась.";
   }
@@ -460,8 +469,8 @@ function cardHtml() {
         <button type="button" class="text-button" data-leads-privacy="${escapeAttr(email)}"><i data-lucide="shield-check"></i><span>Дані людини: файл або видалення</span></button>
       </aside>
       <section class="leads-card-main">
-        <form class="leads-note" id="leadsNote">
-          <textarea name="text" rows="2" placeholder="Нотатка про людину: дзвінок, домовленість, що врахувати">${escapeHtml(leadsState.noteText)}</textarea>
+        <form class="leads-note" id="leadsNote" data-email="${escapeAttr(email)}">
+          <textarea name="text" rows="2" placeholder="Нотатка про людину: дзвінок, домовленість, що врахувати">${escapeHtml(leadsState.notes.get(email) || "")}</textarea>
           <button type="submit" class="primary-button"><i data-lucide="sticky-note"></i><span>Додати нотатку</span></button>
         </form>
         <div class="leads-tabs">
@@ -619,7 +628,7 @@ let searchTimer = null;
 root()?.addEventListener("input", (event) => {
   if (event.target.id === "leadsAddText") { leadsState.addText = event.target.value; return; }
   if (event.target.name === "name" && event.target.closest("#leadsToFolder")) { leadsState.folderName = event.target.value; return; }
-  if (event.target.name === "text" && event.target.closest("#leadsNote")) { leadsState.noteText = event.target.value; return; }
+  if (event.target.name === "text" && event.target.closest("#leadsNote")) { leadsState.notes.set(event.target.form.dataset.email, event.target.value); return; }
   if (event.target.id !== "leadsSearch") return;
   window.clearTimeout(searchTimer);
   searchTimer = window.setTimeout(() => {
@@ -690,7 +699,7 @@ root()?.addEventListener("submit", async (event) => {
     });
   }
   if (form.id === "leadsNote") {
-    const email = leadsState.card?.email;
+    const email = form.dataset.email;
     if (!email || !String(values.text || "").trim()) return;
     try {
       await api("/api/esp/leads/note", { method: "POST", body: JSON.stringify({ email, text: values.text }) });
@@ -698,9 +707,11 @@ root()?.addEventListener("submit", async (event) => {
       leadsState.notice = error?.status === 403 ? "Нотатки пише той, хто має право відповідати на листи." : error?.message || "Нотатка не збереглась.";
       return renderLeads();
     }
-    leadsState.noteText = "";
+    leadsState.notes.delete(email);
+    // Поки нотатка писалась, могли відкрити іншу людину: її картку не чіпаємо.
+    if (leadsState.card?.email !== email) return;
     await openCard(email);
-    if (leadsState.card) leadsState.card.tab = "note";
+    if (leadsState.card?.email === email) leadsState.card.tab = "note";
     return renderLeads();
   }
 });

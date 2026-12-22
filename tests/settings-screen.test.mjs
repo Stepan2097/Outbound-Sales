@@ -93,6 +93,7 @@ function screen({ user = { id: "u-1", email: "stepan@example.com", name: "Stepan
     setAuthState: (value) => calls.push({ setAuthState: value }),
     // app/cache.js, as the tab's memory.
     recallScreen: (key) => (screens.has(key) ? { at: 0, value: screens.get(key) } : null),
+    getCacheEpoch: () => 0,
     rememberScreen: (key, value) => { screens.set(key, JSON.parse(JSON.stringify(value))); }
   };
   const main = loadMain(NAMES, globals, LISTENERS);

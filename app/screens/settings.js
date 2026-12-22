@@ -19,7 +19,7 @@
 import {
   api, authState, escapeAttr, escapeHtml, onScreen, refreshIcons, relativeTime, render, renderTopbar, setAuthState, setHtml, setText, setUiNotice, uaPlural
 } from "../core.js";
-import { recallScreen, rememberScreen } from "../cache.js";
+import { getCacheEpoch, onCacheReset, recallScreen, rememberScreen } from "../cache.js";
 import { segmentedHtml } from "../controls.js";
 
 onScreen("account", { open: () => void loadSettingsScreen(), render: () => renderAccount() });
@@ -309,6 +309,11 @@ document.getElementById("teamUserForm").addEventListener("submit", async (event)
 /* ── ChatGPT і Claude (власник 27.11, 30.11): у кожної людини — своя постійна адреса для кожного,
    завжди видно; «Нова адреса» — старий ключ перестає працювати. Повідомлення йдуть через чергу агента. */
 const chatgpt = { links: [], error: "", busy: "", loaded: false };
+// Вихід чи інша людина в тій самій вкладці: адреса з ключем попередньої не лишається ні в пам'яті, ні на екрані.
+onCacheReset(() => {
+  Object.assign(chatgpt, { links: [], error: "", busy: "", loaded: false });
+  renderChatgpt();
+});
 // Два речення, що з адресою робити (власник 30.11).
 const MCP_HINT = "Додайте цю адресу як власний конектор (MCP) у ChatGPT чи Claude — без автентифікації, ключ уже в адресі. Після цього в чаті можна попросити показати розмови LinkedIn і написати людям: повідомлення стане в чергу акаунта, і агент надішле його сам.";
 
@@ -336,10 +341,13 @@ function renderChatgpt() {
 }
 
 async function loadChatgpt() {
+  const epoch = getCacheEpoch();
   try {
-    chatgpt.links = (await api("/api/account/tokens")).links || [];
+    const { links } = await api("/api/account/tokens");
+    chatgpt.links = links || [];
     chatgpt.error = "";
   } catch (error) {
+    if (epoch !== getCacheEpoch()) return;
     chatgpt.error = error?.message || "Адреси не вдалося прочитати.";
   }
   chatgpt.loaded = true;

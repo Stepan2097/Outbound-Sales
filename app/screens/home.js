@@ -56,7 +56,8 @@ async function openHome() {
     isAdmin() ? read(api("/api/work/day?user=all"), "робота команди") : Promise.resolve(null),
     read(api("/api/today/gate"), "нові контакти")
   ]);
-  Object.assign(home, { today, warmup, day, gate, errors, loading: false });
+  // Не прочиталось — лишається останнє відоме, а не нуль: збій не має виглядати як «усе розібрано».
+  Object.assign(home, { today: today || home.today, warmup: warmup || home.warmup, day: day || home.day, gate: gate || home.gate, errors, loading: false });
   if (!errors.length) rememberScreen("home", { today: slimToday(today), warmup, day, gate });
   render();
 }
@@ -66,6 +67,13 @@ async function openHome() {
 function planHtml() {
   const data = home.today;
   if (data?.configured === false) return "";
+  if (!data) return `<section class="panel blk-metrics home-plan">
+    <div class="home-plan-head">
+      <div><h2>До роботи сьогодні <b>—</b></h2><p>Пінги не прочитались, тож скільки їх, зараз не видно.</p></div>
+      <button type="button" class="primary-button" data-home-go="again"><i data-lucide="refresh-cw"></i><span>Повторити</span></button>
+    </div>
+    ${newContactsHtml()}
+  </section>`;
   const counts = PLAN.map(([key, label, color]) => ({ key, label, color, count: (data?.blocks?.[key] || []).length }));
   const total = counts.reduce((sum, part) => sum + part.count, 0);
   const first = counts.find((part) => part.count);
@@ -191,6 +199,7 @@ document.getElementById("homeRoot")?.addEventListener("click", (event) => {
   const go = event.target.closest("[data-home-go]")?.dataset.homeGo;
   if (!go) return;
   if (PLAN.some(([key]) => key === go)) return void openTodayBlock(go, { scope: scope() });
+  if (go === "again") return void openHome();
   if (go === "new") return void openNewTab();
   if (go === "warmup") document.querySelector('.nav-item[data-view="warmup"]')?.click();
 });

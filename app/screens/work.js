@@ -10,7 +10,7 @@
 // /api/esp/contacts/timeline, як у картках лідів).
 
 import { segmentedHtml } from "../controls.js";
-import { api, escapeAttr, escapeHtml, keepScroll, onScreen, refreshIcons } from "../core.js";
+import { answerTurn, api, escapeAttr, escapeHtml, keepScroll, onScreen, refreshIcons } from "../core.js";
 import { pathTracks } from "./work-path.js";
 // «Статистика» (23.10) — сусідній звіт; вантажиться разом зі «Звітом команди».
 import "./stats.js";
@@ -30,7 +30,8 @@ const FILTERS = [["all", "Усі"], ["fresh", "Нові відповіді"], ["
 
 const PERIOD_KEY = "outbound.work.period";
 const readPeriod = () => { try { return localStorage.getItem(PERIOD_KEY) === "week" ? "week" : "day"; } catch { return "day"; } };
-const work = { period: readPeriod(), date: "", user: "", data: null, report: null, reportError: "", dayError: "", loading: false, error: "", filter: "all", open: "", dialog: null, timer: null };
+// `date` — день на екрані; `picked` — день, який людина вибрала сама («» — завжди сьогодні).
+const work = { period: readPeriod(), date: "", picked: "", switching: false, user: "", data: null, report: null, reportError: "", dayError: "", loading: false, error: "", filter: "all", open: "", dialog: null, timer: null };
 
 const rootEl = () => document.getElementById("workRoot");
 const visible = () => document.getElementById("view-work")?.classList.contains("active");
@@ -54,24 +55,29 @@ async function openWork() {
     if (!visible()) return clearInterval(work.timer);
     const today = work.report?.today || work.data?.today;
     const live = work.period === "week" ? work.report && today >= work.report.from && today <= work.report.to : !work.date || work.date === today;
-    if (live) void load({ quiet: true });
+    if (live || !work.picked) void load({ quiet: true });
   }, 60000);
 }
 
+const loadTurn = answerTurn();
+
 async function load({ quiet = false } = {}) {
+  const mine = loadTurn.next();
   if (!quiet) { work.loading = true; render(); }
   try {
     const query = new URLSearchParams();
-    if (work.date) query.set("date", work.date);
+    if (work.picked) query.set("date", work.picked);
     if (work.user) query.set("user", work.user);
     const asked = new URLSearchParams({ period: work.period });
-    if (work.date) asked.set("date", work.date);
+    if (work.picked) asked.set("date", work.picked);
     // Тиждень — лише звіт; день — звіт і журнал дня. Кожне — окремо: якщо одне не відповіло,
     // друге однаково показується (таск de89bd49).
     const [report, day] = await Promise.allSettled([
       api(`/api/work/report?${asked}`, { stale: true }),
       work.period === "day" || !work.data ? api(`/api/work/day?${query}`, { stale: true }) : Promise.resolve(work.data)
     ]);
+    // День, людину чи період уже змінили: ці цифри — попереднього вибору.
+    if (!loadTurn.is(mine)) return;
     // Обидва не відповіли — помилка на всю сторінку; одне — друге показується (суддя 23.10).
     if (day.status === "rejected" && report.status === "rejected") throw day.reason;
     work.report = report.status === "fulfilled" ? report.value : null;
@@ -79,13 +85,14 @@ async function load({ quiet = false } = {}) {
     work.dayError = day.status === "rejected" ? (day.reason?.message || "Журнал дня не прочитався.") : "";
     // Журнал іншого дня не лишається на екрані під новим зведенням.
     work.data = day.status === "fulfilled" ? day.value : null;
-    work.date = work.date || work.data?.date || work.report?.from || "";
+    work.date = work.picked || work.data?.date || work.report?.from || "";
     if (work.data) work.user = work.data.user;
     work.error = "";
   } catch (error) {
     work.error = error.message || "Не вдалося прочитати день.";
   }
   work.loading = false;
+  work.switching = false;
   render();
 }
 
@@ -384,6 +391,8 @@ function render() {
   const data = work.data;
   let body = "";
   if (work.error) body = `<p class="esp-notice is-bad">${escapeHtml(work.error)}</p>`;
+  // Вибрали інше: цифри попереднього під новою датою не стоять.
+  else if (work.switching) body = `${work.period === "day" && data ? daysHtml(data) : ""}<h2 class="work-title">${work.period === "day" && work.date ? escapeHtml(dayWord(work.date)) : "Тиждень"}</h2><p class="work-muted" role="status">Читаю…</p>`;
   else if (!data && work.dayError && work.report) {
     // Журнал дня не прочитався, а зведення є — зведення видно, помилка лише на місці журналу.
     const report = work.report;
@@ -419,12 +428,15 @@ function setPeriod(period, { quiet = false } = {}) {
   if (period === work.period || !["day", "week"].includes(period)) return;
   work.period = period;
   try { localStorage.setItem(PERIOD_KEY, period); } catch { /* приватне вікно: просто не запам'ятається */ }
-  if (!quiet) void load();
+  if (!quiet) { work.switching = true; void load(); }
 }
 
 function pickDate(date) {
   if (!date || (date === work.date && work.report && work.report.period === work.period)) return;
   work.date = date;
+  // Сьогодні не закріплюється: завтра вранці сторінка покаже вже новий день.
+  work.picked = date === (work.data?.today || work.report?.today) ? "" : date;
+  work.switching = true;
   work.open = "";
   work.dialog = null;
   void load();
@@ -445,7 +457,7 @@ document.addEventListener("click", (event) => {
   if (control.dataset.workDay) return pickDate(control.dataset.workDay);
   if (control.dataset.workFilter) { work.filter = control.dataset.workFilter; return render(); }
   if (control.dataset.workOpen) return void openDialog(control.dataset.workOpen);
-  if (control.dataset.workUser) { work.user = control.dataset.workUser; work.open = ""; work.dialog = null; return void load(); }
+  if (control.dataset.workUser) { work.user = control.dataset.workUser; work.switching = true; work.open = ""; work.dialog = null; return void load(); }
   const today = work.data?.today;
   const action = control.dataset.work;
   // Тиждень гортається на 7 днів, день — на один.
@@ -465,5 +477,5 @@ document.addEventListener("change", (event) => {
   const root = rootEl();
   if (!root || !root.contains(event.target)) return;
   if (event.target.dataset.work === "date") pickDate(event.target.value);
-  if (event.target.dataset.work === "user") { work.user = event.target.value; work.open = ""; work.dialog = null; void load(); }
+  if (event.target.dataset.work === "user") { work.user = event.target.value; work.switching = true; work.open = ""; work.dialog = null; void load(); }
 });

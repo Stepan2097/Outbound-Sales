@@ -501,10 +501,14 @@ document.addEventListener("click", (event) => {
   }
   if (act === "archive") {
     if (!window.confirm(`Прибрати «${product.name}» зі «Смислів»? Лідгени більше його не побачать.`)) return;
-    editing = false;
-    selectedId = "";
-    reading = false;
-    return void mutate(`${base}/archive`, {}, "Продукт прибрано.");
+    // Стан міняється лише після відповіді: інакше після відмови «Зберегти» писало б цю форму в перший продукт списку.
+    return void mutate(`${base}/archive`, {}, "Продукт прибрано.").then((result) => {
+      if (!result) return;
+      editing = false;
+      selectedId = "";
+      reading = false;
+      draw();
+    });
   }
   if (act === "delete-link" && window.confirm("Прибрати це посилання?")) return void mutate(`${base}/links/${encodeURIComponent(target.dataset.id)}/delete`, {}, "");
   if (act === "delete-file" && window.confirm("Прибрати цей файл?")) return void mutate(`${base}/files/${encodeURIComponent(target.dataset.id)}/delete`, {}, "");

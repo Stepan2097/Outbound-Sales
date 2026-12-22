@@ -8,7 +8,7 @@
 // його наступній сесії (/api/warmup/first-messages/send), лист проходить шлюз
 // ESP з усіма перевірками (/api/esp/send-one). Сервер: /api/triage/*.
 
-import { api, escapeAttr, escapeHtml, refreshIcons } from "../core.js";
+import { answerTurn, api, escapeAttr, escapeHtml, refreshIcons } from "../core.js";
 import { getCacheScope, recallScreen, rememberScreen } from "../cache.js";
 // Продукт для текстів — картки «Смислів» (16.10), як і в кампаніях.
 import { loadPitchProducts, pitchProducts } from "../pitch-products.js";
@@ -245,8 +245,11 @@ function recentHtml() {
   </section>`;
 }
 
+const nextTurn = answerTurn();
+
 async function loadNext() {
   if (!triage.folderId) return renderTriage();
+  const mine = nextTurn.next();
   triage.loading = true;
   triage.error = "";
   triage.enrich = null;
@@ -261,6 +264,8 @@ async function loadNext() {
       product: triage.productId || "", language: triage.language, tactic: triage.tactic, event: triage.event
     });
     const item = await api(`/api/triage/next?${params}`);
+    // Папку чи людину вже змінили: відповідь на попередній вибір на екран не стає.
+    if (!nextTurn.is(mine)) return;
     triage.item = item;
     rememberTriage(item);
     triage.warmupFolders = item.warmupFolders || triage.warmupFolders || [];
@@ -272,6 +277,7 @@ async function loadNext() {
     restoreSavedTexts(item.contact?.id);
     tickConfirmed(true);
   } catch (error) {
+    if (!nextTurn.is(mine)) return;
     triage.item = null;
     triage.error = error.message || "Не вдалося прочитати папку.";
   }
@@ -1169,6 +1175,8 @@ export function renderTriage() {
   else if (triage.error) body = `<p class="esp-notice is-bad">${escapeHtml(triage.error)}</p>`;
   else if (item?.warmupFolder) body = '<div class="triage-empty"><i data-lucide="flame"></i><strong>Ця папка лише для прогріву</strong><p>Її люди додаються в друзі заради прогріву акаунтів: у «Нових» їх немає, і на них нічого не витрачаємо. Зняти позначку можна в налаштуваннях «Нових».</p><button type="button" data-triage="warmup-folder-off">Зняти позначку з папки</button></div>';
   else if (item?.done || !item?.contact) body = '<div class="triage-empty"><i data-lucide="party-popper"></i><strong>У цій папці всіх уже опрацьовано</strong><p>Кожному або вже писали, або його позначено невалідним. Пропущені сьогодні повернуться після перезавантаження.</p><button type="button" data-triage="restart">Почати папку спочатку</button></div>';
+  // З цією людиною щойно закінчили: поки читається наступна, діяти над нею вже не можна.
+  else if (triage.loading && !triage.preview) body = `<p class="esp-notice" role="status">Відкриваю наступну людину…</p><div class="tri-preview" inert aria-busy="true">${cardHtml(item)}</div>`;
   // Знімок до свіжої відповіді: видно, але ще не натискається.
   else body = triage.preview ? `<div class="tri-preview" inert aria-busy="true">${cardHtml(item)}</div>` : cardHtml(item);
   // Шухляда перемальовується разом з усім: прокрутка в ній не має скакати вгору після кожного перемикача.

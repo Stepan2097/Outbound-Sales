@@ -769,7 +769,8 @@ async function saveWarmupCampaignForm() {
     warmupState.formOpen = false;
     warmupState.formCampaignId = null;
   }
-  renderWarmupCampaigns({ resetForm: true });
+  // Не збереглось — набране лишається у формі разом із поясненням.
+  renderWarmupCampaigns({ resetForm: saved });
   renderWarmupProfiles();
   if (saved) await loadWarmupCampaigns({ resetForm: false });
   await refreshWarmupAccountQueue();

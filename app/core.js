@@ -65,7 +65,9 @@ function reopenLater(view) {
   reopenTimer = window.setTimeout(() => {
     const views = [...reopenViews];
     reopenViews.clear();
-    if (views.includes(shownView)) for (const hooks of screenHooks.get(shownView) || []) hooks.open?.();
+    if (!views.includes(shownView)) return;
+    // Екран з `fresh` бере свіжу відповідь і міняє лише нове; решта відкривається ще раз.
+    for (const hooks of screenHooks.get(shownView) || []) (hooks.fresh || hooks.open)?.();
   }, 150);
 }
 
@@ -517,6 +519,17 @@ function setView(viewName) {
  * and a tab nobody opens should not pay for them.
  */
 const screenHooks = new Map();
+
+/**
+ * Черга відповідей одного екрана (таск 8aa7ef3a): `const mine = turn.next()` перед читанням,
+ * `if (!turn.is(mine)) return` після. Запізніла відповідь на попередній вибір не лягає під новий.
+ */
+export function answerTurn() {
+  let current = 0;
+  return { next: () => (current += 1), is: (mine) => mine === current };
+}
+
+export { patchHtml } from "./patch.js";
 
 export function onScreen(view, hooks) {
   // A list, not one set: a screen can be drawn by more than one module (the
