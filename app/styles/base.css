@@ -312,6 +312,22 @@ svg {
   gap: 18px;
 }
 
+/* Минулий вигляд екрана поверх справжнього, доки той малюється (app/boot-preview.js). */
+.workspace:has(> .boot-preview) {
+  position: relative;
+}
+
+.workspace:has(> .boot-preview) > .view {
+  visibility: hidden;
+}
+
+.boot-preview {
+  position: absolute;
+  inset: 0;
+  padding: inherit;
+  pointer-events: none;
+}
+
 .panel {
   background: var(--surface);
   border: 1px solid var(--line);

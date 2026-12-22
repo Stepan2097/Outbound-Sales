@@ -104,7 +104,7 @@ function boot({ saved = null, answers }) {
     document: { getElementById: (id) => ({ set hidden(value) { if (id === "appShell") log.push(value ? "close" : "enter"); } }) },
     window: { location: { hash: "", origin: "https://w.example" }, clearInterval: () => {}, localStorage: { getItem: (key) => store.get(key) ?? null, setItem: (key, value) => store.set(key, value), removeItem: (key) => store.delete(key) } },
     URLSearchParams, rememberedView: () => "contacts", linkedView: () => null, setView: () => log.push(`screen ${scope ? JSON.parse(scope)[2] : "?"}`),
-    render: () => {}, renderAuthForm: () => {}, renderSidebarUser: () => {}, refreshIcons: () => {}, startActivityHeartbeat: () => {}, enterHooks: [], warmScreens: () => {}
+    render: () => {}, renderAuthForm: () => {}, renderSidebarUser: () => {}, refreshIcons: () => {}, startActivityHeartbeat: () => {}, enterHooks: [], warmScreens: () => {}, settlePreview: () => {}, dropPreview: () => {}, forgetPreview: () => log.push("forget preview")
   });
   return { run: () => main.get("bootApplication")(), log, store };
 }
@@ -127,7 +127,7 @@ test("a «no» from the server closes the workspace and forgets who was here", a
   const app = boot({ saved: { at: Date.now(), auth: person("u-1") }, answers: async () => ({ authenticated: false }) });
   await app.run();
   assert.equal(app.log.at(-1) === "close" || app.log.includes("close"), true);
-  assert.ok(app.log.includes("forget reads"));
+  assert.ok(app.log.includes("forget reads") && app.log.includes("forget preview"));
   assert.equal(app.store.has("outbound:session:v1"), false);
 });
 
@@ -141,17 +141,39 @@ test("another person on the same browser gets their own workspace; an old confir
   assert.equal(JSON.stringify([...old.store.values()]).includes("oken"), false, "жодного токена в браузері");
 });
 
-test("the menu is shown by the page itself, by the same rules core.js lets a known person in", () => {
+function bootShell({ saved, hash = "", view = "leads", last = null, own = false }) {
   const html = readFileSync(`${appRoot}/index.html`, "utf8");
-  const code = html.match(/id="appShell" hidden>[\s\S]*?<script>([\s\S]*?)<\/script>/)[1];
-  const shown = (saved, hash = "") => {
-    const shell = { hidden: true };
-    new Function("localStorage", "location", "document", code)({ getItem: (key) => key === "outbound:session:v1" ? saved && JSON.stringify(saved) : null }, { hash }, { getElementById: () => shell });
-    return !shell.hidden;
-  };
+  const code = html.match(/<script id="bootShell">([\s\S]*?)<\/script>/)[1];
+  const shell = { hidden: true };
+  const boxes = [];
+  const section = { classList: { add: () => { section.active = true; } }, parentElement: { append: (box) => boxes.push(box) } };
+  const store = { "outbound:session:v1": saved && JSON.stringify(saved), "outboundActiveView.v2": view, "outbound:preview:v1": last && JSON.stringify(last), "outbound.accounts.scope": own ? "mine" : null };
+  new Function("localStorage", "location", "document", code)({ getItem: (key) => store[key] ?? null }, { hash }, {
+    getElementById: (id) => id === "appShell" ? shell : id === "view-leads" ? section : null,
+    querySelectorAll: () => [], createElement: () => ({ dataset: {}, setAttribute() {}, attachShadow() { this.tree = { innerHTML: "", prepend() {} }; return this.tree; } })
+  });
+  return { shown: !shell.hidden, active: section.active === true, html: boxes[0]?.tree.innerHTML.match(/<main[^>]*>(.*)<\/main>/)[1] ?? null, inert: boxes[0]?.inert };
+}
+
+test("the menu is shown by the page itself, by the same rules core.js lets a known person in", () => {
+  const shown = (saved, hash) => bootShell({ saved, hash }).shown;
   assert.equal(shown({ at: Date.now(), auth: person("u-1") }), true);
   assert.equal(shown(null), false);
   assert.equal(shown({ at: Date.now() - 13 * 3_600_000, auth: person("u-1") }), false);
   assert.equal(shown({ at: Date.now(), auth: { authenticated: false } }), false);
   assert.equal(shown({ at: Date.now(), auth: person("u-1") }, "#type=recovery&access_token=x"), false);
+});
+
+test("the last look of the screen stands in the first frame — only this person's, this screen's, these accounts'", () => {
+  const saved = { at: Date.now(), auth: person("u-1") };
+  const last = { view: "leads", userId: "u-1", own: false, go: "", html: "<p>Ліди</p>" };
+  const mine = bootShell({ saved, last });
+  assert.deepEqual([mine.active, mine.html, mine.inert], [true, "<p>Ліди</p>", true]);
+  assert.equal(bootShell({ saved, last: { ...last, userId: "u-2" } }).html, null, "чужий вигляд не показується");
+  assert.equal(bootShell({ saved, last: { ...last, view: "work" } }).html, null);
+  assert.equal(bootShell({ saved, last, own: true }).html, null, "«Мої» не показують минулих «Усіх»");
+  assert.equal(bootShell({ saved: null, last }).html, null);
+  assert.equal(bootShell({ saved, last, hash: "#campaigns/1" }).html, null, "посилання веде на свій екран");
+  const module = readFileSync(`${appRoot}/boot-preview.js`, "utf8");
+  assert.match(module, /NEVER = new Set\(\["view-account", "view-warmup"\]\)/, "екрани з ключами й паролями не лишаються в браузері");
 });

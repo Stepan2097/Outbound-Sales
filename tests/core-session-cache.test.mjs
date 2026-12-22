@@ -19,7 +19,7 @@ function harness(fetch) {
     showAuthGate: () => { gates += 1; epoch += 1; },
     document: { getElementById: () => ({ hidden: false }) },
     window: { location: { hash: "", origin: "https://workspace.example" } }, URLSearchParams,
-    rememberedView: () => "contacts", linkedView: () => null, setView: () => openedScopes.push(scope),
+    rememberedView: () => "contacts", linkedView: () => null, settlePreview: () => {}, dropPreview: () => {}, forgetPreview: () => {}, setView: () => openedScopes.push(scope),
     renderSidebarUser: () => {},
     render: () => { renders += 1; }, startActivityHeartbeat: () => {}, enterHooks: [], warmScreens: () => {},
     // Повтор після 502 від проксі (таск de89bd49) чекає 1,5 і 3 с — у тестах одразу.

@@ -76,14 +76,6 @@
     </section>
 
     <div class="app-shell" id="appShell" hidden>
-      <!-- Кого цей браузер підтвердив за останні пів дня, бачить меню з першого кадру, ще до модулів (таск a4b0fdec).
-           Ті самі умови, що recallSession у core.js; «ні» від сервера закриває простір так само. -->
-      <script>
-        try {
-          const saved = JSON.parse(localStorage.getItem("outbound:session:v1") || "null");
-          if (saved?.auth?.authenticated && Date.now() - saved.at < 12 * 3600000 && !/type=recovery/.test(location.hash)) document.getElementById("appShell").hidden = false;
-        } catch { /* Сторінка просто почекає модулів. */ }
-      </script>
       <!-- Сайдбар у стилі Stelemind Base (таск e7e9da44, Марко 16.12): групи за роботою людини, одна мова,
            налаштування внизу. «Нові ліди» і «Розмови LinkedIn» — один екран Workspace (view-inbox) у двох
            режимах; data-inbox-go каже, який відкрити (app/screens/today.js). На телефоні — нижня панель
@@ -507,5 +499,37 @@
       </main>
     </div>
 
+    <!-- Кого цей браузер підтвердив за останні пів дня, бачить меню, свій екран і його минулий вигляд з першого
+         кадру, ще до модулів (таск a4b0fdec). Ті самі умови, що recallSession у core.js; далі — app/boot-preview.js. -->
+    <script id="bootShell">
+      try {
+        const read = (key) => JSON.parse(localStorage.getItem(key) || "null");
+        const saved = read("outbound:session:v1");
+        if (saved?.auth?.authenticated && Date.now() - saved.at < 12 * 3600000 && !/type=recovery/.test(location.hash)) {
+          document.getElementById("appShell").hidden = false;
+          const name = localStorage.getItem("outboundActiveView.v2");
+          const view = !location.hash && name ? document.getElementById("view-" + name) : null;
+          if (view) {
+            view.classList.add("active");
+            const last = read("outbound:preview:v1");
+            const shown = last?.view === name && last.userId === saved.auth.user?.id && last.own === (localStorage.getItem("outbound.accounts.scope") === "mine");
+            for (const item of document.querySelectorAll(".nav-item")) item.classList.toggle("active", item.dataset.view === name && (!shown || !last.go || item.dataset.inboxGo === last.go));
+            if (shown) {
+              const box = document.createElement("div");
+              box.id = "bootPreview";
+              box.className = "boot-preview";
+              box.inert = true;
+              box.setAttribute("aria-hidden", "true");
+              box.dataset.chars = last.chars;
+              // Окреме дерево: ті самі id і поля екрана код сторінки тут не знайде й не прочитає як справжні.
+              const tree = box.attachShadow({ mode: "open" });
+              tree.innerHTML = '<main class="workspace" style="padding:0">' + last.html + "</main>";
+              tree.prepend(...[...document.querySelectorAll("head style, head link[rel=stylesheet]")].map((style) => style.cloneNode(true)));
+              view.parentElement.append(box);
+            }
+          }
+        }
+      } catch { /* Сторінка просто почекає модулів. */ }
+    </script>
   </body>
 </html>

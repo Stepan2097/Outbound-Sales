@@ -3,6 +3,7 @@
 // the four screens by name only — each screen registers what opening it means
 // (`onScreen`), so nothing here imports a screen.
 
+import { dropPreview, forgetPreview, settlePreview } from "./boot-preview.js";
 import { forgetReads, forgetScreens, getCacheEpoch, getCacheScope, invalidateReads, loadScreens, recallRead, rememberRead, setCacheScope } from "./cache.js";
 
 let busyAction = "";
@@ -236,6 +237,8 @@ function rememberSession(auth) {
 
 function forgetSession() {
   try { window.localStorage.removeItem(SESSION_KEY); } catch { /* Nothing to forget. */ }
+  forgetPreview();
+  dropPreview();
 }
 
 function showAuthGate() {
@@ -272,6 +275,7 @@ async function enterWorkspace({ confirmed = true } = {}) {
   // Вхідні (там його робота). Далі відкривається та вкладка, на якій людина була.
   setView(saved || (authState?.user?.role === "admin" ? "home" : "inbox"));
   render();
+  settlePreview();
   startActivityHeartbeat();
   for (const hook of enterHooks) {
     try { hook(); } catch { /* a counter that cannot be read must not stop anybody entering */ }
@@ -471,6 +475,8 @@ function linkedView() {
 }
 
 function setView(viewName) {
+  // Somebody already went to another screen: the last look of the first one is in the way.
+  if (shownView && shownView !== viewName) dropPreview();
   // Another screen's address is not left in the bar: a reload would open it.
   if (linkedView() && linkedView() !== viewName) window.history.replaceState(null, "", window.location.pathname + window.location.search);
   views.forEach((view) => view.classList.toggle("active", view.id === `view-${viewName}`));
