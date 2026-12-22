@@ -200,7 +200,7 @@ test("a lead-gen's day journal: the sends from the accounts they run, not only t
 test("журнал дня не прочитався, а зведення є — зведення видно, помилка лише на місці журналу (суддя 23.10, таск de89bd49)", async () => {
   const { readFileSync } = await import("node:fs");
   const work = readFileSync(new URL("../app/screens/work.js", import.meta.url), "utf8");
-  assert.match(work, /if \(day\.status === "rejected" && report\.status === "rejected"\) throw day\.reason;/);
-  assert.match(work, /else if \(!data && work\.dayError && work\.report\) \{/);
-  assert.match(work, /\$\{summaryHtml\(report\)\}\$\{leadgensHtml\(report\)\}\n      <h3 class="work-subtitle">Журнал дня<\/h3>\n      <p class="esp-notice is-bad">Журнал дня не прочитався:/);
+  // З 22.12 частини читаються окремо; поведінку перевіряє tests/page-12-8aa7ef3a.test.mjs.
+  assert.match(work, /part\("report", "reportError", paths\.report\), paths\.day \? part\("data", "dayError", paths\.day\)/);
+  assert.match(work, /if \(!data\) body = work\.dayError \? problemHtml\("Журнал дня не прочитався", work\.dayError\)/);
 });

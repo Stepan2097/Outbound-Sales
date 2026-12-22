@@ -36,13 +36,26 @@
   width: auto;
 }
 
-.work-user {
-  display: grid;
-  gap: 6px;
-  min-width: 200px;
+/* Заголовок журналу й «Чия робота» поруч: вибір людини міняє журнал, а не зведення вище. */
+.work-journal {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-2) var(--sp-4);
+  min-width: 0;
+  scroll-margin-top: var(--sp-4);
 }
 
-.work-user span {
+.work-user {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  min-width: 0;
+}
+
+.work-user > span {
+  flex: none;
   color: var(--muted);
   font-size: 12px;
   font-weight: 600;
@@ -220,6 +233,12 @@
   min-width: 0;
 }
 
+/* Журнал ще читається: місце під список стоїть, сторінка не стрибає. */
+.work-list[aria-busy="true"] {
+  align-content: start;
+  min-height: min(560px, 62vh);
+}
+
 .work-filters {
   display: flex;
   flex-wrap: wrap;
@@ -395,6 +414,15 @@
   text-align: center;
 }
 
+.work-back {
+  display: none;
+  justify-self: start;
+}
+
+.work-write {
+  margin-top: var(--sp-3);
+}
+
 .work-dialog header h3,
 .work-dialog h4 {
   margin: 0;
@@ -506,9 +534,35 @@
     grid-template-columns: 1fr;
   }
 
+  /* Людина — поверх списку на весь екран; «Назад до списку» повертає на те саме місце. */
   .work-dialog {
-    position: static;
+    position: fixed;
+    inset: 0;
+    z-index: 70;
+    align-content: start;
     max-height: none;
+    padding: max(var(--sp-3), env(safe-area-inset-top)) var(--sp-4) max(var(--sp-4), env(safe-area-inset-bottom));
+    border: 0;
+    border-radius: 0;
+    background: var(--surface-pop);
+    overscroll-behavior: contain;
+  }
+
+  .work-dialog.is-empty {
+    display: none;
+  }
+
+  .work-dialog > * {
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+
+  .work-back {
+    display: inline-flex;
+    position: sticky;
+    top: 0;
+    z-index: 1;
+    background: var(--surface-pop);
   }
 
   .work-days {

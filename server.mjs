@@ -77,7 +77,7 @@ import { checkBootstrapToken } from "./state/bootstrap-token.mjs";
 import { noteStateWriteFailure, noteStateWriteOk, stateWriteAlert, stateWriteHealth } from "./state/write-health.mjs";
 import { startScheduler } from "./warmup/scheduler.mjs";
 import { serveStaticFile, warmStatic } from "./state/static-files.mjs";
-import { cachedAnswer, forgetAnswers, noteWrite } from "./state/answer-cache.mjs";
+import { cachedAnswer, reviseAnswers, forgetAnswers, noteWrite } from "./state/answer-cache.mjs";
 import { CLIENTS, TOKEN_PREFIX, ensureClientTokens, issueToken, publicToken, revokeToken, rotateClientToken, tokenRow } from "./state/access-tokens.mjs";
 import { logMcp, readMcpLog, useMcpLog } from "./state/mcp-log.mjs";
 import { CHANNELS as RULE_CHANNELS, effectiveRules, emptyRules, saveRules } from "./state/writing-rules.mjs";
@@ -2314,6 +2314,14 @@ async function handleApi(request, response, url) {
         const kept = Object.entries(state.workSeen[viewer]).sort((left, right) => String(right[1]).localeCompare(String(left[1]))).slice(0, 5000);
         state.workSeen[viewer] = Object.fromEntries(kept);
         await writePersistentWorkspaceState();
+        // Прочитане лишається прочитаним і в збереженій відповіді дня, а не вертається «новою» (таск 8aa7ef3a).
+        reviseAnswers(`work/day|${viewer}|`, (day) => {
+          const item = (day?.contacts || []).find((row) => row.key === key);
+          if (!item?.fresh) return;
+          item.fresh = false;
+          item.seenAt = state.workSeen[viewer][key];
+          if (day.total?.fresh) day.total.fresh -= 1;
+        });
         sendJson(response, 200, { key, contact: base, emails: emails.filter((value) => !value.startsWith("linkedin:")), work });
         return;
       }

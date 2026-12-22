@@ -60,7 +60,7 @@ test("«Нові ліди»: поки читається наступна люд
 test("«Звіт команди»: сьогодні не закріплюється, а цифри попереднього дня під новою датою не стоять", async () => {
   const { asked, api } = questions();
   const work = { period: "day", date: "", picked: "", switching: false, user: "", data: null, report: null, loading: false, error: "" };
-  const main = loadMain(["answerTurn", "loadTurn", "load", "pickDate"], { work, api, render: () => {}, URLSearchParams });
+  const main = loadMain(["answerTurn", "loadTurn", "workToday", "workPaths", "answerHolds", "seenWork", "workFlights", "readWork", "showSeen", "load", "pickDate"], { work, api, render: () => {}, recallRead: () => undefined, rememberRead: () => {}, URLSearchParams });
   void main.get("load")();
   asked[0].resolve({ from: "2026-12-21", period: "day" }); asked[1].resolve({ date: "2026-12-21", today: "2026-12-21", user: "all" }); await settle();
   assert.equal(work.date, "2026-12-21");

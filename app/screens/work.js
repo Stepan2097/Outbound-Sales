@@ -9,13 +9,15 @@
 // /api/work/contact, triage/work-log.mjs; розмова — з /api/warmup/history і
 // /api/esp/contacts/timeline, як у картках лідів).
 
+import { onCacheReset, recallRead, rememberRead } from "../cache.js";
 import { segmentedHtml } from "../controls.js";
-import { answerTurn, api, escapeAttr, escapeHtml, keepScroll, onScreen, refreshIcons } from "../core.js";
+import { answerTurn, api, authState, escapeAttr, escapeHtml, onScreen, patchHtml, refreshIcons } from "../core.js";
 import { pathTracks } from "./work-path.js";
 // «Статистика» (23.10) — сусідній звіт; вантажиться разом зі «Звітом команди».
 import "./stats.js";
 
-onScreen("work", { open: () => void openWork(), warm: () => ["/api/work/report?period=day", "/api/work/day?"] });
+// `fresh` — збережена відповідь змінилась на свіжу: міняються цифри й рядки, вибір і прокрутка лишаються.
+onScreen("work", { open: () => openWork(), fresh: () => void load({ quiet: true }), warm: () => ["/api/work/report?period=day", "/api/work/day?"] });
 
 const ZONE = "Europe/Kyiv";
 const ACTION_LABEL = {
@@ -30,119 +32,162 @@ const FILTERS = [["all", "Усі"], ["fresh", "Нові відповіді"], ["
 
 const PERIOD_KEY = "outbound.work.period";
 const readPeriod = () => { try { return localStorage.getItem(PERIOD_KEY) === "week" ? "week" : "day"; } catch { return "day"; } };
-// `date` — день на екрані; `picked` — день, який людина вибрала сама («» — завжди сьогодні).
-const work = { period: readPeriod(), date: "", picked: "", switching: false, user: "", data: null, report: null, reportError: "", dayError: "", loading: false, error: "", filter: "all", open: "", dialog: null, timer: null };
+// `date` — день на екрані; `picked` — день, який людина вибрала сама («» — завжди сьогодні);
+// `user` — чий журнал вибрано («» — як відкрилось: в адміна вся команда, у лідгена свій).
+// `data` — журнал дня, `report` — зведення; `team`, `strip`, `rows` — імена й числа для каркаса, доки відповіді нема.
+const work = { period: readPeriod(), date: "", picked: "", switching: false, user: "", data: null, report: null, reportError: "", dayError: "", loading: false, team: null, strip: null, rows: [], filter: "all", open: "", dialog: null, timer: null };
 
 const rootEl = () => document.getElementById("workRoot");
 const visible = () => document.getElementById("view-work")?.classList.contains("active");
 const time = (iso) => (iso ? new Date(iso).toLocaleTimeString("uk-UA", { hour: "2-digit", minute: "2-digit", timeZone: ZONE }) : "");
 const when = (iso) => (iso ? new Date(iso).toLocaleString("uk-UA", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit", timeZone: ZONE }) : "");
 const shiftDay = (date, days) => new Date(new Date(`${date}T12:00:00Z`).getTime() + days * 86400000).toISOString().slice(0, 10);
+const workToday = () => new Date().toLocaleDateString("en-CA", { timeZone: "Europe/Kyiv" });
+const isAdmin = () => authState?.user?.role === "admin";
 const dayWord = (date) => {
-  const today = work.data?.today;
+  const today = workToday();
   if (date === today) return "Сьогодні";
-  if (today && date === shiftDay(today, -1)) return "Вчора";
+  if (date === shiftDay(today, -1)) return "Вчора";
   return new Date(`${date}T12:00:00Z`).toLocaleDateString("uk-UA", { weekday: "short", day: "numeric", month: "long" });
 };
 
-async function openWork() {
-  // Back on the page: what was there stays while today is read again (02.11 — pages keep their data).
-  if (!work.data) await load();
-  else { render(); void load({ quiet: true }); }
+onCacheReset(() => Object.assign(work, { data: null, report: null, picked: "", date: "", user: "", open: "", dialog: null, team: null, strip: null, rows: [] }));
+
+function openWork() {
+  // Уже бачене — одразу, свіже міняє його на місці (02.11: сторінки тримають свої дані).
+  if (!work.data && !work.report) showSeen();
+  render();
+  void load({ quiet: Boolean(work.data || work.report) });
   clearInterval(work.timer);
   // New answers show up while the page is open: today's list is read again every minute.
   work.timer = setInterval(() => {
     if (!visible()) return clearInterval(work.timer);
-    const today = work.report?.today || work.data?.today;
-    const live = work.period === "week" ? work.report && today >= work.report.from && today <= work.report.to : !work.date || work.date === today;
+    const live = work.period === "week" ? weekOf(viewDate()).includes(workToday()) : viewDate() === workToday();
     if (live || !work.picked) void load({ quiet: true });
   }, 60000);
 }
 
+const viewDate = () => work.date || workToday();
+/** Понеділок–неділя тижня, у якому цей день. */
+function weekOf(date) {
+  const weekday = (new Date(`${date}T12:00:00Z`).getUTCDay() + 6) % 7;
+  return Array.from({ length: 7 }, (_, index) => shiftDay(date, index - weekday));
+}
+
 const loadTurn = answerTurn();
 
+/** Адреси двох читань. У них лише те, що людина вибрала: сьогоднішня відповідь не міняє власну адресу. */
+function workPaths() {
+  const query = new URLSearchParams();
+  if (work.picked) query.set("date", work.picked);
+  if (work.user) query.set("user", work.user);
+  const asked = new URLSearchParams({ period: work.period });
+  if (work.picked) asked.set("date", work.picked);
+  return { report: `/api/work/report?${asked}`, day: work.period === "day" ? `/api/work/day?${query}` : "" };
+}
+
+/** Чи ця відповідь — про цей день (для тижня — про тиждень, у якому він). */
+const answerHolds = (value, date) => (value.period === "week" ? value.from <= date && date <= value.to : (value.date || value.from) === date);
+
+/** Збережена відповідь на цю адресу; «сьогодні», збережене в інший день, — не вона. */
+function seenWork(path) {
+  const value = path ? recallRead(path) : null;
+  return value && answerHolds(value, work.picked || workToday()) ? value : null;
+}
+
+const workFlights = new Map();
+/** Одне читання на адресу: повторне, поки перше в дорозі, чекає його ж. */
+function readWork(path) {
+  if (workFlights.has(path)) return workFlights.get(path);
+  const outdated = recallRead(path) && !seenWork(path);
+  const flight = (outdated ? api(path).then((value) => { rememberRead(path, value); return value; }) : api(path, { stale: true }))
+    .finally(() => workFlights.delete(path));
+  workFlights.set(path, flight);
+  return flight;
+}
+
+/** Новий вибір: уже бачене — одразу; чого не бачили — «—», а не цифри попереднього вибору. */
+function showSeen() {
+  const paths = workPaths();
+  Object.assign(work, { report: seenWork(paths.report), data: seenWork(paths.day), reportError: "", dayError: "" });
+}
+
+/** Зведення й журнал дня приходять і малюються окремо: один не чекає другого, збій одного не ховає другий (таск de89bd49). */
 async function load({ quiet = false } = {}) {
   const mine = loadTurn.next();
+  const paths = workPaths();
   if (!quiet) { work.loading = true; render(); }
-  try {
-    const query = new URLSearchParams();
-    if (work.picked) query.set("date", work.picked);
-    if (work.user) query.set("user", work.user);
-    const asked = new URLSearchParams({ period: work.period });
-    if (work.picked) asked.set("date", work.picked);
-    // Тиждень — лише звіт; день — звіт і журнал дня. Кожне — окремо: якщо одне не відповіло,
-    // друге однаково показується (таск de89bd49).
-    const [report, day] = await Promise.allSettled([
-      api(`/api/work/report?${asked}`, { stale: true }),
-      work.period === "day" || !work.data ? api(`/api/work/day?${query}`, { stale: true }) : Promise.resolve(work.data)
-    ]);
-    // День, людину чи період уже змінили: ці цифри — попереднього вибору.
-    if (!loadTurn.is(mine)) return;
-    // Обидва не відповіли — помилка на всю сторінку; одне — друге показується (суддя 23.10).
-    if (day.status === "rejected" && report.status === "rejected") throw day.reason;
-    work.report = report.status === "fulfilled" ? report.value : null;
-    work.reportError = report.status === "rejected" ? (report.reason?.message || "Звіт не прочитався.") : "";
-    work.dayError = day.status === "rejected" ? (day.reason?.message || "Журнал дня не прочитався.") : "";
-    // Журнал іншого дня не лишається на екрані під новим зведенням.
-    work.data = day.status === "fulfilled" ? day.value : null;
-    work.date = work.picked || work.data?.date || work.report?.from || "";
-    if (work.data) work.user = work.data.user;
-    work.error = "";
-  } catch (error) {
-    work.error = error.message || "Не вдалося прочитати день.";
-  }
+  const part = async (name, errorName, path) => {
+    let failed = "";
+    try {
+      const value = await readWork(path);
+      // День, людину чи період уже змінили: ці цифри — попереднього вибору.
+      if (!loadTurn.is(mine)) return;
+      work[name] = value;
+      work.date = work.picked || (value.period === "week" ? workToday() : value.date || value.from);
+    } catch (error) {
+      if (!loadTurn.is(mine)) return;
+      // Показане лишається; поруч — що не прочиталось.
+      failed = error.message || "немає відповіді";
+    }
+    work[errorName] = failed;
+    render();
+  };
+  await Promise.all([part("report", "reportError", paths.report), paths.day ? part("data", "dayError", paths.day) : null]);
+  if (!loadTurn.is(mine)) return;
   work.loading = false;
   work.switching = false;
   render();
 }
 
-function toolbarHtml(data) {
-  const date = work.date || data?.today || "";
-  const users = data?.admin ? `<label class="work-user"><span>Чия робота</span><select data-work="user">
-      <option value="all" ${work.user === "all" ? "selected" : ""}>Уся команда</option>
-      <option value="${escapeAttr(data.viewer)}" ${work.user === data.viewer ? "selected" : ""}>Моя</option>
-      ${(data.users || []).filter((row) => row.user !== data.viewer).map((row) => `<option value="${escapeAttr(row.user)}" ${work.user === row.user ? "selected" : ""}>${escapeHtml(row.name || row.user)}</option>`).join("")}
-    </select></label>` : "";
+function toolbarHtml() {
+  const date = viewDate();
+  const today = workToday();
+  const week = work.period === "week";
+  const days = week ? weekOf(date) : [date];
+  const last = days.at(-1) >= today;
+  const word = week ? "тиждень" : "день";
   const periods = segmentedHtml([["day", "День"], ["week", "Тиждень"]], work.period, "data-work-period", { tabs: true, label: "Період" });
-  if (work.period === "week") {
-    const report = work.report;
-    const thisWeek = report && data?.today >= report.from && data?.today <= report.to;
-    return `<div class="work-toolbar">
-      ${periods}
-      <div class="work-dates">
-        <button type="button" class="icon-button" data-work="prev" title="Попередній тиждень" aria-label="Попередній тиждень"><i data-lucide="chevron-left"></i></button>
-        <button type="button" class="${thisWeek ? "is-on" : ""}" data-work="today">Цей тиждень</button>
-        <button type="button" class="${report && data?.today && shiftDay(data.today, -7) >= report.from && shiftDay(data.today, -7) <= report.to ? "is-on" : ""}" data-work="yesterday">Минулий</button>
-        <button type="button" class="icon-button" data-work="next" title="Наступний тиждень" aria-label="Наступний тиждень" ${!report || thisWeek ? "disabled" : ""}><i data-lucide="chevron-right"></i></button>
-      </div>
-      <button type="button" data-work="reload" ${work.loading ? "disabled" : ""}><i data-lucide="refresh-cw"></i><span>${work.loading ? "Оновлюю…" : "Оновити"}</span></button>
-    </div>`;
-  }
   return `<div class="work-toolbar">
     ${periods}
     <div class="work-dates">
-      <button type="button" class="icon-button" data-work="prev" title="Попередній день" aria-label="Попередній день"><i data-lucide="chevron-left"></i></button>
-      <button type="button" class="${date === data?.today ? "is-on" : ""}" data-work="today">Сьогодні</button>
-      <button type="button" class="${data?.today && date === shiftDay(data.today, -1) ? "is-on" : ""}" data-work="yesterday">Вчора</button>
-      <input type="date" data-work="date" value="${escapeAttr(date)}" max="${escapeAttr(data?.today || "")}" aria-label="День" />
-      <button type="button" class="icon-button" data-work="next" title="Наступний день" aria-label="Наступний день" ${!data || date >= data.today ? "disabled" : ""}><i data-lucide="chevron-right"></i></button>
+      <button type="button" class="icon-button" data-work="prev" title="Попередній ${word}" aria-label="Попередній ${word}"><i data-lucide="chevron-left"></i></button>
+      <button type="button" class="${days.includes(today) ? "is-on" : ""}" data-work="today">${week ? "Цей тиждень" : "Сьогодні"}</button>
+      <button type="button" class="${days.includes(shiftDay(today, week ? -7 : -1)) ? "is-on" : ""}" data-work="yesterday">${week ? "Минулий" : "Вчора"}</button>
+      ${week ? "" : `<input type="date" data-work="date" value="${escapeAttr(date)}" max="${escapeAttr(today)}" aria-label="День" />`}
+      <button type="button" class="icon-button" data-work="next" title="Наступний ${word}" aria-label="Наступний ${word}" ${last ? "disabled" : ""}><i data-lucide="chevron-right"></i></button>
     </div>
-    ${users}
     <button type="button" data-work="reload" ${work.loading ? "disabled" : ""}><i data-lucide="refresh-cw"></i><span>${work.loading ? "Оновлюю…" : "Оновити"}</span></button>
   </div>`;
 }
 
+/** Чий журнал дня: стоїть біля журналу, бо зведення вище від цього вибору не міняється. */
+function whoHtml() {
+  if (!isAdmin()) return "";
+  const { viewer = authState?.user?.email || "", users = [] } = work.team || {};
+  const chosen = work.user || "all";
+  const people = [["all", "Уся команда"], ...(viewer ? [[viewer, "Моя"]] : []), ...users.filter((row) => row.user !== viewer).map((row) => [row.user, row.name || row.user])];
+  if (!people.some(([user]) => user === chosen)) people.push([chosen, chosen]);
+  return `<label class="work-user"><span>Чия робота</span><select id="workUser" data-work="user">${people.map(([user, name]) => `<option value="${escapeAttr(user)}" ${user === chosen ? "selected" : ""}>${escapeHtml(name)}</option>`).join("")}</select></label>`;
+}
+
+/** Смуга днів: вибраний посередині. Числа тієї самої людини, прочитані раніше, стоять; решта — «—». */
 function daysHtml(data) {
-  const days = (data?.days || []).slice().reverse();
-  if (!days.length) return "";
-  const most = Math.max(1, ...days.map((day) => day.contacts));
-  const middle = days.findIndex((day) => day.date === work.date);
-  return `<div class="work-days" aria-label="Скільком людям писали по днях">${days.map((day, index) => `
-    <button type="button" class="work-day ${day.date === work.date ? "is-on" : ""} ${day.future ? "is-future" : ""} ${middle >= 0 && Math.abs(index - middle) > 3 ? "is-far" : ""}" data-work-day="${escapeAttr(day.date)}" title="${escapeAttr(day.future ? `${dayWord(day.date)}: ще попереду` : `${dayWord(day.date)}: ${day.contacts}`)}" ${day.future ? "disabled" : ""}>
-      <span class="work-day-bar"><span style="height:${Math.round((day.contacts / most) * 100)}%"></span></span>
-      <b>${day.contacts || ""}</b>
-      <small>${escapeHtml(new Date(`${day.date}T12:00:00Z`).toLocaleDateString("uk-UA", { day: "numeric", month: "numeric" }))}</small>
-    </button>`).join("")}</div>`;
+  const date = viewDate();
+  const today = workToday();
+  const known = new Map((data?.days || (work.strip?.user === work.user ? work.strip.days : [])).map((day) => [day.date, day.contacts]));
+  const most = Math.max(1, ...known.values());
+  return `<div class="work-days" aria-label="Скільком людям писали по днях">${Array.from({ length: 15 }, (_, index) => {
+    const day = shiftDay(date, index - 7);
+    const future = day > today;
+    const count = known.get(day);
+    return `
+    <button type="button" class="work-day ${day === date ? "is-on" : ""} ${future ? "is-future" : ""} ${Math.abs(index - 7) > 3 ? "is-far" : ""}" data-key="${day}" data-work-day="${day}" title="${escapeAttr(`${dayWord(day)}: ${future ? "ще попереду" : count ?? "—"}`)}" ${future ? "disabled" : ""}>
+      <span class="work-day-bar"><span style="height:${Math.round(((count || 0) / most) * 100)}%"></span></span>
+      <b>${future ? "" : count == null ? "—" : count || ""}</b>
+      <small>${escapeHtml(new Date(`${day}T12:00:00Z`).toLocaleDateString("uk-UA", { day: "numeric", month: "numeric" }))}</small>
+    </button>`;
+  }).join("")}</div>`;
 }
 
 const shortDay = (date) => new Date(`${date}T12:00:00Z`).toLocaleDateString("uk-UA", { weekday: "short", day: "numeric", month: "numeric" });
@@ -184,38 +229,45 @@ function deltaHtml(now, before, { lowerBetter = false, minutes = false } = {}) {
   return `<em class="work-delta ${good ? "is-good" : "is-bad"}" title="${escapeAttr(`${against}: ${was}`)}">${diff > 0 ? "+" : "−"}${escapeHtml(String(size))} до ${escapeHtml(against)}</em>`;
 }
 
+/** Показники періоду; доки зведення не прийшло — ті самі картки з «—». */
 function summaryHtml(report) {
-  const now = report.total;
-  const was = report.previous || {};
+  const now = report?.total || {};
+  const was = report?.previous || {};
   const cards = [
     ["users", "Написали людям", now.written, deltaHtml(now.written, was.written), "Людей, кому за період пішло наше повідомлення в LinkedIn чи лист"],
     ["message-circle-reply", `Відповіли${now.rate != null ? ` · ${now.rate}%` : ""}`, now.replied, deltaHtml(now.replied, was.replied), `Людей, які за період написали нам у LinkedIn чи відповіли на лист. ${RATE_HINT}`],
     ["badge-check", "Кваліфіковані", now.qualified, deltaHtml(now.qualified, was.qualified), "Скільки разів лідген поставив статус «Кваліфікований» у CRM за період. AI лише пропонує цей статус у картці ліда"],
     ["phone", "Дзвінки", now.calls, deltaHtml(now.calls, was.calls), "Статус «Дзвінок» поставлено в CRM за період"],
-    ["timer", "Медіана нашої відповіді", durationWord(now.responseMedianMinutes), deltaHtml(now.responseMedianMinutes, was.responseMedianMinutes, { lowerBetter: true, minutes: true }), "Від повідомлення людини до нашої відповіді в тій самій розмові. Містить паузу агента, що читає LinkedIn раз на кілька хвилин"],
+    ["timer", "Медіана нашої відповіді", report ? durationWord(now.responseMedianMinutes) : "—", deltaHtml(now.responseMedianMinutes, was.responseMedianMinutes, { lowerBetter: true, minutes: true }), "Від повідомлення людини до нашої відповіді в тій самій розмові. Містить паузу агента, що читає LinkedIn раз на кілька хвилин"],
     ["hourglass", "Відповіли пізніше 24 год", now.slow, deltaHtml(now.slow, was.slow, { lowerBetter: true }), "Повідомлення людей за період, на які ми відповіли пізніше ніж за добу або ще не відповіли"]
   ];
-  return `<div class="work-stats work-summary">${cards.map(([icon, label, value, note, title]) => `<div class="work-stat" title="${escapeAttr(title)}">
-    <i data-lucide="${icon}"></i><b>${escapeHtml(String(value ?? 0))}</b><span>${escapeHtml(label)}</span>${note}</div>`).join("")}</div>`;
+  return `<div class="work-stats work-summary" aria-busy="${!report}">${cards.map(([icon, label, value, note, title]) => `<div class="work-stat" title="${escapeAttr(title)}">
+    <i data-lucide="${icon}"></i><b>${escapeHtml(String(report ? value ?? 0 : "—"))}</b><span>${escapeHtml(label)}</span>${note}</div>`).join("")}</div>`;
 }
 
 /** Тиждень: скільком людям писали кожного дня; клік — журнал цього дня. */
 function weekDaysHtml(report) {
-  if (report.period !== "week" || !report.days?.length) return "";
-  const most = Math.max(1, ...report.days.map((day) => day.written));
-  const today = report.today;
-  return `<div class="work-days is-week" aria-label="Скільком людям писали по днях тижня">${report.days.map((day) => `
-    <button type="button" class="work-day ${day.date > today ? "is-future" : ""}" data-work-open-day="${escapeAttr(day.date)}" title="${escapeAttr(day.date > today ? "ще попереду" : `${shortDay(day.date)}: ${day.written} — відкрити журнал дня`)}" ${day.date > today ? "disabled" : ""}>
-      <span class="work-day-bar"><span style="height:${Math.round((day.written / most) * 100)}%"></span></span>
-      <b>${day.written || ""}</b>
-      <small>${escapeHtml(weekdayWord(day.date))}</small>
-      <small>${escapeHtml(new Date(`${day.date}T12:00:00Z`).toLocaleDateString("uk-UA", { day: "numeric", month: "numeric" }))}</small>
-    </button>`).join("")}</div>`;
+  const known = new Map((report?.days || []).map((day) => [day.date, day.written]));
+  const most = Math.max(1, ...known.values());
+  const today = workToday();
+  return `<div class="work-days is-week" aria-label="Скільком людям писали по днях тижня">${weekOf(viewDate()).map((date) => {
+    const future = date > today;
+    const count = known.get(date);
+    return `
+    <button type="button" class="work-day ${future ? "is-future" : ""}" data-key="${date}" data-work-open-day="${date}" title="${escapeAttr(future ? "ще попереду" : `${shortDay(date)}: ${count ?? "—"} — відкрити журнал дня`)}" ${future ? "disabled" : ""}>
+      <span class="work-day-bar"><span style="height:${Math.round(((count || 0) / most) * 100)}%"></span></span>
+      <b>${future ? "" : count == null ? "—" : count || ""}</b>
+      <small>${escapeHtml(weekdayWord(date))}</small>
+      <small>${escapeHtml(new Date(`${date}T12:00:00Z`).toLocaleDateString("uk-UA", { day: "numeric", month: "numeric" }))}</small>
+    </button>`;
+  }).join("")}</div>`;
 }
 
 /** По лідгенах: результат періоду, у підказці клітинки — той самий показник раніше. */
 function leadgensHtml(report) {
-  if (!report.admin || !report.rows?.length) return "";
+  if (report ? !report.admin || !report.rows?.length : !isAdmin()) return "";
+  // Доки зведення не прийшло: ті самі люди, що були, а замість цифр — «—».
+  const rows = report ? report.rows : work.rows.length ? work.rows : [{ key: "", name: "—" }];
   const columns = [
     ["written", "Написали", (row) => row.written],
     ["replied", "Відповіли", (row) => row.replied],
@@ -225,17 +277,17 @@ function leadgensHtml(report) {
     ["responseMedianMinutes", "Медіана відповіді", (row) => durationWord(row.responseMedianMinutes), "Від повідомлення людини до нашої відповіді. «Не було»: за період ми нікому не відповідали"],
     ["slow", "Пізніше 24 год", (row) => row.slow]
   ];
-  const against = againstWord(report);
+  const against = report ? againstWord(report) : "";
   const hint = (row, [key, , show]) => (row.previous ? ` title="${escapeAttr(`${against}: ${show(row.previous)}`)}"` : "");
   return `<div class="work-team"><table>
     <thead><tr><th>Хто</th>${columns.map(([, label, , title]) => `<th${title ? ` title="${escapeAttr(title)}"` : ""}>${escapeHtml(label)}</th>`).join("")}</tr></thead>
-    <tbody>${report.rows.map((row) => `<tr ${report.period === "day" && row.key.includes("@") ? `data-work-user="${escapeAttr(row.key)}"` : ""}>
+    <tbody>${rows.map((row) => `<tr data-key="${escapeAttr(row.key)}" ${work.period === "day" && row.key.includes("@") ? `data-work-user="${escapeAttr(row.key)}"` : ""}>
       <td><b>${escapeHtml(row.name || row.key)}</b>${row.name && row.name !== row.key && row.key.includes("@") ? `<small>${escapeHtml(row.key)}</small>` : ""}${row.writtenEmail ? `<small>з них листів: ${row.writtenEmail}</small>` : ""}</td>
-      ${columns.map((column) => `<td${hint(row, column)}>${escapeHtml(String(column[2](row)))}</td>`).join("")}
+      ${columns.map((column) => `<td${hint(row, column)}>${escapeHtml(String(report ? column[2](row) : "—"))}</td>`).join("")}
     </tr>`).join("")}</tbody></table></div>`;
 }
 
-/** Що зроблено кнопками порталу за день — одним рядком під зведенням, лише ненульове. */
+/** Що зроблено кнопками порталу за день — одним рядком під журналом, лише ненульове. */
 function buttonsLine(total) {
   const parts = [["viewed", "переглянуто карток"], ["enriched", "збагачено"], ["drafted", "згенеровано текстів"], ["invited", "запитів у друзі"], ["invalid", "не валідних"], ["skipped", "пропущено"]]
     .filter(([key]) => Number(total?.[key]) > 0).map(([key, label]) => `${label} ${total[key]}`);
@@ -262,7 +314,7 @@ function rowHtml(item, data) {
     status = `<span class="work-status ${item.fresh ? "is-fresh" : "is-answered"}"><i data-lucide="${item.answer.channel === "email" ? "mail" : "message-square"}"></i>${item.fresh ? "нова відповідь" : "відповів"} · ${escapeHtml(when(item.answer.at))}</span>`;
   } else if (item.bounced) status = '<span class="work-status is-bad">лист не дійшов</span>';
   else if (item.accepted) status = `<span class="work-status is-answered"><i data-lucide="user-check"></i>прийняв запит · ${escapeHtml(when(item.accepted))}</span>`;
-  return `<button type="button" class="work-row ${item.fresh ? "is-fresh" : ""} ${work.open === item.key ? "is-open" : ""}" data-work-open="${escapeAttr(item.key)}">
+  return `<button type="button" class="work-row ${item.fresh ? "is-fresh" : ""} ${work.open === item.key ? "is-open" : ""}" data-key="${escapeAttr(item.key)}" data-work-open="${escapeAttr(item.key)}">
     <span class="work-row-head"><b>${escapeHtml(item.name)}</b>${status}</span>
     ${item.company || item.position ? `<span class="work-row-sub">${escapeHtml([item.position, item.company].filter(Boolean).join(" · "))}</span>` : ""}
     ${item.answer?.text ? `<span class="work-row-answer">«${escapeHtml(item.answer.text)}»</span>` : ""}
@@ -274,14 +326,22 @@ function rowHtml(item, data) {
 // живуть за одним правилом — пінгами у Вхідні → «В роботі». «По днях» — історія дня.
 
 function listHtml(data) {
-  const contacts = data.contacts || [];
+  const contacts = data?.contacts || [];
   const count = { all: contacts.length, fresh: contacts.filter((item) => item.fresh).length, answered: contacts.filter((item) => item.answer).length, silent: contacts.filter((item) => !item.answer).length };
   const list = shown(contacts);
-  return `<div class="work-list">
-    <div class="work-filters">${FILTERS.map(([key, label]) => `<button type="button" class="${work.filter === key ? "is-on" : ""} ${key === "fresh" && count.fresh ? "has-fresh" : ""}" data-work-filter="${key}">${label} <b>${count[key]}</b></button>`).join("")}</div>
-    ${list.length ? `<div class="work-rows scroll-list">${list.map((item) => rowHtml(item, data)).join("")}</div>` : `<p class="work-empty">${contacts.length ? "Тут нікого." : `${escapeHtml(dayWord(work.date))} нікому не писали${data.user === "all" ? "" : " з цього логіна"}.`}</p>`}
+  // Інший день, людина чи фільтр — інший список: він починається згори.
+  const key = [viewDate(), work.user, work.filter].join("|");
+  let body = `<p class="work-empty">${contacts.length ? "Тут нікого." : `${escapeHtml(dayWord(viewDate()))} нікому не писали${data?.user === "all" ? "" : " з цього логіна"}.`}</p>`;
+  if (list.length) body = `<div class="work-rows scroll-list" data-key="${escapeAttr(key)}">${list.map((item) => rowHtml(item, data)).join("")}</div>`;
+  if (!data) body = work.dayError ? problemHtml("Журнал дня не прочитався", work.dayError) : '<p class="work-empty" role="status">Читаю журнал…</p>';
+  return `<div class="work-list" aria-busy="${!data && !work.dayError}">
+    <div class="work-filters">${FILTERS.map(([key, label]) => `<button type="button" class="${work.filter === key ? "is-on" : ""} ${key === "fresh" && count.fresh ? "has-fresh" : ""}" data-work-filter="${key}">${label} <b>${data ? count[key] : "—"}</b></button>`).join("")}</div>
+    ${data && work.dayError ? problemHtml("Журнал дня не оновився", work.dayError) : ""}
+    ${body}
   </div>`;
 }
+
+const problemHtml = (what, why) => `<p class="esp-notice is-bad" role="status">${escapeHtml(`${what}: ${why}`)} <button type="button" data-work="reload">Повторити</button></p>`;
 
 function dialogMessages(dialog) {
   const rows = [];
@@ -305,21 +365,40 @@ function dialogMessages(dialog) {
   return rows.sort((left, right) => String(left.at).localeCompare(String(right.at)));
 }
 
+/** Розмова LinkedIn, яку відкриває картка: остання; розпізнана за контактом CRM певніша, ніж за ім'ям. */
+function dialogThread(dialog) {
+  const messages = (dialog.linkedin?.entries || []).filter((entry) => entry.kind === "message" && entry.accountId && entry.threadKey);
+  const sure = messages.filter((entry) => entry.matchedBy === "contact_id");
+  return (sure.length ? sure : messages).reduce((last, entry) => (!last || String(entry.at) > String(last.at) ? entry : last), null);
+}
+
+/** Тут розмову лише читають; відповідають у «Розмовах LinkedIn» — кнопка веде саме в неї. */
+function writeHtml(dialog, item) {
+  const thread = dialogThread(dialog);
+  const expected = dialog.loading && (item.actions || []).some((action) => action.channel === "linkedin" && action.action !== "invited");
+  if (!thread && !expected) return "";
+  return `<button type="button" class="primary-button work-write" ${thread ? `data-work-write="${escapeAttr(thread.accountId)}" data-work-thread="${escapeAttr(thread.threadKey)}"` : "disabled"} title="Відкрити цю переписку в «Розмовах LinkedIn», де можна відповісти"><i data-lucide="message-square"></i><span>Відкрити розмову LinkedIn</span></button>`;
+}
+
 function dialogHtml() {
   const dialog = work.dialog;
   if (!dialog) return '<aside class="work-dialog is-empty"><i data-lucide="messages-square"></i><p>Оберіть людину — тут буде вся розмова з нею (LinkedIn і пошта) і хто з нас що робив.</p></aside>';
-  if (dialog.loading) return '<aside class="work-dialog"><p class="work-muted">Читаю розмову…</p></aside>';
-  if (dialog.error) return `<aside class="work-dialog"><p class="esp-notice is-bad">${escapeHtml(dialog.error)}</p></aside>`;
   const contact = dialog.contact || {};
   const item = (work.data?.contacts || []).find((row) => row.key === dialog.key) || {};
-  const messages = dialogMessages(dialog);
   const link = (url, label) => (url ? `<a href="${escapeAttr(/^https?:/.test(url) ? url : `https://${url}`)}" target="_blank" rel="noopener"><i data-lucide="external-link"></i>${label}</a>` : "");
-  return `<aside class="work-dialog">
+  // Ім'я й посада відомі з рядка — стоять одразу, розмова доїжджає під ними.
+  const head = `<aside class="work-dialog" data-key="${escapeAttr(dialog.key)}" aria-label="Розмова з людиною" aria-busy="${Boolean(dialog.loading)}">
+    <button type="button" class="text-button work-back" data-work="close"><i data-lucide="arrow-left"></i><span>Назад до списку</span></button>
     <header>
       <h3>${escapeHtml(contact.name || item.name || "")}</h3>
       <p>${escapeHtml([contact.position || item.position, contact.company || item.company].filter(Boolean).join(" · "))}</p>
       <div class="work-links">${link(contact.linkedin || item.linkedin, "LinkedIn")}${link(contact.website, "Сайт")}${(dialog.emails || []).map((email) => `<span><i data-lucide="mail"></i>${escapeHtml(email)}</span>`).join("")}</div>
-    </header>
+      ${writeHtml(dialog, item)}
+    </header>`;
+  if (dialog.loading) return `${head}<p class="work-muted" role="status">Читаю розмову…</p></aside>`;
+  if (dialog.error) return `${head}<p class="esp-notice is-bad">${escapeHtml(dialog.error)} <button type="button" data-work-open="${escapeAttr(dialog.key)}">Повторити</button></p></aside>`;
+  const messages = dialogMessages(dialog);
+  return `${head}
     ${pathHtml(dialog)}
     <section>
       <h4>Розмова</h4>
@@ -353,17 +432,22 @@ function pathHtml(dialog) {
 
 /** From another screen (Головна → «Щойно написали»): today, this person's card open. */
 export function openWorkContact(key) {
-  setPeriod("day", { quiet: true });
+  if (work.period !== "day" || work.picked) {
+    setPeriod("day", { quiet: true });
+    Object.assign(work, { picked: "", date: "", switching: true });
+    showSeen();
+  }
   document.querySelector('.nav-item[data-view="work"]')?.click();
-  const today = work.data?.today;
-  if (today && work.date !== today) { work.date = today; void load().then(() => openDialog(key)); return; }
   void openDialog(key);
 }
 
 async function openDialog(key) {
   work.open = key;
-  work.dialog = { key, loading: true };
+  // Та сама людина ще раз: розмова лишається, поки перечитується.
+  if (work.dialog?.key !== key || work.dialog.error) work.dialog = { key, loading: true };
   render();
+  // На телефоні картка лягає поверх списку: фокус — на «Назад» (на широкому екрані кнопки не видно).
+  rootEl()?.querySelector(".work-back")?.focus({ preventScroll: true });
   try {
     const answer = await api(`/api/work/contact?key=${encodeURIComponent(key)}`);
     const contactId = key.startsWith("id:") ? key.slice(3) : "";
@@ -378,48 +462,58 @@ async function openDialog(key) {
     work.dialog = { key, contact: answer.contact, emails: answer.emails, work: answer.work, linkedin, email: email.filter(Boolean), partial: misses.length ? `Не вдалося прочитати: ${[...new Set(misses)].join(", ")}.` : "" };
     // Opened is read: the answer stops being new for this login.
     const item = (work.data?.contacts || []).find((row) => row.key === key);
-    if (item?.fresh) { item.fresh = false; work.data.total.fresh = Math.max(0, (work.data.total.fresh || 1) - 1); }
+    if (item?.fresh) {
+      item.fresh = false;
+      work.data.total.fresh = Math.max(0, (work.data.total.fresh || 1) - 1);
+      rememberRead(workPaths().day, work.data);
+    }
   } catch (error) {
+    if (work.open !== key) return;
     work.dialog = { key, error: error.message || "Не вдалося відкрити." };
   }
   render();
 }
 
+function closeDialog() {
+  const key = work.open;
+  work.open = "";
+  work.dialog = null;
+  render();
+  rootEl()?.querySelector(`[data-work-open="${CSS.escape(key)}"]`)?.focus({ preventScroll: true });
+}
+
+/** Лише те, що відповідає вибору на екрані: цифри іншого дня чи людини не стоять ніколи. */
+function onView() {
+  const { report, data } = work;
+  const date = viewDate();
+  return {
+    report: report && report.period === work.period && answerHolds(report, date) ? report : null,
+    data: data && answerHolds(data, date) && (!work.user || String(data.user).toLowerCase() === work.user.toLowerCase()) ? data : null
+  };
+}
+
 function render() {
   const root = rootEl();
   if (!root) return;
-  const data = work.data;
-  let body = "";
-  if (work.error) body = `<p class="esp-notice is-bad">${escapeHtml(work.error)}</p>`;
-  // Вибрали інше: цифри попереднього під новою датою не стоять.
-  else if (work.switching) body = `${work.period === "day" && data ? daysHtml(data) : ""}<h2 class="work-title">${work.period === "day" && work.date ? escapeHtml(dayWord(work.date)) : "Тиждень"}</h2><p class="work-muted" role="status">Читаю…</p>`;
-  else if (!data && work.dayError && work.report) {
-    // Журнал дня не прочитався, а зведення є — зведення видно, помилка лише на місці журналу.
-    const report = work.report;
-    body = `${work.period === "week" ? `<h2 class="work-title">Тиждень · ${escapeHtml(rangeWord(report))}${report.admin ? " · уся команда" : ""}</h2>${weekDaysHtml(report)}` : `<h2 class="work-title">${escapeHtml(dayWord(work.date))}${report.admin ? " · уся команда" : ""}</h2>`}
-      ${summaryHtml(report)}${leadgensHtml(report)}
-      <h3 class="work-subtitle">Журнал дня</h3>
-      <p class="esp-notice is-bad">Журнал дня не прочитався: ${escapeHtml(work.dayError)} <button type="button" data-work="reload">Ще раз</button></p>`;
-  } else if (!data) body = '<p class="work-muted">Читаю день…</p>';
-  else {
-    const report = work.report;
-    const who = data.user === "all" ? " · уся команда" : data.user !== data.viewer ? ` · ${escapeHtml((data.users || []).find((row) => row.user === data.user)?.name || data.user)}` : "";
-    const results = report ? `${summaryHtml(report)}${leadgensHtml(report)}` : work.reportError ? `<p class="esp-notice is-bad">Зведення не прочиталось: ${escapeHtml(work.reportError)} <button type="button" data-work="reload">Ще раз</button></p>` : "";
-    body = work.period === "week"
-      ? (report ? `<h2 class="work-title">Тиждень · ${escapeHtml(rangeWord(report))}${report.admin ? " · уся команда" : ""}</h2>
-        ${weekDaysHtml(report)}
-        ${results}
-        <p class="work-muted">Журнал людей — по днях: натисніть день у смузі вище.</p>` : results)
-      : `${daysHtml(data)}
-        <h2 class="work-title">${escapeHtml(dayWord(work.date))}${report?.admin ? " · уся команда" : ""}</h2>
-        ${results}
-        ${buttonsLine(data.total)}
-        <h3 class="work-subtitle">Журнал дня${who}</h3>
-        <div class="work-body">${listHtml(data)}${dialogHtml()}</div>`;
+  const { report, data } = onView();
+  if (data) {
+    work.team = { viewer: data.viewer, users: data.users || [] };
+    work.strip = { user: work.user, days: data.days || [] };
   }
-  const restore = keepScroll(root, [".work-rows"]);
-  root.innerHTML = `${toolbarHtml(data || (work.report ? { today: work.report.today } : null))}${body}`;
-  restore();
+  if (report?.rows?.length) work.rows = report.rows.map(({ key, name }) => ({ key, name }));
+  const week = work.period === "week";
+  const days = weekOf(viewDate());
+  const title = `${week ? `Тиждень · ${rangeWord({ from: days[0], to: days[6] })}` : dayWord(viewDate())}${isAdmin() ? " · уся команда" : ""}`;
+  // Помилка читання не стирає показане: поруч — що сталось і «Повторити».
+  const results = `${work.reportError ? problemHtml(report ? "Зведення не оновилось" : "Зведення не прочиталось", work.reportError) : ""}${summaryHtml(report)}${leadgensHtml(report)}`;
+  patchHtml(root, `${toolbarHtml()}
+    ${week ? "" : daysHtml(data)}
+    <h2 class="work-title">${escapeHtml(title)}</h2>
+    ${week ? weekDaysHtml(report) : ""}
+    ${results}
+    ${week ? '<p class="work-muted">Журнал людей — по днях: натисніть день у смузі вище.</p>' : `<div class="work-journal"><h3 class="work-subtitle">Журнал дня</h3>${whoHtml()}</div>
+    <div class="work-body">${listHtml(data)}${dialogHtml()}</div>
+    ${data ? buttonsLine(data.total) : ""}`}`);
   refreshIcons(root);
 }
 
@@ -428,17 +522,25 @@ function setPeriod(period, { quiet = false } = {}) {
   if (period === work.period || !["day", "week"].includes(period)) return;
   work.period = period;
   try { localStorage.setItem(PERIOD_KEY, period); } catch { /* приватне вікно: просто не запам'ятається */ }
-  if (!quiet) { work.switching = true; void load(); }
+  if (!quiet) { work.switching = true; showSeen(); void load(); }
 }
 
 function pickDate(date) {
   if (!date || (date === work.date && work.report && work.report.period === work.period)) return;
   work.date = date;
   // Сьогодні не закріплюється: завтра вранці сторінка покаже вже новий день.
-  work.picked = date === (work.data?.today || work.report?.today) ? "" : date;
+  work.picked = date === workToday() ? "" : date;
   work.switching = true;
   work.open = "";
   work.dialog = null;
+  showSeen();
+  void load();
+}
+
+/** Чий журнал. «Уся команда» — вибір за замовчуванням, тож в адресу не йде. */
+function pickUser(user) {
+  Object.assign(work, { user: user === "all" ? "" : user, switching: true, open: "", dialog: null });
+  showSeen();
   void load();
 }
 
@@ -457,25 +559,31 @@ document.addEventListener("click", (event) => {
   if (control.dataset.workDay) return pickDate(control.dataset.workDay);
   if (control.dataset.workFilter) { work.filter = control.dataset.workFilter; return render(); }
   if (control.dataset.workOpen) return void openDialog(control.dataset.workOpen);
-  if (control.dataset.workUser) { work.user = control.dataset.workUser; work.switching = true; work.open = ""; work.dialog = null; return void load(); }
-  const today = work.data?.today;
+  if (control.dataset.workUser) {
+    pickUser(control.dataset.workUser);
+    // Вибір з таблиці міняє журнал нижче — показуємо його.
+    root.querySelector(".work-journal")?.scrollIntoView({ block: "start", behavior: "smooth" });
+    return;
+  }
+  const today = workToday();
   const action = control.dataset.work;
   // Тиждень гортається на 7 днів, день — на один.
   const step = work.period === "week" ? 7 : 1;
-  if (action === "prev") pickDate(shiftDay(work.date || today, -step));
+  if (action === "prev") pickDate(shiftDay(viewDate(), -step));
   if (action === "next") {
-    const next = shiftDay(work.date, step);
-    const open = step === 7 ? work.report?.to < today : next <= today;
+    const next = shiftDay(viewDate(), step);
+    const open = step === 7 ? weekOf(viewDate())[6] < today : next <= today;
     if (open) pickDate(next > today ? today : next);
   }
   if (action === "today") pickDate(today);
   if (action === "yesterday") pickDate(shiftDay(today, -step));
   if (action === "reload") void load();
+  if (action === "close") closeDialog();
 });
 
 document.addEventListener("change", (event) => {
   const root = rootEl();
   if (!root || !root.contains(event.target)) return;
   if (event.target.dataset.work === "date") pickDate(event.target.value);
-  if (event.target.dataset.work === "user") { work.user = event.target.value; work.switching = true; work.open = ""; work.dialog = null; void load(); }
+  if (event.target.dataset.work === "user") pickUser(event.target.value);
 });
