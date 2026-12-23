@@ -22,7 +22,7 @@ import { allEntries, append as espAppend, useJournal } from "./esp/journal.mjs";
 import { channelsFor as triageChannels, nextContact as nextTriageContact } from "./triage/queue.mjs";
 import { walkAhead } from "./triage/ahead.mjs";
 import { AUTO_TACTIC, tacticData, tacticForPrompt, tacticLabel, tacticOptions } from "./triage/tactics.mjs";
-import { FRAMES, checkedFrame, frameData, frameForPrompt, frameLabel, frameOptions, usesFrames } from "./triage/frames.mjs";
+import { FRAMES, checkedFrame, frameData, frameForPrompt, frameLabel, frameOptions, sourceMismatch, usesFrames } from "./triage/frames.mjs";
 import { ENRICH_STEPS, FIXED_STEPS, currentLead, emptySpend, normalizeEnrichSettings, normalizeSpend, overLimit, recordSpend, spendView, stepOn, withLead, withStep } from "./triage/lead-spend.mjs";
 import { companyProof, currentRoles, linkedinSlug, ownCompanyResearch, ownCompanySignals, ownPersonPosts, savedRoles } from "./triage/company-proof.mjs";
 import { emptyLedger, frameSendEntry, frameTable, normalizeLedger, recordFrameSend } from "./triage/frame-ledger.mjs";
@@ -4891,8 +4891,18 @@ function prepareTriageContact(contactId, options = {}, { redraft = false, cacheS
       const tactic = framed ? frameForPrompt(wanted.tactic, data) : tacticForPrompt(wanted.tactic, data);
       // Лист пишемо, лише коли є куди: після пошуку адрес (крок «enrich») порожньо — значить, листа не буде.
       const channelsOpen = { email: contactEmails(contact).length > 0, telegram: Boolean(String(contact.telegram || "").trim()) };
-      const drafts = await withStep("drafts", () => generateContactDrafts(contact, product, { language: wanted.language, research, tactic, channels: channelsOpen }));
-      const frame = framed ? checkedFrame(drafts.frame, { research, fallbackId: tactic.id !== AUTO_TACTIC ? tactic.id : "" }) : null;
+      const write = (instruction = "") => withStep("drafts", () => generateContactDrafts(contact, product, { language: wanted.language, instruction, research, tactic, channels: channelsOpen }));
+      const frameOf = (written) => (framed ? checkedFrame(written.frame, { research, fallbackId: tactic.id !== AUTO_TACTIC ? tactic.id : "" }) : null);
+      let drafts = await write();
+      let frame = frameOf(drafts);
+      // Текст має збігатись із джерелом, на яке посилається; ні, то одна спроба переписати, далі попередження (таск cc376580).
+      let mismatch = framed ? sourceMismatch(drafts.linkedin?.body, frame, { research, contact }) : "";
+      if (mismatch) {
+        drafts = await write(`A previous version was rejected: ${mismatch}. Take the detail and the URL from one item, and name who published it correctly.`);
+        frame = frameOf(drafts);
+        mismatch = sourceMismatch(drafts.linkedin?.body, frame, { research, contact });
+        if (mismatch) drafts.verifyBeforeSending = ["Факт у повідомленні LinkedIn не збігся з джерелом: звір перед відправкою або прибери його.", ...(drafts.verifyBeforeSending || [])];
+      }
       delete drafts.frame;
       state.contactDrafts[contactId] = {
         ...drafts, tactic: wanted.tactic, event: wanted.event, research: Object.keys(research),

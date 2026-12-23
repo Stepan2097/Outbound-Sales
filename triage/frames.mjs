@@ -161,7 +161,7 @@ export function frameForPrompt(id, data) {
     id: AUTO_TACTIC,
     label: "Сама вибере",
     frames: true,
-    instruction: `Pick the frame for the strongest signal this person has, in this order of strength: A (their own fresh post) > B (a change at the company) > G (they wrote about AI or processes) > V (no fresh detail). Use D only when it is unclear this is the right person. Use only facts the research holds. Return the frame id, the signal in a few words, and the URL of the source it stands on in \`frame\`.${OWN_WORDS}${stop}`,
+    instruction: `Pick the frame for the strongest signal this person has, in this order of strength: A (their own fresh post) > B (a change at the company) > G (they wrote about AI or processes) > V (no fresh detail). Use D only when it is unclear this is the right person. Use only facts the research holds. Take the detail and the URL from one and the same item. Say «your post» or «you wrote» only about research.person.posts; what comes from research.signals was published by the company, so say the company posted it. Return the frame id, the signal in a few words, and the URL of the source it stands on in \`frame\`.${OWN_WORDS}${stop}`,
     tactics: possible.map((frame) => ({ id: frame.id, label: frame.label, signal: frame.signal, instruction: written(frame) }))
   };
 }
@@ -198,6 +198,25 @@ export function checkedFrame(raw, { research = {}, fallbackId = "" } = {}) {
     // Модель назвала посилання, якого ми їй не давали: не доказ, лише попередження.
     unknownSource: Boolean(url && !matched)
   };
+}
+
+/**
+ * Чи каже перше повідомлення те, що стоїть у його джерелі (таск cc376580): 23.12 «Your post … about $40»
+ * виявилось постом сторінки компанії, а посилання вело на інший пост ліда. «Ваш пост» дозволено лише з постом
+ * самого ліда, а числа мають бути в тому ж джерелі. Порожньо: усе сходиться.
+ */
+export function sourceMismatch(body, frame, { research = {}, contact = {} } = {}) {
+  const text = String(body || "");
+  const same = (url) => String(url || "").replace(/[?#].*$/, "").replace(/\/+$/, "").toLowerCase();
+  const at = same(frame?.sourceUrl);
+  const own = at ? (research.person?.posts || []).find((row) => same(row.url) === at) : null;
+  if (/\byour\s+(?:[\w-]+\s+){0,2}post\b|\byou\s+(?:wrote|posted|mentioned|said|shared)\b/i.test(text) && !own) {
+    return "the message says the lead wrote it, but the cited source is not one of research.person.posts";
+  }
+  const items = [...(research.person?.posts || []), ...(research.signals || []), ...(research.beforeCall || [])];
+  const source = JSON.stringify([at ? items.filter((row) => same(row.url) === at) : research, contact.name, contact.company, contact.position, contact.description]).replace(/(\d)[,\s](?=\d{3})/g, "$1");
+  const missing = (text.replace(/(\d)[,\s](?=\d{3})/g, "$1").match(/\d{2,}/g) || []).find((number) => !source.includes(number));
+  return missing ? `the number ${missing} is not in the cited source` : "";
 }
 
 /** Усі посилання, які ми дали моделі: з них і лише з них береться джерело фрейму. */

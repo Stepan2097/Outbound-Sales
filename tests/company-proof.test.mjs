@@ -6,7 +6,7 @@ import test from "node:test";
 import { postsToSignals } from "../triage/account-signals.mjs";
 import { companyProof, currentRoles, ownCompanyResearch, ownCompanySignals, ownPersonPosts, pageNamesCompany, savedRoles } from "../triage/company-proof.mjs";
 import { loadPitchBook, publicPitchBook } from "../knowledge/pitch.mjs";
-import { ROLE_QUESTIONS, frameData, frameForPrompt, roleQuestion } from "../triage/frames.mjs";
+import { ROLE_QUESTIONS, frameData, frameForPrompt, roleQuestion, sourceMismatch } from "../triage/frames.mjs";
 
 // Таск cc376580: у чернетці лише факт про компанію самого ліда. Імена й компанії вигадані.
 const day = (n) => new Date(Date.now() - n * 86_400_000).toISOString();
@@ -95,4 +95,20 @@ test("тимчасові правила картки замінює фреймв
     await loadPitchBook(join(dir, "state.json"));
     assert.equal(publicPitchBook().products[0].linkedinRules, expected);
   }
+});
+
+test("текст має збігатись зі своїм джерелом: «ваш пост» лише про пост ліда, число лише з того ж поста", () => {
+  const research = {
+    person: { posts: [{ url: "https://www.linkedin.com/posts/ann_1", title: "Quarter", text: "committed $750,000+ to creators", date: "2026-12-21" }] },
+    signals: [{ url: "https://www.linkedin.com/posts/orbita_2", title: "Review", text: "spend behind each asset was about $40", date: "2026-12-21" }]
+  };
+  const of = (sourceUrl) => ({ sourceUrl });
+  const post = "https://www.linkedin.com/posts/ann_1";
+  const company = "https://www.linkedin.com/posts/orbita_2";
+  assert.match(sourceMismatch("Your post mentioned about $40 behind each asset.", of(post), { research }), /number 40/);
+  assert.match(sourceMismatch("Your last post was about $40 per asset.", of(company), { research }), /not one of research\.person\.posts/);
+  assert.match(sourceMismatch("You wrote about AI.", of(null), { research }), /not one of/);
+  assert.equal(sourceMismatch("Your post on $750,000 for creators stuck with me.", of(post + "/?utm=1"), { research }), "");
+  assert.equal(sourceMismatch("I saw Orbita posted about $40 per asset.", of(company), { research }), "");
+  assert.equal(sourceMismatch("I see you run Studio 54.", of(null), { research, contact: { company: "Studio 54" } }), "");
 });
