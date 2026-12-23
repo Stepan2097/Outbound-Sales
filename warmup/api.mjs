@@ -1434,7 +1434,9 @@ async function conversationMissed(accountId, { threadKey, participantName }) {
  */
 async function personBeforeSending(accountId, reply) {
   const read = await inboxReadAt(accountId);
-  if (!read.at || read.failedSince || Date.now() - Date.parse(read.at) > leaseMinutes() * 60_000) {
+  // Від початку цієї сесії; оренди немає в пам'яті (сервер перезапустили посеред сесії), то за її найбільшу тривалість.
+  const since = leaseOf(accountId)?.grantedAt ?? Date.now() - leaseMinutes() * 60_000;
+  if (!read.at || read.failedSince || Date.parse(read.at) < since) {
     throw new Error("the inbox was not read in this session");
   }
   if (await conversationMissed(accountId, reply)) throw new Error("this person's conversation did not open when the inbox was read");

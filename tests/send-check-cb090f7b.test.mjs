@@ -5,6 +5,7 @@ import test from "node:test";
 import { handleWarmupApi } from "../warmup/api.mjs";
 import { forgetAdoptionFolder } from "../warmup/people.mjs";
 import { HOLD_RETRY_MS, NOT_READ, asksToStop, prepareReply, sendStop } from "../warmup/outbox.mjs";
+import { grantLease, releaseLease } from "../warmup/scheduler.mjs";
 import { DEFAULT_STRATEGY } from "../warmup/strategy.mjs";
 import { replyDraftStore } from "../warmup/reply-drafts.mjs";
 
@@ -487,4 +488,17 @@ test("саме ця розмова не відкрилась: її повідо�
     meta: { notes: ["t-ivan: розмова не відкрилась (by link)"] }, created_at: new Date(Date.now() + 1000).toISOString() });
   assert.equal((await prepare(made[0], { read: false })).reason, NOT_READ);
   assert.equal((await prepare(made[1], { read: false })).allowed, true);
+});
+
+test("читання попередньої сесії не рахується, навіть якщо було кілька хвилин тому", async () => {
+  contact("responded");
+  await store([OURS, THEIRS]);
+  const made = (await reply("Ось приклад")).payload.reply;
+  inboxRead(5);
+  const lease = grantLease({ id: "acc-1", label: "Demo" }, Date.now() - 60_000, { urgent: true });
+  try {
+    assert.equal((await prepare(made.id, { read: false })).reason, NOT_READ);
+    inboxRead();
+    assert.equal((await prepare(made.id, { read: false })).allowed, true);
+  } finally { releaseLease("acc-1", lease.leaseId); }
 });
