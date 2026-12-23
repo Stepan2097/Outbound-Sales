@@ -81,7 +81,7 @@ export function roleQuestion(seed = "") {
   return ROLE_QUESTIONS[sum % ROLE_QUESTIONS.length];
 }
 
-const OWN_WORDS = " Templates and the sample questions in sellerRules show the shape only: write the sentence in your own words for this person and never copy a sample question.";
+const OWN_WORDS = " Templates and the sample questions in sellerRules show the shape only: write the sentence in your own words for this person and never copy a sample question. In frames A, B and G the one question is about that very post, change or statement; do not switch to a general question about AI or about how the team shares knowledge.";
 
 const BY_ID = new Map(FRAMES.map((frame) => [frame.id, frame]));
 const SIGNAL_WINDOW_MS = 90 * 86_400_000;
@@ -146,7 +146,7 @@ export function frameForPrompt(id, data) {
   const stop = data.companyTalk
     ? " A conversation with this company is already going from one of our accounts: keep the message neutral and short, and note in verifyBeforeSending that it must be agreed with the person who leads that conversation before sending."
     : "";
-  const written = (frame) => (frame.id === "V" ? `${frame.instruction} For this person ask about this instead of the template's question: ${roleQuestion(data.seed)}.` : frame.instruction);
+  const written = (frame) => (frame.id === "V" ? `${frame.instruction} In frame V only, for this person ask about this instead of the template's question: ${roleQuestion(data.seed)}.` : frame.instruction);
   const chosen = BY_ID.get(id);
   if (chosen && options.find((row) => row.id === id)?.available) {
     return { id: chosen.id, label: chosen.label, frames: true, instruction: `${written(chosen)}${OWN_WORDS}${stop}` };

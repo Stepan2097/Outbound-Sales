@@ -81,6 +81,7 @@ test("фрейм В: різним лідам різні питання, одно
   const auto = frameForPrompt("auto", data);
   assert.ok(auto.tactics.find((row) => row.id === "V").instruction.includes(roleQuestion("lead-1")));
   assert.match(auto.instruction, /never copy a sample question/);
+  assert.match(auto.instruction, /In frames A, B and G the one question is about that very post/);
 });
 
 test("тимчасові правила картки замінює фреймворк, а правку людини ні", async (t) => {
