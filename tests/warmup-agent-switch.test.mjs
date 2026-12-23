@@ -40,7 +40,7 @@ test("синхронізацію вимкнено: ні чергувань, ні
   assert.doesNotMatch(scheduler, /the server agent is switched off for this account/);
   const api = readFileSync(new URL("../warmup/api.mjs", import.meta.url), "utf8");
   assert.match(api, /\? \{ lastSyncedAt: await lastSyncedAt\(account\.id\), maxThreads: 0, due: false, backfill: null, syncOff: true \}/);
-  assert.match(api, /outbox: syncOff \|\| !run/);
+  assert.match(api, /const outbox = syncOff \|\| !run/);
   assert.match(api, /path === "\/accounts\/agent"/);
   assert.match(api, /agentOff: account && agentOffMap\.has\(account\.id\)/);
   const watch = readFileSync(new URL("../agent/lib/login-watch.mjs", import.meta.url), "utf8");

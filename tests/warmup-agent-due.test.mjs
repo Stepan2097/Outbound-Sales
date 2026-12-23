@@ -644,7 +644,8 @@ test("схвалене повідомлення вночі: акаунт вид�
   assert.equal(plan.payload.runnable, true);
   assert.deepEqual(plan.payload.plan, [], "ні переглядів, ні лайків");
   assert.deepEqual(plan.payload.invites.toSend, [], "ні запитів у друзі");
-  assert.equal(plan.payload.inbox.due, false, "вхідні не читає");
+  assert.equal(plan.payload.inbox.due, true, "спершу читає скриньку: людина могла відмовитись (таск cb090f7b)");
+  assert.equal(plan.payload.inbox.backfill, null, "минулий місяць у такій сесії не дочитує");
   assert.equal(plan.payload.network.due, false);
   assert.equal(plan.payload.outbox.toSend[0].text, "Hi Ana");
 

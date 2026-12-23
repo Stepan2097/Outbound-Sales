@@ -481,6 +481,7 @@ test("перед набором агент питає ще раз: скасов�
 test("«так» перед набором дає текст; пауза посеред сесії — «ні» і «зупинись»", async () => {
   await store([OURS, THEIRS]);
   const made = (await reply("Піде")).payload.reply;
+  rows.wl_events.push({ id: "read-now", account_id: "acc-1", level: "info", type: "inbox.synced", meta: { threadsSeen: 1 }, created_at: new Date().toISOString() });
   const yes = await post({ action: "outbox.prepare", accountId: "acc-1", replyId: made.id });
   assert.equal(yes.payload.allowed, true);
   assert.equal(yes.payload.reply.text, "Піде");

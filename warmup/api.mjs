@@ -48,7 +48,7 @@ import {
 import {
   REPLY_LIMIT, cancelReply, cleanReply, markReplyFailed, markReplySent, prepareReply, queueReply, repliesOf, repliesToSend, sameText, sendStop, visibleReplies
 } from "./outbox.mjs";
-import { URGENT_POLL_SECONDS, activeLease, askInboxRefresh, decideNext, finishRun, leaseAccount, leaseOf, upkeepFor, viewsHeldBackFor } from "./scheduler.mjs";
+import { URGENT_POLL_SECONDS, activeLease, askInboxRefresh, decideNext, finishRun, leaseAccount, leaseMinutes, leaseOf, upkeepFor, viewsHeldBackFor } from "./scheduler.mjs";
 import {
   DEFAULT_FROM_DAY, allowanceReason, claimCapacity, claimCutoff, defaultFilters, describeCampaign, feedingFor,
   folderRoom, fromDayLookup, isCampaignState, migrateCampaigns, moveTo, nextOrder, normalizeCampaign, parseFromDay,
@@ -1394,6 +1394,51 @@ async function replyDoor(account) {
     return { open: false, reason: "Акаунт позначено як проблемний — агент його не відкриває, поки це не знято." };
   }
   return { open: true, reason: null };
+}
+
+/**
+ * Коли агент востаннє справді прочитав скриньку акаунта, або null (таск cb090f7b).
+ *
+ * Самої позначки «прочитано» мало: агент ставить її й тоді, коли месенджер не відкрився, а поруч лишає
+ * попередження `agent.inbox`. Тому позначка з попередженням поруч не рахується.
+ */
+const INBOX_READ_TYPE = "inbox.synced";
+const INBOX_WARNING_TYPE = "agent.inbox";
+const SAME_READ_MS = 10 * 60_000;
+async function inboxReadAt(accountId) {
+  const rows = await anty.from("wl_events").select("type,level,created_at").eq("account_id", accountId)
+    .in("type", [INBOX_READ_TYPE, INBOX_WARNING_TYPE]).order("created_at", { ascending: false }).limit(100).rows();
+  const warnings = rows.filter((row) => row.type === INBOX_WARNING_TYPE && row.level !== "info").map((row) => Date.parse(row.created_at));
+  const read = rows.find((row) => row.type === INBOX_READ_TYPE
+    && !warnings.some((at) => Math.abs(at - Date.parse(row.created_at)) <= SAME_READ_MS));
+  return { at: read?.created_at ?? null, failedSince: Boolean(read && warnings.some((at) => at > Date.parse(read.created_at))) };
+}
+
+/** Чи не далась саме ця розмова: список прочитано, а вона не відкрилась, і відтоді з неї нічого не збережено. */
+const MISSED_NOTE = /не відкрилась|ключа в адресі немає|портал відмовив/;
+async function conversationMissed(accountId, { threadKey, participantName }) {
+  const sweeps = await anty.from("wl_events").select("meta,created_at").eq("account_id", accountId).eq("type", INBOX_WARNING_TYPE)
+    .gte("created_at", new Date(Date.now() - 86_400_000).toISOString()).order("created_at", { ascending: false }).limit(100).rows();
+  const names = [threadKey, participantName].filter(Boolean).map((name) => `${name}: `);
+  const missed = sweeps.find((row) => (Array.isArray(row.meta?.notes) ? row.meta.notes : [])
+    .some((note) => MISSED_NOTE.test(note) && names.some((name) => String(note).startsWith(name))));
+  if (!missed) return false;
+  const [stored] = await anty.from("wl_events").select("created_at").eq("account_id", accountId).in("type", MESSAGE_TYPES)
+    .eq("meta->>threadKey", threadKey).order("created_at", { ascending: false }).limit(1).rows();
+  return !stored || stored.created_at < missed.created_at;
+}
+
+/**
+ * Перед відправкою: стан людини, і лише коли скриньку прочитано в цій самій сесії. Інакше «не пишіть
+ * мені», написане годину тому, сервер ще не знає, і дозвіл давався б за старими даними.
+ */
+async function personBeforeSending(accountId, reply) {
+  const read = await inboxReadAt(accountId);
+  if (!read.at || read.failedSince || Date.now() - Date.parse(read.at) > leaseMinutes() * 60_000) {
+    throw new Error("the inbox was not read in this session");
+  }
+  if (await conversationMissed(accountId, reply)) throw new Error("this person's conversation did not open when the inbox was read");
+  return personNow(accountId, reply);
 }
 
 /**
@@ -3920,6 +3965,9 @@ export async function handleWarmupApi({ request, response, url, sendJson, readJs
       const light = leaseOf(account.id);
       const talking = Boolean((light?.urgent || light?.duty) && run && account.status !== "excluded");
       const syncOff = (await agentOffSince([account.id]).catch(() => new Map())).has(account.id);
+      const outbox = syncOff || !run || (paused && !talking) || account.status === "excluded" || account.health !== "ok"
+        ? { toSend: [], waiting: 0, sentToday: 0, perDay: null }
+        : await outboxPlan(account.id);
       // The folder's share, written down here and only here: the people the
       // poll counted become waiting invitations, and so does the place of a
       // person the agent could not reach earlier today. Idempotent: what is
@@ -3969,9 +4017,11 @@ export async function handleWarmupApi({ request, response, url, sendJson, readJs
         inbox: syncOff
           ? { lastSyncedAt: await lastSyncedAt(account.id), maxThreads: 0, due: false, backfill: null, syncOff: true }
           : {
-            lastSyncedAt: await lastSyncedAt(account.id),
+            // Є що надсилати: читаємо скриньку спершу, і від останнього справжнього читання, а не від
+            // позначки невдалого, бо інакше пропущене ним повідомлення не прочитали б ніколи (таск cb090f7b).
+            lastSyncedAt: (outbox.toSend.length ? (await inboxReadAt(account.id)).at : null) ?? await lastSyncedAt(account.id),
             maxThreads: paused && !talking ? 0 : MAX_THREADS_PER_RUN,
-            due: upkeep.inbox,
+            due: upkeep.inbox || outbox.toSend.length > 0,
             // The past month's conversations, read back a portion a session until done (16.10).
             backfill: paused ? null : await inboxBackfill(account.id)
           },
@@ -3989,9 +4039,7 @@ export async function handleWarmupApi({ request, response, url, sendJson, readJs
         // all where the account would not be opened anyway. The agent still asks
         // `outbox.prepare` before typing each one, because a person may take a
         // reply back in the hours between this answer and its turn.
-        outbox: syncOff || !run || (paused && !talking) || account.status === "excluded" || account.health !== "ok"
-          ? { toSend: [], waiting: 0, sentToday: 0, perDay: null }
-          : await outboxPlan(account.id),
+        outbox,
         // The invitation work, ready to act on. `toSend` is already cut to what
         // today's allowance permits, so the agent is not handed a request the
         // server would refuse a moment later; `toCheck` is bounded because a
@@ -4007,8 +4055,8 @@ export async function handleWarmupApi({ request, response, url, sendJson, readJs
       };
 
       // A send-only session (scheduler.mjs, «Позачергова сесія»): the approved
-      // messages and nothing else — no plan, no invitations, no inbox read, no
-      // contacts list — so an account opened at night does only what a person
+      // messages, the inbox read that makes them safe to send, and nothing else —
+      // no plan, no invitations, no contacts list — so an account opened at night does only what a person
       // asked it to.
       if (talking) {
         sendJson(response, 200, {
@@ -4016,7 +4064,7 @@ export async function handleWarmupApi({ request, response, url, sendJson, readJs
           urgent: true,
           // On a warning pause: the agent knows the warning and does not stop on it again.
           paused,
-          // Чергування (16.10): the inbox is read on this look; an out-of-turn send does not read it.
+          // Чергування (16.10): a look into the inbox, not a send.
           duty: Boolean(light.duty),
           // Stays true when the last message has gone: the agent asks this
           // between steps and reads false as «stop the visit», which would
@@ -4026,7 +4074,8 @@ export async function handleWarmupApi({ request, response, url, sendJson, readJs
           runId: run.id,
           plan: [],
           invites: { ...base.invites, toSend: [], toCheck: [] },
-          inbox: { ...base.inbox, due: Boolean(light.duty) },
+          // Надсилаємо: скриньку читаємо спершу, лише нове, без дочитування місяця (таск cb090f7b).
+          inbox: { ...base.inbox, due: Boolean(light.duty) || base.outbox.toSend.length > 0, backfill: light.duty ? base.inbox.backfill : null },
           network: { due: false },
           // A look into the inbox sets a few profiles right too; a send-only session does not.
           profiles: light.duty && !paused ? base.profiles : { toResolve: [] }
@@ -4546,7 +4595,7 @@ export async function handleWarmupApi({ request, response, url, sendJson, readJs
         const stopAll = !run || account.health !== "ok" || account.status === "excluded";
         const prepared = stopAll
           ? { allowed: false, reply: null, reason: "stopped" }
-          : await prepareReply(account.id, replyId, { todayIso: today(), readPerson: (reply) => personNow(account.id, reply) });
+          : await prepareReply(account.id, replyId, { todayIso: today(), readPerson: (reply) => personBeforeSending(account.id, reply) });
         sendJson(response, 200, {
           success: true, allowed: prepared.allowed, reason: prepared.reason, stopAll,
           reply: prepared.allowed ? {

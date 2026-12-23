@@ -235,7 +235,16 @@ const openThread = async (threadKey = "t-ivan", accountId = "acc-1") =>
 const events = (type) => rows.wl_events.filter((row) => row.type === type);
 
 const NOT_NOW = /^не надсилаємо, бо /;
-const prepare = async (replyId) => (await post({ action: "outbox.prepare", accountId: "acc-1", replyId })).payload;
+/** Агент щойно прочитав скриньку: так сесія робить перед кожною відправкою. */
+const inboxRead = (minutesAgo = 0) => rows.wl_events.push({ id: `read-${++nextId}`, account_id: "acc-1", level: "info", type: "inbox.synced",
+  message: "", meta: { threadsSeen: 1 }, created_at: new Date(Date.now() - minutesAgo * 60_000).toISOString() });
+const sweep = (level, notes = [], minutesAgo = 0) => rows.wl_events.push({ id: `sweep-${++nextId}`, account_id: "acc-1", level, type: "agent.inbox",
+  message: "Inbox sweep", meta: { notes }, created_at: new Date(Date.now() - minutesAgo * 60_000).toISOString() });
+const prepare = async (replyId, { read = true } = {}) => {
+  if (read) inboxRead();
+  return askAgent(replyId);
+};
+const askAgent = async (replyId) => (await post({ action: "outbox.prepare", accountId: "acc-1", replyId })).payload;
 const contact = (status) => { rows.contacts = [{ id: "c-1", name: "Ivan Petrov", linkedin: "https://www.linkedin.com/in/ivan-petrov", lead_status: status, folder_id: null, created_at: "2026-09-01T10:00:00Z" }]; };
 const accepted = (status = "accepted") => {
   rows.wl_outreach = [{ id: "o-1", account_id: "acc-1", crm_contact_id: "c-1", person_name: "Ivan Petrov", person_company: "", person_position: "",
@@ -410,4 +419,72 @@ test("пряме прохання не писати впізнається, зв
   for (const text of ["Not interested right now", "Why don't we talk Thursday?", "Please write to me", "We stop ads in January", "Не пишіть на пошту, краще тут", "Don't write to my email, use LinkedIn", "I don't text much, call me", "Напишіть мені завтра", ""]) {
     assert.equal(asksToStop(text), false, text);
   }
+});
+
+// ── Те, чого портал ще не знає (правка судді, коло 1) ─────────────────────
+
+test("сесія, якій є що надіслати, спершу читає скриньку; коли надсилати нічого, як раніше", async () => {
+  contact("responded");
+  await store([OURS, THEIRS]);
+  inboxRead(60);
+  const before = await plan();
+  assert.equal(before.inbox.due, false, "сьогодні вже прочитано");
+  await reply("Ось приклад");
+  const after = await plan();
+  assert.equal(after.outbox.toSend.length, 1);
+  assert.equal(after.inbox.due, true);
+});
+
+test("«не пишіть мені» написано в LinkedIn, портал про це не знав: читання в тій самій сесії зупиняє повідомлення", async () => {
+  contact("responded");
+  await store([OURS, THEIRS]);
+  const made = (await reply("Ось приклад")).payload.reply;
+  // Без читання дозволу немає, навіть якщо в базі все добре.
+  assert.equal((await prepare(made.id, { read: false })).reason, NOT_READ);
+  rows.wl_events = rows.wl_events.filter((row) => row.type !== "outbox.held");
+  assert.equal((await plan()).inbox.due, true);
+  // Агент робить те, що йому дано: читає скриньку, тоді питає дозвіл.
+  await store([OURS, THEIRS, { externalId: "m-3", direction: "in", body: "Не пишіть мені більше", sentAt: new Date().toISOString() }]);
+  await post({ action: "inbox.done", accountId: "acc-1", threadsSeen: 1 });
+  const answer = await prepare(made.id, { read: false });
+  assert.equal(answer.allowed, false);
+  assert.match(answer.reason, /попросила більше їй не писати/);
+});
+
+test("скриньку прочитати не вдалось: позначка є, а дозволу немає, і наступне читання починається з останнього справжнього", async () => {
+  contact("responded");
+  await store([OURS, THEIRS]);
+  const made = (await reply("Ось приклад")).payload.reply;
+  inboxRead(300);
+  const good = events("inbox.synced")[0].created_at;
+  sweep("warn");
+  inboxRead();
+  assert.equal((await plan()).inbox.lastSyncedAt, good);
+  assert.equal((await prepare(made.id, { read: false })).reason, NOT_READ);
+});
+
+test("читання дві години тому не рахується; збій після доброго читання теж", async () => {
+  contact("responded");
+  await store([OURS, THEIRS]);
+  const made = (await reply("Ось приклад")).payload.reply;
+  inboxRead(120);
+  assert.equal((await prepare(made.id, { read: false })).reason, NOT_READ);
+  inboxRead(15);
+  assert.equal((await prepare(made.id, { read: false })).allowed, true);
+  sweep("warn");
+  assert.equal((await prepare(made.id, { read: false })).reason, NOT_READ);
+});
+
+test("саме ця розмова не відкрилась: її повідомлення чекає, інші йдуть", async () => {
+  contact("responded");
+  const made = [];
+  for (const [key, person] of [["t-ivan", IVAN], ["t-olha", { name: "Olha Demo", slug: "olha-demo", headline: "" }]]) {
+    await store([{ ...OURS, externalId: `${key}-1` }, { ...THEIRS, externalId: `${key}-2` }], person, key);
+    made.push((await reply("Ось приклад", { threadKey: key })).payload.reply.id);
+  }
+  inboxRead();
+  rows.wl_events.push({ id: "missed", account_id: "acc-1", level: "info", type: "agent.inbox", message: "Inbox sweep",
+    meta: { notes: ["t-ivan: розмова не відкрилась (by link)"] }, created_at: new Date(Date.now() + 1000).toISOString() });
+  assert.equal((await prepare(made[0], { read: false })).reason, NOT_READ);
+  assert.equal((await prepare(made[1], { read: false })).allowed, true);
 });
