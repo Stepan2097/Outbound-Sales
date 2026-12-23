@@ -6,7 +6,9 @@
  * компанією не пов'язаний ключем, лише назвою (`contacts.company`). Тож люди
  * папки компаній — контакти з поштою, чия компанія називається так само, як
  * одна з компаній папки (без різниці великих і малих літер). Список збирається
- * раз і тримається 15 хвилин: для 21 тисячі компаній це кілька сотень запитів.
+ * раз і тримається 15 хвилин. Мала папка питає контакти за назвами компаній; велика
+ * проходить усі контакти з поштою один раз (23.12: 21 тисяча назв це 360 запитів по
+ * 470 мс, чотири одразу, і CRM стояла для всіх сторінок; прохід це 75 сторінок по 50 мс).
  *
  * Папка тут має id «c:<uuid папки компаній>», щоб її не сплутати з папкою
  * контактів; решта «Лідів» (пошук, фільтр провайдера, «Додати в папку»,
@@ -25,6 +27,9 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const TTL = 15 * 60_000;
 const NAME_BATCH = 60;
 const PAGE = 1000;
+// Більше назв, ніж це: дешевше прочитати всі контакти з поштою, ніж питати за назвами.
+const WALK_FROM_NAMES = 600;
+const CONTACT_FIELDS = "id,name,company,position,email,created_at,provider:custom_fields->email_meta->>provider";
 
 export const isCompanyFolder = (id) => String(id || "").startsWith(COMPANY_PREFIX) && UUID.test(String(id).slice(COMPANY_PREFIX.length));
 
@@ -78,6 +83,10 @@ export function companyFolderSource({ crm, now = () => Date.now(), store = null 
 
   async function contactsOf(names) {
     const found = new Map();
+    if (names.length > WALK_FROM_NAMES) {
+      await walkContacts(new Set(names.map((name) => name.toLowerCase())), found);
+      return newestFirst(found);
+    }
     const batches = [];
     for (let at = 0; at < names.length; at += NAME_BATCH) batches.push(names.slice(at, at + NAME_BATCH));
     let next = 0;
@@ -87,15 +96,29 @@ export function companyFolderSource({ crm, now = () => Date.now(), store = null 
         await readBatch(batch, found);
       }
     };
-    // Four reads at a time: a folder of 21 thousand companies in under half a minute.
     await Promise.all([lane(), lane(), lane(), lane()]);
-    return [...found.values()].sort((left, right) => String(right.created_at || "").localeCompare(String(left.created_at || "")) || String(right.id).localeCompare(String(left.id)));
+    return newestFirst(found);
+  }
+
+  const newestFirst = (found) => [...found.values()].sort((left, right) => String(right.created_at || "").localeCompare(String(left.created_at || "")) || String(right.id).localeCompare(String(left.id)));
+
+  /** Усі контакти з поштою, сторінка за сторінкою за id; лишаються люди компаній папки. */
+  async function walkContacts(wanted, found) {
+    let after = "";
+    for (;;) {
+      let query = crm.from("contacts").select(CONTACT_FIELDS).notNull("email").neq("email", "");
+      if (after) query = query.gt("id", after);
+      const rows = await query.order("id").limit(PAGE).rows();
+      for (const row of rows) if (wanted.has(String(row.company ?? "").toLowerCase())) found.set(row.id, row);
+      if (rows.length < PAGE) return;
+      after = rows.at(-1).id;
+    }
   }
 
   async function readBatch(batch, found) {
     {
       for (let offset = 0; ; offset += PAGE) {
-        const query = crm.from("contacts").select("id,name,company,position,email,created_at,provider:custom_fields->email_meta->>provider").notNull("email").neq("email", "");
+        const query = crm.from("contacts").select(CONTACT_FIELDS).notNull("email").neq("email", "");
         query.params.append("company", `ilike(any).{${batch.map(anyPattern).join(",")}}`);
         const rows = await query.order("created_at", { ascending: false }).order("id", { ascending: false }).limit(PAGE).offset(offset).rows();
         for (const row of rows) found.set(row.id, row);

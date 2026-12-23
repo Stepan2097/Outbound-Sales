@@ -81,3 +81,38 @@ test("папка компаній після перезапуску (02.11): л�
   assert.equal(typeof release, "function", "нове збирається фоном");
   release();
 });
+
+test("велика папка компаній (23.12) читає контакти одним проходом за id, а не сотнями запитів за назвами", async () => {
+  const uuid = (n) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
+  const companies = Array.from({ length: 1500 }, (_, n) => ({ id: uuid(n), name: ` Brand ${n} `, folder: FOLDER }));
+  const contacts = Array.from({ length: 2300 }, (_, n) => ({ id: uuid(n), company: n % 2 ? `BRAND ${n}` : `Brand ${n} Group`, email: n === 5 ? "" : `p${n}@x.com`, created_at: String(100_000 + n) }));
+  contacts.push({ id: uuid(9000), company: null, email: "none@x.com", created_at: "1" });
+  let asked = 0;
+  let together = 0;
+  let most = 0;
+  const from = (table) => {
+    const filters = [];
+    let limit = Infinity;
+    const self = {
+      params: { append: () => assert.fail("назвами не питаємо") },
+      select: () => self,
+      eq: (column, value) => { filters.push((row) => (column === "a.folder_id" ? row.folder === value : row[column] === value)); return self; },
+      notNull: (column) => { filters.push((row) => row[column] != null); return self; },
+      neq: (column, value) => { filters.push((row) => row[column] !== value); return self; },
+      gt: (column, value) => { filters.push((row) => row[column] > value); return self; },
+      order: () => self,
+      limit: (n) => { limit = n; return self; },
+      async rows() {
+        if (table === "contacts") { asked += 1; most = Math.max(most, together += 1); }
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        if (table === "contacts") together -= 1;
+        return (table === "companies" ? companies : contacts).filter((row) => filters.every((f) => f(row))).slice(0, limit);
+      }
+    };
+    return self;
+  };
+  const ids = await companyFolderSource({ crm: { from, configured: () => true } }).ids(`c:${FOLDER}`);
+  const expected = contacts.filter((row, n) => n % 2 && n < 1500 && row.email).map((row) => row.id).reverse();
+  assert.deepEqual(ids, expected, "ті самі люди, новіші зверху, межі сторінок нікого не гублять");
+  assert.deepEqual([asked, most], [3, 1], "три сторінки, одна за одною");
+});
