@@ -53,6 +53,8 @@
 
 .contact-folder-pick {
   display: grid;
+  /* Довга назва папки скорочується, а не розпирає колонку за край телефона. */
+  grid-template-columns: minmax(0, 1fr);
   gap: 4px;
   margin-bottom: 10px;
   font-size: 12px;
