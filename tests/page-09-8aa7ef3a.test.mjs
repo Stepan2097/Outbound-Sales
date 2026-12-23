@@ -69,10 +69,11 @@ async function opened(book = bookOf([product("a"), product("b")]), options) {
 const card = (html) => /<article[\s\S]*<\/article>/.exec(html)[0];
 const side = (html) => /<aside[\s\S]*<\/aside>/.exec(html)[0];
 
-test("перше відкриття: каркас стоїть одразу", () => {
+test("перше відкриття: до відповіді один рядок, а не розкладка, яку вступ потім зсуне", async () => {
   const ui = screen();
   ui.hooks.open();
-  assert.match(ui.page.html, /<h2>Продукти<\/h2>[\s\S]*Завантажую смисли…/);
+  assert.match(ui.page.html, /Завантажую смисли…/);
+  assert.doesNotMatch(ui.page.html, /pitch-layout/);
   assert.equal(ui.asked[0].path, "/api/pitch");
   assert.equal(ui.asked[0].options.stale, true);
 });

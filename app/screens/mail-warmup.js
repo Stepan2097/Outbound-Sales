@@ -151,7 +151,7 @@ const spamShare = (row) => (row.sent ? Math.round((row.landedInSpam / row.sent) 
 function summaryHtml(rows) {
   const card = ([icon, label, value, note]) => `
     <article class="warmup-mail-card"><span class="warmup-mail-icon"><i data-lucide="${icon}"></i></span><div><span>${label}</span><strong>${escapeHtml(value)}</strong><small>${escapeHtml(note)}</small></div></article>`;
-  if (!rows) return `<div class="warmup-mail-cards">${[["mail-plus", "Гріються", "—", "пошт"], ["send", "Сьогодні листів", "—", "—"], ["reply", "Відповідей отримано", "—", "за весь прогрів"], ["shield-check", "Вийнято зі спаму", "—", "—"]].map(card).join("")}</div>`;
+  if (!rows) return `<div class="warmup-mail-cards">${[["mail-plus", "Гріються", "—", "пошт"], ["send", "Сьогодні листів", "—", "—"], ["reply", "Відповідей отримано", "—", "за весь прогрів"], ["shield-check", "Вийнято зі спаму", "—", "— листів потрапило у спам — —% від надісланих"]].map(card).join("")}</div>`;
   const running = rows.filter((row) => row.status === "running");
   const sum = (key) => rows.reduce((total, row) => total + (row[key] || 0), 0);
   const cards = [
@@ -296,7 +296,7 @@ export function renderMailWarmup() {
       <div class="warmup-mail-tools">${filter}<button type="button" class="text-button" data-warmup-refresh${refreshing ? " disabled" : ""}><i data-lucide="refresh-cw"></i><span>Оновити</span></button></div></div>
       ${data ? tableHtml(data) : tableFrameHtml()}
     </section>
-    <section class="panel blk-ref"><div class="panel-heading"><div><h2 title="Останні 30 подій">Що робив прогрів</h2></div></div>${data ? logHtml(data.log) : '<p class="esp-subtle">—</p>'}</section>
+    ${data ? `<section class="panel blk-ref"><div class="panel-heading"><div><h2 title="Останні 30 подій">Що робив прогрів</h2></div></div>${logHtml(data.log)}</section>` : "" /* Скільки пошт у таблиці, ще невідомо: журнал під нею вона б виштовхнула. */}
     ${addDialogHtml()}`);
   patchHtml(document.getElementById("mailWarmupAbout"), aboutText(data?.plan));
   refreshIcons(root);

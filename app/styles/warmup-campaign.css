@@ -778,3 +778,15 @@
     display: none;
   }
 }
+
+/* Перше відкриття: до списку кампаній блоків під ним ще нема (клас ставить renderWarmupCampaignList). */
+.warmup-layout.is-first-read :is(#warmupStrategyPanel, .warmup-list-panel) {
+  display: none;
+}
+
+/* Підказки кроків різної довжини: на телефоні висота плитки не залежить від тексту, що прийде. */
+@media (max-width: 720px) {
+  .warmup-layout .home-step-hint {
+    min-height: 3lh;
+  }
+}

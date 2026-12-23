@@ -422,6 +422,8 @@ function warmupCampaignWaitingHtml() {
 function renderWarmupCampaignList() {
   const host = document.getElementById("warmupCampaignList");
   if (!host) return;
+  // Скільки кампаній, ще невідомо: стратегія й акаунти під ними з'являються разом із ними, а не з'їжджають.
+  host.closest(".warmup-layout")?.classList.toggle("is-first-read", !warmupState.campaignsReady && !warmupState.campaignsError);
 
   let rank = 0;
   const rows = () => warmupState.campaigns

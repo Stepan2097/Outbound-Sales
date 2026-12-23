@@ -12,7 +12,7 @@
 .stats-kpi { padding: 16px; }
 .stats-kpi p, .stats-deal p { margin: 0; color: var(--muted); font-size: 12px; font-weight: 600; }
 .stats-kpi b { display: block; margin-top: 8px; font-size: 26px; font-variant-numeric: tabular-nums; }
-.stats-kpi small { display: block; margin-top: 6px; font-size: 12px; font-weight: 600; }
+.stats-kpi small { display: block; min-height: 3lh; margin-top: 6px; font-size: 12px; font-weight: 600; }
 .is-up { color: var(--green); }
 .is-down { color: var(--red); }
 .stats-section { margin-bottom: 22px; }
@@ -52,6 +52,7 @@
 .stats-daily { max-height: 420px; overflow: auto; }
 .stats-subtle { color: var(--muted); }
 @media (max-width: 720px) {
+  .stats-head p { min-height: 2lh; }
   .stats-funnel-row { grid-template-columns: 110px 1fr 40px; }
   /* Довга адреса переноситься: перші цифри видно без прокрутки вбік. */
   .stats-table td:not(.is-number) { min-width: 140px; overflow-wrap: anywhere; white-space: normal; }

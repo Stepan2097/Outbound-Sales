@@ -115,6 +115,17 @@
   vertical-align: middle;
 }
 
+/* Цифри приходять пізніше за підписи: рядки під них стоять одразу. */
+@media (min-width: 1201px) {
+  .reports-legend span {
+    min-height: 2lh;
+  }
+
+  .reports-card + .reports-card .reports-legend span {
+    min-height: 3lh;
+  }
+}
+
 .reports-legend b {
   color: var(--ink);
 }
@@ -280,6 +291,9 @@
 }
 
 .reports-series small {
+  display: inline-block;
+  min-width: 3em;
+  text-align: left;
   margin-left: 4px;
   color: var(--muted);
 }

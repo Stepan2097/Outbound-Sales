@@ -162,14 +162,8 @@ function draw() {
     return;
   }
   if (!book) {
-    patchHtml(host, `
-    <div class="pitch-layout${reading ? " is-reading" : ""}">
-      <aside class="panel pitch-side" aria-label="Продукти">
-        <div class="pitch-side-head"><h2>Продукти</h2></div>
-        <nav class="pitch-list"><p class="pitch-empty">Завантажую…</p></nav>
-      </aside>
-      <article class="panel pitch-card" aria-live="polite"><p class="pitch-empty">Завантажую смисли…</p></article>
-    </div>`);
+    // Вступ над карткою ще невідомо якої висоти: порожня розкладка під ним зсунулась би.
+    patchHtml(host, '<p class="panel pitch-empty" data-key="waiting">Завантажую смисли…</p>');
     return;
   }
   const product = editing && edited ? edited : current();

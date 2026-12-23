@@ -223,7 +223,7 @@ test("конвеєр: п'ять плиток із «—» до відповід�
 });
 
 test("автозапити: до відповіді — картка з «—»; збій читання лишає прочитані кампанії під поясненням", () => {
-  const host = { html: "", addEventListener() {} };
+  const host = { html: "", addEventListener() {}, closest: () => null };
   const warmupState = { campaigns: [], campaignsReady: false, campaignsError: "", folders: [], profiles: [], selectedCampaignId: null };
   const context = vm.createContext({
     document: { getElementById: (id) => (id === "warmupCampaignList" ? host : null) }, warmupState, refreshIcons() {}, escapeHtml: String, escapeAttr: String,

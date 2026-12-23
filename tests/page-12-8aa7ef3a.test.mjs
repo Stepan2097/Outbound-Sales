@@ -51,11 +51,11 @@ test("каркас стоїть одразу з «—»; зведення й ж�
   assert.equal((app.html.match(/class="work-stat"/g) || []).length, 6);
   assert.equal((app.html.match(/<b>—<\/b><span>/g) || []).length, 6, "ні нулів, ні порожнього");
   assert.equal((app.html.match(/data-work-day=/g) || []).length, 15);
-  assert.match(app.html, /Читаю журнал…/);
-  assert.match(app.html, /Усі <b>—<\/b>/);
+  assert.doesNotMatch(app.html, /work-body/, "порожній журнал не стоїть під таблицею, яка його виштовхне");
   app.take("report").resolve(report(TODAY, 41)); await settle();
   assert.match(app.html, /<b>41<\/b>/, "зведення не чекає журналу");
   assert.match(app.html, /Читаю журнал…/);
+  assert.match(app.html, /Усі <b>—<\/b>/);
   app.take("day").resolve(day(TODAY, [person("id:1", "Іван")])); await settle();
   assert.match(app.html, /data-key="id:1" data-work-open="id:1"/);
   assert.doesNotMatch(app.html, /Читаю журнал…/);
@@ -132,6 +132,7 @@ test("повторне читання, поки перше в дорозі, не
 test("вибір людини — біля журналу, не над зведенням; лідген його не має", async () => {
   const app = page();
   app.hooks.open();
+  app.take("report").resolve(report(TODAY, 41)); await settle();
   assert.ok(app.html.indexOf('id="workUser"') > app.html.indexOf('<h3 class="work-subtitle">Журнал дня</h3>'));
   assert.ok(app.html.indexOf('id="workUser"') < app.html.indexOf('class="work-body"'));
   const own = page({ role: "seller" });

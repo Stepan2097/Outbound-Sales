@@ -219,7 +219,9 @@ function againstWord(report) {
 /** Порівняння з таким самим періодом раніше: тиждень — з минулим, день — з тим самим днем тиждень тому. */
 function deltaHtml(now, before, { lowerBetter = false, minutes = false } = {}) {
   const report = work.report;
-  if (!report || now == null || before == null) return "";
+  // Місце порівняння стоїть одразу: цифри, що прийдуть, картку не розтягують.
+  if (!report) return '<em class="work-delta">\u00a0</em>';
+  if (now == null || before == null) return "";
   const against = againstWord(report);
   const was = minutes ? durationWord(before) : before;
   const diff = now - before;
@@ -504,6 +506,8 @@ function render() {
   const week = work.period === "week";
   const days = weekOf(viewDate());
   const title = `${week ? `Тиждень · ${rangeWord({ from: days[0], to: days[6] })}` : dayWord(viewDate())}${isAdmin() ? " · уся команда" : ""}`;
+  // Скільки людей у таблиці команди, ще невідомо: порожній журнал під нею ще не стоїть.
+  const firstRead = isAdmin() && !report && !data && !work.reportError && !work.rows.length;
   // Помилка читання не стирає показане: поруч — що сталось і «Повторити».
   const results = `${work.reportError ? problemHtml(report ? "Зведення не оновилось" : "Зведення не прочиталось", work.reportError) : ""}${summaryHtml(report)}${leadgensHtml(report)}`;
   patchHtml(root, `${toolbarHtml()}
@@ -511,7 +515,7 @@ function render() {
     <h2 class="work-title">${escapeHtml(title)}</h2>
     ${week ? weekDaysHtml(report) : ""}
     ${results}
-    ${week ? '<p class="work-muted">Журнал людей — по днях: натисніть день у смузі вище.</p>' : `<div class="work-journal"><h3 class="work-subtitle">Журнал дня</h3>${whoHtml()}</div>
+    ${firstRead ? "" : week ? '<p class="work-muted">Журнал людей — по днях: натисніть день у смузі вище.</p>' : `<div class="work-journal"><h3 class="work-subtitle">Журнал дня</h3>${whoHtml()}</div>
     <div class="work-body">${listHtml(data)}${dialogHtml()}</div>
     ${data ? buttonsLine(data.total) : ""}`}`);
   refreshIcons(root);

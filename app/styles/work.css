@@ -169,6 +169,10 @@
   font-weight: 700;
 }
 
+.work-summary .work-delta {
+  min-height: 2lh;
+}
+
 .work-stat.is-fresh {
   border-color: var(--amber);
 }

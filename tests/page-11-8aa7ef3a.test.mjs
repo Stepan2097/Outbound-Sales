@@ -82,10 +82,12 @@ async function ready(options = {}) {
 test("перше відкриття: каркас із «—», таблиця не чекає на підключення", async () => {
   const view = screen();
   view.hooks.open();
-  for (const text of ["Додати пошту", "План прогріву", "Гріються", "Холодних листів", "Що робив прогрів", "<strong>—</strong>"]) assert.ok(view.page.html.includes(text), text);
+  for (const text of ["Додати пошту", "План прогріву", "Гріються", "Холодних листів", "<strong>—</strong>"]) assert.ok(view.page.html.includes(text), text);
   assert.doesNotMatch(view.page.html, /undefined|NaN|<strong>0/);
+  assert.doesNotMatch(view.page.html, /Що робив прогрів/, "журнал не стоїть під таблицею, яка його виштовхне");
   assert.ok(view.asked.every((item) => item.stale), "бачене минулого разу показується одразу");
   await view.answer(ROWS, warmup());
+  assert.match(view.page.html, /Що робив прогрів/);
   assert.ok(rowHtml(view.page.html, ANNA), "рядки стоять до відповіді про підключення");
   assert.match(rowHtml(view.page.html, ANNA), /acc-icon-place/, "місце під кнопку вже є");
   await view.answer(GOOGLE, google([signed(ANNA)]));
