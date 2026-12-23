@@ -15,6 +15,7 @@
     "agent": "node agent/worker.mjs",
     "agent:once": "node agent/worker.mjs --once",
     "test:agent": "node --test agent/*.test.mjs",
-    "agent:login-watch": "node agent/login-watch.mjs"
+    "agent:login-watch": "node agent/login-watch.mjs",
+    "stand": "node stand/stand.mjs"
   }
 }
