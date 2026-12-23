@@ -224,11 +224,16 @@ test.before(async () => {
   previousEnv = { url: process.env.ANTY_SUPABASE_URL, key: process.env.ANTY_SERVICE_ROLE_KEY };
   process.env.ANTY_SUPABASE_URL = `http://127.0.0.1:${stub.address().port}`;
   process.env.ANTY_SERVICE_ROLE_KEY = "stub-key";
+  // Перед запитом у друзі питають і статуси CRM (таск 37e029cb): та сама заглушка, стопів немає.
+  process.env.WARMUP_CRM_SUPABASE_URL = process.env.ANTY_SUPABASE_URL;
+  process.env.WARMUP_CRM_SERVICE_ROLE_KEY = "stub-key";
 });
 
 test.after(async () => {
   process.env.ANTY_SUPABASE_URL = previousEnv.url ?? "";
   process.env.ANTY_SERVICE_ROLE_KEY = previousEnv.key ?? "";
+  delete process.env.WARMUP_CRM_SUPABASE_URL;
+  delete process.env.WARMUP_CRM_SERVICE_ROLE_KEY;
   await new Promise((resolve) => stub.close(resolve));
 });
 

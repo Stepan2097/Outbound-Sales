@@ -461,9 +461,15 @@ export async function handleEspApi({ request, response, url, sendJson, readJson,
 
   if (method === "GET" && path === "/campaigns/people") {
     const id = String(url.searchParams.get("id") || "");
+    // Стоп у CRM видно одразу, а не коли настане черга листа (таск 37e029cb).
+    const held = new Map();
+    for (const row of esp.campaigns.enrollmentsOf(id)) {
+      const stop = row.status === "active" && esp.filters?.crmStop ? await esp.filters.crmStop({ email: row.email }) : null;
+      if (stop) held.set(row.email, stop.detail);
+    }
     sendJson(response, 200, { success: true, people: esp.campaigns.enrollmentsOf(id).map((row) => ({
       email: row.email, name: row.lead?.name || "", company: row.lead?.company || "", country: row.lead?.country || "",
-      sender: row.sender, step: row.step, status: row.status, reason: row.reason || null, recheck: row.recheck || null, nextDueDate: row.nextDueDate, lastSentAt: row.lastSent?.at || null
+      sender: row.sender, step: row.step, status: row.status, reason: row.reason || held.get(row.email) || null, recheck: row.recheck || null, nextDueDate: row.nextDueDate, lastSentAt: row.lastSent?.at || null
     })) });
     return true;
   }
@@ -912,6 +918,12 @@ export async function handleEspApi({ request, response, url, sendJson, readJson,
     } catch (error) {
       if (!(error instanceof ReplyError) && !(error instanceof LetterError)) throw error;
       sendJson(response, 400, { success: false, error: error.message, code: error.code });
+      return true;
+    }
+    // Стоп у CRM (таск 37e029cb). Призначений дзвінок живій розмові не заважає: його тут і підтверджують.
+    const stop = esp.filters?.crmStop ? await esp.filters.crmStop({ email: conversation.contact }) : null;
+    if (stop && stop.reason !== "crm_booked_call") {
+      sendJson(response, 409, { success: false, code: stop.reason, error: `Лист не пішов: ${stop.detail}` });
       return true;
     }
     let sending;

@@ -5,6 +5,7 @@ import { accountName, clampContent, copyToCrm, crmStamp } from "./activities.mjs
 import { CLAIM_STATUS, OUTREACH_COLUMNS, linkedinSlug, personSnapshot, sentBy } from "./outreach.mjs";
 import { noteUnderRule } from "./strategy.mjs";
 import { DEFAULT_FROM_DAY } from "./campaigns.mjs";
+import { STOP_UNREAD, stopText, stops } from "../triage/stops.mjs";
 
 /**
  * Connection requests asked for from the lead workspace: who asked, with what
@@ -41,6 +42,8 @@ export const INVITE_CHECKED = "invite.checked";
 export const INVITE_CANCELLED = "invite.cancelled";
 export const INVITE_REASSIGNED = "invite.reassigned";
 export const INVITE_FAILED = "invite.failed";
+/** Запит стоїть, бо людина під стопом у CRM (таск 37e029cb). */
+export const INVITE_STOPPED = "invite.stopped";
 // One per person when a check sees their acceptance: the person's history
 // needs the day it happened, and `invite.checked` only counts them.
 export const INVITE_ACCEPTED = "invite.accepted";
@@ -643,6 +646,7 @@ export async function invitesToSend(accountId, limit = MAX_INVITES_PER_RUN, {
     .eq("account_id", accountId).eq("status", WAITING_STATUS)
     .order("created_at", { ascending: true }).limit(WAITING_READ_LIMIT).rows();
   const facts = await waitingFacts(waiting, todayIso);
+  await noteStopped(accountId, waiting, facts);
   const sendable = waiting.filter((row) => (notesAllowed || !row.note) && sendableToday(row, facts, { day, fromDayOf }));
   const fed = (row) => facts.fed.has(String(row.id));
   const rows = [...sendable.filter((row) => !fed(row)), ...sendable.filter(fed)].slice(0, limit);
@@ -660,6 +664,21 @@ export async function invitesToSend(accountId, limit = MAX_INVITES_PER_RUN, {
       noteExpected: Boolean(note)
     };
   });
+}
+
+/** Причина в журналі акаунта й людини, раз на запит: чому він стоїть. Збій читання туди не пишемо. */
+async function noteStopped(accountId, waiting, facts) {
+  const rows = waiting.filter((row) => ![undefined, STOP_UNREAD].includes(facts.stopped.get(String(row.id))));
+  if (!rows.length) return;
+  const said = new Set((await eventsNaming(rows.map((row) => String(row.id)), [INVITE_STOPPED])).map((event) => `${event.meta?.outreachId}|${event.meta?.reason}`));
+  for (const row of rows) {
+    const reason = facts.stopped.get(String(row.id));
+    if (said.has(`${row.id}|${reason}`)) continue;
+    await logEvent({
+      accountId, type: INVITE_STOPPED, message: `Запит у друзі, ${row.person_name || "контакт"}: ${reason}`,
+      meta: { outreachId: row.id, crmContactId: row.crm_contact_id, reason }
+    });
+  }
 }
 
 /**
@@ -780,9 +799,21 @@ function newestByRow(events) {
  * at Supabase's thousand rows with today's events the ones missing.
  */
 export async function waitingFacts(rows = [], todayIso = today()) {
-  const facts = { fed: new Map(), resting: new Set(), parked: new Set() };
+  const facts = { fed: new Map(), resting: new Set(), parked: new Set(), stopped: new Map() };
   const ids = [...new Set(rows.map((row) => String(row.id)))];
   if (!ids.length) return facts;
+  // Стоп у CRM (таск 37e029cb): запит лишається в черзі й не йде, доки статус не знімуть. Статуси
+  // не прочитались: не йде жоден, але решта роботи акаунта через це не стає.
+  try {
+    const stopped = await stops();
+    for (const row of rows) {
+      const why = stopText(stopped({ id: row.crm_contact_id, linkedin: row.person_linkedin }));
+      if (why) facts.stopped.set(String(row.id), why);
+    }
+  } catch (error) {
+    console.error(`[invites] статуси CRM не прочитались: ${error.message}`);
+    for (const id of ids) facts.stopped.set(id, STOP_UNREAD);
+  }
   facts.fed = await fedInvites(ids);
 
   // Resting: today's newest failure-or-move is a failure. A move after it is
@@ -813,7 +844,7 @@ export async function waitingFacts(rows = [], todayIso = today()) {
  * will not be handed, and a row nobody will send never takes the folder's room.
  *
  * Not today's: tried and held today (`resting`); parked after a block page
- * (`parked`); or fed by a campaign whose `fromDay` is still ahead of the
+ * (`parked`); a person under a stop in the CRM (`stopped`); or fed by a campaign whose `fromDay` is still ahead of the
  * account's `day`. `fromDay` used to decide only when the folder *adds*
  * people, so a run stopped and started again sent the folder's leftovers on
  * days 4–6, which are for the account's own team.
@@ -822,6 +853,7 @@ export function sendableToday(row, facts, { day = null, fromDayOf = () => DEFAUL
   const id = String(row.id);
   if (facts.resting.has(id)) return false;
   if (facts.parked.has(id)) return false;
+  if (facts.stopped.has(id)) return false;
   const fed = facts.fed.get(id);
   if (fed && Number.isFinite(day) && day < fromDayOf(fed.campaignId)) return false;
   return true;
@@ -843,7 +875,7 @@ export async function heldCounts(accountIds = [], { claimsSince = null, todayIso
   const waiting = new Map();
   const claimed = new Map();
   if (!accountIds.length) return { waiting, claimed };
-  const rows = await anty.from("wl_outreach").select("id,account_id,status,created_at,note")
+  const rows = await anty.from("wl_outreach").select("id,account_id,status,created_at,note,crm_contact_id,person_linkedin")
     .in("account_id", accountIds).in("status", [WAITING_STATUS, CLAIM_STATUS]).rows();
   const facts = await waitingFacts(rows.filter((row) => row.status === WAITING_STATUS), todayIso);
   for (const row of rows) {
@@ -1125,7 +1157,7 @@ export async function inviteEvents(crmContactId, limit = 50) {
  * decides by. `events` is a person's history, oldest first and capped, and a
  * block page after the fiftieth event was not in it.
  */
-export function describeInvite(row, events = [], { checkedAt = null, parked = false } = {}) {
+export function describeInvite(row, events = [], { checkedAt = null, parked = false, stopped = null } = {}) {
   if (!row) return null;
   // This row's own request, not the person's first: a person the folder queued
   // and let go, and a seller queued again by hand, has two — and the first
@@ -1161,6 +1193,8 @@ export function describeInvite(row, events = [], { checkedAt = null, parked = fa
     // moved: not handed to the agent again until a person moves it to
     // another account or cancels it.
     parked: row.status === WAITING_STATUS && Boolean(parked),
+    // Чому запит стоїть: людина під стопом у CRM (таск 37e029cb).
+    stopped,
     // Set when the phase's rule sent it bare: `note` above is what was queued,
     // and without this a screen showed it as though it had gone.
     noteDropped: sent?.meta?.noteDropped || null,

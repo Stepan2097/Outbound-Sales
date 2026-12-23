@@ -10,6 +10,7 @@ import { resetFeedHints } from "../warmup/feed.mjs";
 import { MAX_INVITES_PER_RUN, skippedAmong } from "../warmup/invites.mjs";
 import { anty } from "../warmup/db.mjs";
 import { contactBySlug } from "../warmup/inbox.mjs";
+import { STOP_UNREAD, forgetStops, stops } from "../triage/stops.mjs";
 import { dueFrom, resetScheduler, sameDayGapMinutes } from "../warmup/scheduler.mjs";
 import { DEFAULT_STRATEGY, MIN_WARNING_PAUSE_DAYS, dailyQuota } from "../warmup/strategy.mjs";
 
@@ -381,6 +382,7 @@ test.beforeEach((t) => {
   t.mock.timers.enable({ apis: ["Date"], now: MORNING.getTime() });
   resetScheduler();
   resetFeedHints();
+  forgetStops();
   refuseInsert = null;
   refuseDelete = null;
   refuseRead = null;
@@ -1859,4 +1861,92 @@ test("людина з папки агенцій прийняла запит: ц�
   await takeAndAsk();
   assert.equal(await contactBySlug("owner-1"), "c-0001");
   assert.equal(await contactBySlug("owner"), null, "схожий профіль не рахується");
+});
+
+// ── Стоп зі статусу CRM (таск 37e029cb) ───────────────────────────────────
+
+const STOPPED = ["not_interested", "not_icp", "booked_call"];
+const setStatus = (id, status) => {
+  rows.contacts.find((row) => row.id === id).lead_status = status;
+  forgetStops();
+};
+const agentPlan = async () => (await call({ method: "GET", path: "/api/warmup/agent?accountId=acc-1" })).payload.invites.toSend.map((row) => row.crmContactId);
+
+test("37e029cb: папка не бере людину під стопом; зняли, і вона знову перша", async () => {
+  const quota = onDay(8);
+  const [top] = newest(1);
+  for (const status of STOPPED) {
+    rows.wl_outreach = [];
+    rows.wl_events = [];
+    setStatus(top, status);
+    assert.deepEqual(await agentPlan(), newest(quota + 1).slice(1), status);
+    rows.wl_outreach = [];
+    rows.wl_events = [];
+    setStatus(top, "new");
+    assert.equal((await agentPlan())[0], top, `${status} знято`);
+  }
+});
+
+test("37e029cb: стоп поставили, коли запит уже в черзі: не йде, причину видно; зняли, іде", async () => {
+  for (const status of STOPPED) {
+    rows.wl_outreach = [];
+    rows.wl_events = [];
+    const [top] = await agentPlan();
+    const row = waitingRows().find((item) => item.crm_contact_id === top);
+    const prepare = async () => (await call({ method: "POST", path: "/api/warmup/agent", body: { action: "invite.prepare", accountId: "acc-1", outreachId: row.id } })).payload;
+    assert.equal((await prepare()).allowed, true);
+
+    setStatus(top, status);
+    assert.equal((await prepare()).allowed, false, status);
+    assert.ok(!(await agentPlan()).includes(top));
+    assert.equal(row.status, "waiting", "запит лишився в черзі");
+    assert.equal(events("invite.stopped").length, 1, "причина в журналі раз");
+    assert.match(events("invite.stopped")[0].message, /не надсилаємо, бо /);
+    const queue = (await call({ method: "GET", path: "/api/warmup/queue?accountId=acc-1" })).payload;
+    assert.match(queue.waiting.find((item) => item.outreachId === row.id).stopped, /не надсилаємо, бо /);
+
+    setStatus(top, "new");
+    assert.equal((await prepare()).allowed, true, `${status} знято`);
+  }
+});
+
+test("37e029cb: людину під стопом не поставити вручну; без стопу, як раніше", async () => {
+  const [top, next] = newest(2);
+  for (const status of STOPPED) {
+    setStatus(top, status);
+    const refused = await call({ method: "POST", path: "/api/warmup/invites", body: { accountId: "acc-1", crmContactId: top } });
+    assert.equal(refused.status, 409);
+    assert.match(refused.payload.error, /не надсилаємо, бо /);
+    assert.equal(rows.wl_outreach.length, 0);
+  }
+  assert.ok((await call({ method: "POST", path: "/api/warmup/invites", body: { accountId: "acc-1", crmContactId: next } })).status < 300);
+});
+
+test("37e029cb: статуси CRM не прочитались: жоден запит не йде, а решта роботи акаунта йде", async () => {
+  const [top] = await agentPlan();
+  forgetStops();
+  slow.clear();
+  const real = rows.contacts;
+  refuseRead = (table) => table === "contacts";
+  const answer = await call({ method: "GET", path: "/api/warmup/agent?accountId=acc-1" });
+  assert.equal(answer.status, 200);
+  assert.deepEqual(answer.payload.invites.toSend, []);
+  assert.equal(events("invite.stopped").length, 0);
+  rows.contacts = real;
+  const queue = (await call({ method: "GET", path: "/api/warmup/queue?accountId=acc-1" })).payload;
+  assert.equal(queue.waiting[0].stopped, STOP_UNREAD);
+  forgetStops();
+  assert.ok((await agentPlan()).includes(top), "прочитались: іде");
+});
+
+test("37e029cb: стоп впізнає людину за окремо знайденим профілем і не зачіпає її колег зі спільною сторінкою компанії", async () => {
+  const company = "https://www.linkedin.com/company/same-agency";
+  rows.contacts = [
+    contact(1, { lead_status: "not_icp", linkedin: company, person: "https://www.linkedin.com/in/stopped-one" }), // `person:` так зветься поле у відповіді бази
+    contact(2, { linkedin: company }), contact(3, { linkedin: "https://www.linkedin.com/in/stopped-one" })
+  ];
+  forgetStops();
+  const stopped = await stops();
+  assert.equal(stopped({ id: "c-0002", linkedin: company }), null, "колега");
+  assert.equal(stopped({ id: "c-0003", linkedin: "https://www.linkedin.com/in/stopped-one" }), "not_icp", "та сама людина вдруге в CRM");
 });

@@ -1,3 +1,4 @@
+import { stopText } from "../triage/stops.mjs";
 import { anty } from "./db.mjs";
 
 /**
@@ -275,10 +276,25 @@ export function asksToStop(text) {
 const DAY_MS = 24 * 60 * 60 * 1000;
 
 /**
+ * Спільний стоп за статусом CRM (triage/stops.mjs, таск 37e029cb): діє на кожному акаунті, і там, де
+ * перевірку людини перед відправкою вимкнено. «Дзвінок» спиняє вступне повідомлення, а живу розмову ні:
+ * у ній дзвінок і підтверджують. Виняток: відповідь стала в чергу раніше, ніж дзвінок призначили.
+ */
+export function statusStop({ kind }, person) {
+  const stopped = (person.statuses || []).find((status) => stopText(status)
+    && (status !== "booked_call" || kind === "first" || person.bookedSince));
+  if (stopped === "booked_call" && kind !== "first") {
+    return "не надсилаємо, бо дзвінок призначили, поки повідомлення чекало. Якщо воно досі потрібне, надішліть його ще раз.";
+  }
+  return stopped ? stopText(stopped) : null;
+}
+
+/**
  * Чому цій людині зараз не пишемо: «не надсилаємо, бо…», або null, коли можна (таск cb090f7b).
  *
  * `person`, яким він є цієї миті (його читає `api.mjs`):
  *   statuses      статуси контакту в CRM;
+ *   bookedSince   для відповіді: «Дзвінок» поставлено, поки вона чекала;
  *   outreachStatus  для першого повідомлення: де стоїть запрошення (null: рядка вже немає);
  *   wrote         для першого повідомлення: людина вже писала комусь із нас;
  *   messages      для відповіді: розмова від найстарішого, `{ direction, body }`;
@@ -287,9 +303,8 @@ const DAY_MS = 24 * 60 * 60 * 1000;
  * `queuedAt`: коли повідомлення поставили в чергу; без нього (саме ставлять) нового ще не могло бути.
  */
 export function sendStop({ kind, queuedAt = null }, person) {
-  if ((person.statuses || []).includes("not_interested")) {
-    return "не надсилаємо, бо людина відмовилась: у CRM статус «Не актуально». Якщо вона повернулась, спершу змініть статус.";
-  }
+  const stopped = statusStop({ kind }, person);
+  if (stopped) return stopped;
   if (kind === "first") {
     if (person.wrote || person.outreachStatus === "connected") {
       return "не надсилаємо, бо людина вже написала сама. Відповідайте в розмові, вступне повідомлення їй не потрібне.";
@@ -330,19 +345,20 @@ export const NOT_READ = "не надсилаємо зараз, бо не вда�
  *
  * І ще раз питаємо про саму людину (таск cb090f7b): `readPerson(reply)` читає її стан цієї миті.
  * Відмовилась чи відповіла сама: повідомлення не йде, причина стає на ньому. Не прочиталось: не йде
- * зараз і чекає далі. Без `readPerson` дозволу немає. `check: false`: для акаунта перевірку вимкнено.
+ * зараз і чекає далі. Без `readPerson` дозволу немає. `check: false`: перевірку для
+ * акаунта вимкнено, тож питаємо лише стоп за статусом CRM.
  */
 export async function prepareReply(accountId, replyId, { todayIso, nowMs = Date.now(), readPerson = null, check = true } = {}) {
   const replies = await repliesOf(accountId, { nowMs });
   const reply = replies.find((row) => row.id === String(replyId)) ?? null;
   if (!reply || reply.state !== "waiting") return { allowed: false, reply, reason: reply ? reply.state : "unknown" };
   if (sentToday(replies, todayIso) >= repliesPerDay()) return { allowed: false, reply, reason: "limit" };
-  if (!check) return { allowed: true, reply, reason: null };
 
   let stop = null;
   try {
     if (!readPerson) throw new Error("nobody to ask about the person");
-    stop = sendStop(reply, await readPerson(reply));
+    const person = await readPerson(reply);
+    stop = check ? sendStop(reply, person) : statusStop(reply, person);
   } catch (error) {
     console.error(`[outbox] ${accountId}: the person could not be checked — ${error.message}`);
     await note(accountId, HELD, replyId, forJournal(reply, NOT_READ), { reason: NOT_READ }).catch(() => {});

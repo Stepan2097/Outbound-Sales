@@ -4,6 +4,7 @@ import { CONNECT_HARD_MAX, dayOfRun, pausedOn } from "./strategy.mjs";
 import { DEFAULT_FROM_DAY, targetingOf } from "./campaigns.mjs";
 import { INVITE_FAILED, isPlainSlug, skippedAmong } from "./invites.mjs";
 import { linkedinSlug } from "./outreach.mjs";
+import { stops } from "../triage/stops.mjs";
 
 /**
  * A campaign's folder, read as the list of people nobody has approached yet.
@@ -171,8 +172,13 @@ async function slugsTaken(slugs) {
 async function nextCandidateIds(limit, targeting, { todayIso = today() } = {}) {
   if (!(limit > 0)) return [];
   const key = hintKey(targeting);
+  // Стоп у CRM (таск 37e029cb): таких папка не пропонує. Позначка, де починати, чинна, доки всі,
+  // кого повз неї пропустили через стоп, досі під ним: зняли стоп, людина знову в черзі.
+  const stopped = await stops();
   const hint = hints.get(key);
-  let offset = hint?.day === todayIso ? hint.offset : 0;
+  const kept = hint?.day === todayIso && hint.passed.every((person) => stopped(person)) ? hint : null;
+  let offset = kept?.offset ?? 0;
+  const passed = [...(kept?.passed ?? [])];
   let size = Math.min(PAGE_MAX, Math.max(limit * OVERFETCH, FIRST_PAGE_MIN));
   let firstFree = null;
   const found = [];
@@ -185,7 +191,12 @@ async function nextCandidateIds(limit, targeting, { todayIso = today() } = {}) {
     if (!batch.length) break;
     const approached = await approachedAmong(batch.map((row) => row.id), { todayIso });
     const open = batch.map((row, index) => ({ row, index, slug: linkedinSlug(row.linkedin) }))
-      .filter(({ row }) => !approached.has(row.id));
+      .filter(({ row }) => {
+        if (approached.has(row.id)) return false;
+        if (!stopped(row)) return true;
+        passed.push({ id: row.id, linkedin: row.linkedin });
+        return false;
+      });
 
     // Checked by profile only as many at a time as are still wanted: most
     // pages offer what they are asked for on the first try, and a check per
@@ -208,7 +219,7 @@ async function nextCandidateIds(limit, targeting, { todayIso = today() } = {}) {
     size = Math.min(PAGE_MAX, size * 2);
   }
 
-  hints.set(key, { day: todayIso, offset: firstFree ?? offset });
+  hints.set(key, { day: todayIso, offset: firstFree ?? offset, passed });
   return found;
 }
 

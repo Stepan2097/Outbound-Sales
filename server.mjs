@@ -57,7 +57,7 @@ import { canSend as espCanSend, registry as espRegistry, registrySenderStore, se
 import { applyAlerts, reviewAlerts, telegramNotifier } from "./esp/alerts.mjs";
 import { compareSenders, runDailyMonitor } from "./esp/monitor.mjs";
 import { runRetention } from "./esp/retention.mjs";
-import { defaultFilters } from "./esp/filters.mjs";
+import { crmStopOf, defaultFilters } from "./esp/filters.mjs";
 import { applyRampReviews } from "./esp/ramp.mjs";
 import { adoptWorkspaceSignature, campaignStore } from "./esp/campaigns.mjs";
 import { isAutoAck } from "./esp/unibox.mjs";
@@ -616,7 +616,8 @@ const esp = (() => {
   // state for what was paused before this; nothing writes it any more.
   const store = registrySenderStore("esp-gate");
   // ESP 6: the checks before every letter, the same at enrolment and in the chain.
-  const filters = defaultFilters();
+  // Разом зі стопом за статусом у CRM (таск 37e029cb).
+  const filters = defaultFilters({ crmStop: crmStopOf });
   const halted = () => Boolean(state.espHalt?.on);
   const gate = new SenderGate({
     connector,

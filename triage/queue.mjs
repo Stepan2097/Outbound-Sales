@@ -9,7 +9,8 @@
 //   2. then the folder itself, oldest first (the CRM's queue order).
 // Left out: whoever was marked «не валідний» here, whoever somebody already
 // wrote to — a LinkedIn conversation, a queued or sent first message, a cold
-// email in the ESP journal — and whoever the seller skipped this session.
+// email in the ESP journal — whoever is under a stop in the CRM (stops.mjs), and
+// whoever the seller skipped this session.
 //
 // The person comes with what decides the next step: which of our accounts they
 // are friends with (and whether that account can still write), which requests
@@ -21,6 +22,7 @@ import { ALL_CONTACTS, listAllContacts, listFolderContacts, readContact } from "
 import { IN_FOLDER, anty, crm, withFolder } from "../warmup/db.mjs";
 import { firstMarks, firstMessageBoard, talkingTo, threadsForTriage } from "../warmup/first-messages.mjs";
 import { linkedinSlug } from "../warmup/outreach.mjs";
+import { stops } from "./stops.mjs";
 
 const PAGE = 100;
 const MAX_PAGES = 20;
@@ -102,7 +104,8 @@ export async function inAnyFolder(ids, folderIds = []) {
 export async function nextContact({ folderId, cursor = 0, skip = [], decisions = {}, emailed = new Map(), cacheScope, excludeFolders = [], accountVisible = null }) {
   const skipped = new Set(skip.map(String));
   const decided = (id) => Boolean(decisions[id]);
-  const accounts = await accountsById().catch(() => new Map());
+  // Стоп (таск 37e029cb): не прочитався, то помилка йде на екран, а не людина без перевірки.
+  const [accounts, stopped] = await Promise.all([accountsById().catch(() => new Map()), stops()]);
 
   // 1. Friends who are waiting for a first message, in this folder.
   let friends = [];
@@ -110,7 +113,8 @@ export async function nextContact({ folderId, cursor = 0, skip = [], decisions =
     if (anty.configured()) {
       // `relaxed`: рішення продавця скидає кеш відповідей, а наступна картка не має чекати на перечитування розмов.
       const board = await firstMessageBoard(null, { limit: 2000, relaxed: true });
-      friends = board.toWrite.filter((row) => row.crmContactId && !accounts.get(row.accountId)?.retired);
+      friends = board.toWrite.filter((row) => row.crmContactId && !accounts.get(row.accountId)?.retired
+        && !stopped({ id: row.crmContactId, linkedin: row.linkedin }));
     }
   } catch { friends = []; }
   // Лідген бачить лише людей своїх акаунтів (таск 6f6b200a): друг лише чужих акаунтів не показується ні серед
@@ -150,6 +154,7 @@ export async function nextContact({ folderId, cursor = 0, skip = [], decisions =
       for (const [index, row] of answer.contacts.entries()) {
         const id = String(row.id);
         if (decided(id) || skipped.has(id) || friendsHere.includes(id) || warmupRows.has(id)) continue;
+        if (stopped(row)) continue;
         if (alreadyWritten(row, outreach.get(id) || [], signals)) continue;
         contactId = id;
         position += index;

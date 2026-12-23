@@ -1,5 +1,6 @@
 import { resolveMx } from "node:dns/promises";
 
+import { STOP_UNREAD, stopText, stops } from "../triage/stops.mjs";
 import { isFreeMail, recentContactBlocks } from "./company.mjs";
 import { allEntries, append, contactKey, erasureKey } from "./journal.mjs";
 
@@ -246,7 +247,7 @@ const validDate = (value) => /^\d{4}-\d{2}-\d{2}/.test(String(value ?? "")) && !
  * One lead, against everything. `context` carries what is read once per pass:
  * the exclusions, the excluded countries and DNS.
  */
-export async function checkLead(lead, { exclusions: excluded, countries, recontact = null, domainBounces = null, dns, now = new Date(), step = 0 } = {}) {
+export async function checkLead(lead, { crmStop = null, exclusions: excluded, countries, recontact = null, domainBounces = null, dns, now = new Date(), step = 0 } = {}) {
   const email = contactKey(lead?.email);
   const no = (reason, detail = "", extra = {}) => ({ ok: false, reason, detail, permanent: false, needsRecheck: false, ...extra });
   if (!email) return no("not_an_email", "", { permanent: true });
@@ -255,6 +256,10 @@ export async function checkLead(lead, { exclusions: excluded, countries, reconta
   const list = excluded ?? await exclusions();
   const hit = list.get(email) || list.get(`@${domain}`) || list.get(erasureKey(email));
   if (hit) return no(hit.category, `у виключеннях: ${EXCLUSION_CATEGORIES[hit.category] || SKIP_REASON_LABEL[hit.category] || hit.category}${hit.key.startsWith("@") ? ` (увесь домен ${hit.key})` : ""}`, { permanent: true, excluded: true });
+
+  // Стоп у CRM (таск 37e029cb): не назавжди, статус знімуть, і людина знову доступна.
+  const stop = crmStop ? await crmStop({ email }) : null;
+  if (stop) return no(stop.reason, stop.detail);
 
   // ESP 13's rule, checked with the rest: somebody who once answered is not put
   // into a sequence again, and somebody written to in the last 90 days without an
@@ -329,18 +334,39 @@ export const SKIP_REASON_LABEL = {
   not_google_mx: "пошта не на Google",
   not_an_email: "не адреса",
   replied_before: "колись відповідав",
+  crm_not_interested: "відмовився: у CRM статус «Не актуально»",
+  crm_not_icp: "не наш клієнт: у CRM статус «Не ICP»",
+  crm_booked_call: "вже призначено дзвінок: у CRM статус «Дзвінок»",
+  crm_unread: "статус у CRM не прочитався, тож не пишемо",
   contacted_recently: "писали менше 90 днів тому"
 };
 
+/** Стоп зі статусу CRM, а не з журналу пошти. */
+export function isCrmStop(reason) {
+  return String(reason || "").startsWith("crm_");
+}
+
+/** Стоп цієї адреси за CRM: `{ reason, detail }` або null; статуси не прочитались, то теж стоп. */
+export async function crmStopOf({ email }) {
+  try {
+    const status = (await stops())({ email });
+    return status ? { reason: `crm_${status}`, detail: stopText(status) } : null;
+  } catch (error) {
+    console.error(`[esp] статуси CRM не прочитались: ${error.message}`);
+    return { reason: "crm_unread", detail: STOP_UNREAD };
+  }
+}
+
 /** Whether a verdict keeps somebody out of a campaign at enrolment, not only out of the next letter. */
 export function refusedAtEnrolment(verdict) {
-  return Boolean(verdict && !verdict.ok && (verdict.permanent || verdict.reason === "contacted_recently"));
+  return Boolean(verdict && !verdict.ok && (verdict.permanent || verdict.reason === "contacted_recently" || isCrmStop(verdict.reason)));
 }
 
 /** The real checks, as the server wires them (`esp.filters`); tests pass their own DNS. */
-export function defaultFilters({ dns } = {}) {
+export function defaultFilters({ dns, crmStop = null } = {}) {
   return {
-    context: (entries, now) => filterContext({ entries: entries ?? null, dns, now }),
+    crmStop,
+    context: async (entries, now) => ({ ...await filterContext({ entries: entries ?? null, dns, now }), crmStop }),
     check: checkLead
   };
 }

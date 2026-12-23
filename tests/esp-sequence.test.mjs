@@ -12,7 +12,7 @@ import { addDomain, addSender, canSend, registry, setDomainStatus, setSenderStat
 import { SenderGate, stateSenderStore } from "../esp/senders.mjs";
 import { addWorkingDays, attemptOf, runTick } from "../esp/sequence.mjs";
 import { templateStore } from "../esp/templates.mjs";
-import { addExclusion, defaultFilters, forgetMx } from "../esp/filters.mjs";
+import { addExclusion, defaultFilters, forgetMx, refusedAtEnrolment } from "../esp/filters.mjs";
 
 /**
  * ESP 5 — the chain, end to end over the real journal and registry (ESP 9),
@@ -498,4 +498,35 @@ test("екран: у виборі поясу всі пояси браузера,
   assert.match(screen, /Intl\.supportedValuesOf\("timeZone"\)/);
   assert.match(screen, /<optgroup label="Часті">/);
   assert.match(screen, /zoneOptionsHtml\(campaign\.zone \|\| ""\)/);
+});
+
+// ── Стоп зі статусу CRM (таск 37e029cb) ───────────────────────────────────
+
+test("37e029cb: стоп у CRM не дає додати в кампанію й спиняє лист у черзі; зняли, і той самий лист іде", async (t) => {
+  for (const reason of ["crm_not_interested", "crm_not_icp", "crm_booked_call", "crm_unread"]) {
+    await t.test(reason, async (t) => {
+      forgetMx();
+      const w = await world(t);
+      let stop = { reason, detail: "не надсилаємо, бо так" };
+      const filters = defaultFilters({ dns: GOOGLE_MX, crmStop: async ({ email }) => (email === CHECKED_LEAD.email ? stop : null) });
+      const verdict = await filters.check(CHECKED_LEAD, await filters.context(await allEntries(), TUESDAY));
+      assert.equal(refusedAtEnrolment(verdict), true, "у кампанію не додається");
+
+      const campaign = await w.campaigns.create({ name: "Northwind", steps: w.steps, senders: ["anna@advantage-mail.com"] });
+      await w.campaigns.enroll(campaign.id, [CHECKED_LEAD]);
+      await w.campaigns.setState(campaign.id, "running");
+      for (const minutes of [0, 1]) {
+        const result = await w.tick(at(0, minutes), { filters });
+        assert.deepEqual([result.sent, result.skipped[reason]], [0, 1]);
+      }
+      const skipped = (await allEntries()).filter((entry) => entry.type === "contact.skipped");
+      assert.equal(skipped.length, 1, "причина в журналі раз, а не щохвилини");
+      assert.equal(skipped[0].data.reason, reason);
+
+      stop = null;
+      assert.equal((await w.tick(at(0, 2), { filters })).sent, 1, "стоп знято: лист пішов");
+      const [row] = w.campaigns.enrollmentsOf(campaign.id);
+      assert.deepEqual([row.status, row.step, row.crmStop], ["active", 1, null]);
+    });
+  }
 });

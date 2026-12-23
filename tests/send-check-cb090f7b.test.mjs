@@ -92,6 +92,8 @@ function matches(row, params) {
       if (listValues(expression.slice(7)).includes(String(value))) return false;
     } else if (expression.startsWith("in.(")) {
       if (!listValues(expression.slice(3)).includes(String(value))) return false;
+    } else if (expression.startsWith("gt.")) {
+      if (value === null || value === undefined || !(String(value) > expression.slice(3))) return false;
     } else if (expression.startsWith("lt.")) {
       if (value === null || value === undefined || !(String(value) < expression.slice(3))) return false;
     } else if (expression.startsWith("gte.")) {
@@ -512,8 +514,8 @@ test("читання попередньої сесії не рахується, 
 
 test("без перемикача перевірки немає: повідомлення йде, як раніше, і скриньку заради нього не читають", async () => {
   rows.wl_events = [];
-  contact("not_interested");
-  await store([OURS, THEIRS]);
+  contact("responded");
+  await store([OURS, { ...THEIRS, body: "Please stop messaging me" }]);
   const made = (await reply("Піде")).payload.reply;
   const before = await plan();
   const answer = await askAgent(made.id);
@@ -527,11 +529,11 @@ test("без перемикача перевірки немає: повідом�
 
 test("увімкнули в порталі: наступна відправка вже перевіряється; вимкнули: ні", async () => {
   rows.wl_events = [];
-  contact("not_interested");
-  await store([OURS, THEIRS]);
+  contact("responded");
+  await store([OURS, { ...THEIRS, body: "Please stop messaging me" }]);
   const made = (await reply("Чекає")).payload.reply;
   assert.equal((await ask("accounts/send-check", { accountId: "acc-1", enabled: true })).status, 200);
-  assert.match((await prepare(made.id)).reason, /людина відмовилась/);
+  assert.match((await prepare(made.id)).reason, /попросила більше їй не писати/);
   const next = await reply("Ще одна");
   assert.equal(next.status, 409, "у чергу теж не стає");
   await ask("accounts/send-check", { accountId: "acc-1", enabled: false });
@@ -540,4 +542,81 @@ test("увімкнули в порталі: наступна відправка 
   assert.equal((await ask("accounts/send-check", { accountId: "acc-1" })).status, 400);
   mayWriteAs = () => false;
   assert.equal((await ask("accounts/send-check", { accountId: "acc-1", enabled: true })).status, 403, "чужий акаунт не перемикають");
+});
+
+// ── Один стоп на всі канали (таск 37e029cb) ───────────────────────────────
+
+const moved = (status) => {
+  contact(status);
+  rows.contact_status_history = [{ id: "h-1", contact_id: "c-1", new_status: status, changed_at: new Date(Date.now() + 60_000).toISOString() }];
+};
+
+test("37e029cb: «Не ICP» і «Дзвінок» спиняють повідомлення в черзі так само, як «Не актуально»", async () => {
+  for (const [status, why] of [["not_icp", /не наш клієнт/], ["booked_call", /дзвінок/]]) {
+    rows.wl_events = [];
+    rows.activities = [];
+    contact("new");
+    accepted();
+    const asked = await sendFirst();
+    assert.equal(asked.status, 201, asked.payload.error);
+    const made = asked.payload.reply;
+    moved(status);
+    await stopped(made.id, why);
+    rows.wl_events = [];
+    assert.equal((await sendFirst()).status, 409, `${status}: вступне не стає в чергу`);
+
+    rows.wl_events = [];
+    rows.wl_outreach = [];
+    contact("responded");
+    await store([OURS, THEIRS]);
+    const answer = (await reply("Ось приклад")).payload.reply;
+    moved(status);
+    await stopped(answer.id, why);
+  }
+});
+
+test("37e029cb: дзвінок уже призначено, людина пише в живій розмові: відповідь іде", async () => {
+  contact("booked_call");
+  rows.contact_status_history = [{ id: "h-1", contact_id: "c-1", new_status: "booked_call", changed_at: "2026-09-01T10:00:00Z" }];
+  await store([OURS, THEIRS]);
+  const made = await reply("До зустрічі в четвер!");
+  assert.equal(made.status, 201);
+  assert.equal((await prepare(made.payload.reply.id)).allowed, true);
+});
+
+test("37e029cb: стоп зняли: повідомлення знову можна поставити, і воно йде", async () => {
+  contact("not_icp");
+  accepted();
+  assert.equal((await sendFirst()).status, 409);
+  contact("new");
+  const made = await sendFirst();
+  assert.equal(made.status, 201);
+  assert.equal((await prepare(made.payload.reply.id)).allowed, true);
+});
+
+test("37e029cb: перевірку перед відправкою вимкнено, а стоп за статусом CRM однаково діє; CRM мовчить: чекає", async () => {
+  switchCheck("acc-1", false);
+  for (const status of ["not_interested", "not_icp", "booked_call"]) {
+    rows.wl_events = rows.wl_events.filter((row) => row.type === "send_check.setting");
+    rows.activities = [];
+    contact("new");
+    accepted();
+    const first = (await sendFirst()).payload.reply;
+    moved(status);
+    const answer = await askAgent(first.id);
+    assert.equal(answer.allowed, false, status);
+    assert.match(answer.reason, NOT_NOW);
+    assert.equal((await sendFirst("Another hello")).status, 409, `${status}: у чергу не стає`);
+  }
+  rows.wl_events = rows.wl_events.filter((row) => row.type === "send_check.setting");
+  rows.wl_outreach = [];
+  contact("responded");
+  await store([OURS, THEIRS]);
+  const made = (await reply("Піде")).payload.reply;
+  refuse.contacts = { GET: 503 };
+  const held = await askAgent(made.id);
+  assert.equal(held.allowed, false);
+  assert.equal(held.reason, NOT_READ);
+  delete refuse.contacts;
+  assert.equal((await askAgent(made.id)).allowed, true, "прочиталось: іде, скриньку для цього не читали");
 });

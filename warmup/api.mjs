@@ -7,6 +7,7 @@ import { cachedAnswer, forgetAnswers } from "../state/answer-cache.mjs";
 import { LIVE_ACCOUNT_STATUSES, withAccountQuota } from "./store.mjs";
 import { applyResolved, profilesToResolve } from "./profile-resolve.mjs";
 import { connectCeiling, lastWarnings, requestHealth, weeklyAllowance, weeklyConnectAllowance, weeklyConnectCounts } from "./weekly.mjs";
+import { stopFor, stops } from "../triage/stops.mjs";
 import { anty, crm, CONTACT_ID_BATCH, IN_FOLDER, antyTeamId, crmError, leadById, queueTotal, today, withFolder } from "./db.mjs";
 import { RestError, likeLiteral } from "./rest.mjs";
 import {
@@ -46,7 +47,7 @@ import {
   FIRST_AUDIT_HIDDEN, FIRST_LIMIT, acceptedRow, dismissFirst, firstMarks, firstMessageBoard, firstThreadKey, saveDraft
 } from "./first-messages.mjs";
 import {
-  REPLY_LIMIT, cancelReply, cleanReply, markReplyFailed, markReplySent, prepareReply, queueReply, repliesOf, repliesToSend, sameText, sendStop, visibleReplies
+  REPLY_LIMIT, cancelReply, cleanReply, markReplyFailed, markReplySent, prepareReply, queueReply, repliesOf, repliesToSend, sameText, sendStop, statusStop, visibleReplies
 } from "./outbox.mjs";
 import { URGENT_POLL_SECONDS, activeLease, askInboxRefresh, decideNext, finishRun, leaseAccount, leaseMinutes, leaseOf, upkeepFor, viewsHeldBackFor } from "./scheduler.mjs";
 import {
@@ -270,8 +271,9 @@ function noteRuleFor(allowance) {
  */
 async function inviteView(row, events = []) {
   if (!row) return null;
-  const parked = row.status === WAITING_STATUS && (await waitingFacts([row])).parked.has(String(row.id));
-  return describeInvite(row, events, { checkedAt: await invitesLastCheckedAt(row.account_id), parked });
+  const facts = row.status === WAITING_STATUS ? await waitingFacts([row]) : null;
+  return describeInvite(row, events, { checkedAt: await invitesLastCheckedAt(row.account_id),
+    parked: Boolean(facts?.parked.has(String(row.id))), stopped: facts?.stopped.get(String(row.id)) ?? null });
 }
 
 /**
@@ -1447,11 +1449,11 @@ async function personBeforeSending(accountId, reply) {
 }
 
 /**
- * Людина, якій зараз підуть слова, такою, якою вона є цієї миті (таск cb090f7b): статус у CRM,
- * запрошення, що вона написала. Нічого не береться з кешу, і нічого не ковтається: не прочиталось,
- * то помилка йде далі, а `prepareReply` лишає повідомлення чекати.
+ * Статуси CRM тієї, кому зараз підуть слова: для спільного стопу (таск 37e029cb). Нічого не ковтається:
+ * не прочиталось, то помилка йде далі, а `prepareReply` лишає повідомлення чекати. `row` і `found`
+ * (запрошення, розмова) віддаються далі, щоб повна перевірка не читала їх удруге.
  */
-async function personNow(accountId, { kind, outreachId = null, threadKey = "", linkedin = null }) {
+async function statusNow(accountId, { kind, outreachId = null, threadKey = "", linkedin = null, queuedAt = null }) {
   const statusesOf = async (ids, slug) => {
     const known = [...new Set(ids.filter(Boolean).map(String))];
     let found = known.length ? await crm.from("contacts").select("id,lead_status").in("id", known).rows() : [];
@@ -1467,6 +1469,30 @@ async function personNow(accountId, { kind, outreachId = null, threadKey = "", l
     const row = await anty.from("wl_outreach").select("id,status,crm_contact_id,person_name,person_linkedin").eq("id", String(outreachId)).maybeSingle();
     const { ids, statuses } = await statusesOf([row?.crm_contact_id], row?.person_linkedin || linkedin);
     const contactId = ids[0] || (row?.crm_contact_id ? String(row.crm_contact_id) : null);
+    // Та сама людина в CRM буває двічі: стоп на другому записі теж стоп.
+    statuses.push((await stops({ maxAgeMs: 0 }))({ id: contactId, linkedin: row?.person_linkedin || linkedin }));
+    return { statuses, row, contactId };
+  }
+
+  const found = await readThread({ accountId, threadKey });
+  if (!found) return { statuses: [], found: null };
+  const approach = (await outreachFor([found.thread])).get(threadKeyOf(found.thread));
+  const { ids, statuses } = await statusesOf([approach?.crmContactId, found.thread.crmContactId], found.thread.participant?.slug);
+  // Дзвінок призначили вже після того, як відповідь стала в чергу.
+  const bookedSince = queuedAt && statuses.includes("booked_call")
+    ? (await crm.from("contact_status_history").select("id").eq("new_status", "booked_call").in("contact_id", ids).gt("changed_at", queuedAt).limit(1).rows()).length > 0
+    : false;
+  return { statuses, bookedSince, found };
+}
+
+/**
+ * Людина, якій зараз підуть слова, такою, якою вона є цієї миті (таск cb090f7b): статус у CRM,
+ * запрошення, що вона написала. Нічого не береться з кешу, і нічого не ковтається.
+ */
+async function personNow(accountId, target) {
+  const { kind, threadKey = "" } = target;
+  if (kind === "first") {
+    const { statuses, row, contactId } = await statusNow(accountId, target);
     const [said, history] = await Promise.all([
       row ? messagesForContact({ accountId, crmContactId: contactId, personName: null, personLinkedin: row.person_linkedin }) : [],
       contactId ? crm.from("activities").select("id").eq("type", "linkedin").eq("direction", "incoming").eq("contact_id", contactId).limit(1).rows() : []
@@ -1474,16 +1500,15 @@ async function personNow(accountId, { kind, outreachId = null, threadKey = "", l
     return { statuses, outreachStatus: row?.status ?? null, wrote: history.length > 0 || said.some((message) => message.direction === "in") };
   }
 
-  const [found, events] = await Promise.all([
-    readThread({ accountId, threadKey }),
+  const [{ statuses, bookedSince, found }, events] = await Promise.all([
+    statusNow(accountId, target),
     readAllRows(() => anty.from("wl_events").select("id,type,meta,created_at").in("type", MESSAGE_TYPES)
       .eq("account_id", accountId).eq("meta->>threadKey", threadKey).order("created_at", { ascending: false }).order("id", { ascending: false }))
   ]);
   if (!found) throw new Error("the conversation is not there");
-  const approach = (await outreachFor([found.thread])).get(threadKeyOf(found.thread));
-  const { statuses } = await statusesOf([approach?.crmContactId, found.thread.crmContactId], found.thread.participant?.slug);
   return {
     statuses,
+    bookedSince,
     messages: found.messages,
     stored: events.filter((event) => !isServiceCard(event.meta?.body, event.meta?.participant)).map((event) => ({
       direction: event.type === MESSAGE_IN ? "in" : "out", storedAt: event.created_at,
@@ -1495,7 +1520,7 @@ async function personNow(accountId, { kind, outreachId = null, threadKey = "", l
 /** Чи є причина не писати вже тепер, коли людина тисне «Надіслати». Не прочиталось: у чергу можна, перед відправкою спитають знову. */
 async function stopNow(accountId, target) {
   try {
-    if (!await sendCheckOn(accountId)) return null;
+    if (!await sendCheckOn(accountId)) return statusStop(target, await statusNow(accountId, target));
     return sendStop(target, await personNow(accountId, target));
   } catch (error) {
     console.error(`[outbox] ${accountId}: the person could not be checked before queueing — ${error.message}`);
@@ -3015,7 +3040,8 @@ export async function handleWarmupApi({ request, response, url, sendJson, readJs
           campaignName: fed.get(String(row.id))?.campaignName ?? null,
           // A block page on this request: parked — the agent is not handed it
           // again until a person moves it to another account or cancels it.
-          parked: facts.parked.has(String(row.id))
+          parked: facts.parked.has(String(row.id)),
+          stopped: facts.stopped.get(String(row.id)) ?? null
         })),
         autoFeed
       });
@@ -3272,6 +3298,9 @@ export async function handleWarmupApi({ request, response, url, sendJson, readJs
       }
       if (!lead) return fail(response, sendJson, 404, "Цього контакту вже немає в CRM");
       if (!lead.linkedin) return fail(response, sendJson, 400, "У цього контакту немає LinkedIn — нема куди слати запит");
+      // Стоп у CRM (таск 37e029cb): тут, у пачці нижче і в «/leads/take».
+      const stop = await stopFor(lead);
+      if (stop) return fail(response, sendJson, 409, `Запит у друзі ${stop}`);
 
       let row;
       try {
@@ -3333,6 +3362,8 @@ export async function handleWarmupApi({ request, response, url, sendJson, readJs
         if (!lead) { result.gone.push(id); continue; }
         if (!lead.linkedin) { result.noLinkedin.push(id); continue; }
         if (await outreachForContact(lead.id).catch(() => null)) { result.already.push(id); continue; }
+        const stop = await stopFor(lead);
+        if (stop) { result.failed.push({ id, error: stop }); continue; }
         try {
           await requestInvite({ account, lead, note: "", requestedBy: request.auth?.profile?.email || "" });
           result.queued.push(id);
@@ -3475,6 +3506,9 @@ export async function handleWarmupApi({ request, response, url, sendJson, readJs
         return fail(response, sendJson, 502, crmError(error));
       }
       if (!lead) return fail(response, sendJson, 404, "Цього контакту вже немає в CRM");
+
+      const stop = await stopFor(lead);
+      if (stop) return fail(response, sendJson, 409, `Запит у друзі ${stop}`);
 
       const allowance = await checkQuota(account, run, "connect");
       if (!allowance.ok) return refusal(response, sendJson, allowance);
@@ -4612,10 +4646,11 @@ export async function handleWarmupApi({ request, response, url, sendJson, readJs
         const run = await activeRun(account.id);
         // Not the warning pause: replies go out during it (власник 23.10).
         const stopAll = !run || account.health !== "ok" || account.status === "excluded";
+        const check = !stopAll && await sendCheckOn(account.id);
         const prepared = stopAll
           ? { allowed: false, reply: null, reason: "stopped" }
           : await prepareReply(account.id, replyId, {
-            todayIso: today(), check: await sendCheckOn(account.id), readPerson: (reply) => personBeforeSending(account.id, reply)
+            todayIso: today(), check, readPerson: (reply) => (check ? personBeforeSending(account.id, reply) : statusNow(account.id, reply))
           });
         sendJson(response, 200, {
           success: true, allowed: prepared.allowed, reason: prepared.reason, stopAll,

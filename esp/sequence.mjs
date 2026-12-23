@@ -99,6 +99,7 @@ function advance(enrollment, campaign, { messageId, threadId, subject, reference
     // one company today» counts.
     ...(enrollment.step === 0 ? { firstSentAt: at } : {}),
     step: next,
+    ...(enrollment.crmStop ? { crmStop: null } : {}),
     status: done ? "done" : "active",
     lastSent: { messageId, threadId: threadId || null, subject, references: references || [], at },
     nextDueDate: done ? null : addWorkingDays(today, campaign.steps[next].delayDays),
@@ -193,7 +194,7 @@ export async function runTick({ now = new Date(), dryRun = false, ...deps }) {
       // a recipient not on Google, no source. A reason that will not change
       // stops this person's chain; one that a re-check fixes waits, marked once.
       if (filterCtx) {
-        const check = await deps.filters.check(enrollment.lead || { email: enrollment.email }, { ...filterCtx, step: enrollment.step, now });
+        const check = await deps.filters.check(enrollment.lead || { email: enrollment.email }, { ...filterCtx, crmStop: null, step: enrollment.step, now });
         if (!check.ok) {
           if (check.permanent) {
             if (!dryRun) {
@@ -274,6 +275,15 @@ export async function runTick({ now = new Date(), dryRun = false, ...deps }) {
         summary.uncertain += 1;
         continue;
       }
+
+      // Стоп у CRM (таск 37e029cb), в останню мить перед листом, бо статус міг змінитись, поки людина чекала.
+      // Людина лишається в кампанії: статус знімуть, і ланцюжок піде далі.
+      const stop = deps.filters?.crmStop ? await deps.filters.crmStop({ email: enrollment.email }) : null;
+      if ((stop?.reason || null) !== (enrollment.crmStop || null) && !dryRun) {
+        await deps.campaigns.saveEnrollment({ ...enrollment, crmStop: stop?.reason || null });
+        if (stop) await deps.journal.recordAboutContact("contact.skipped", enrollment.email, { reason: stop.reason, detail: stop.detail, campaignId: campaign.id, step: enrollment.step }).catch(() => {});
+      }
+      if (stop) { skip(stop.reason); continue; }
 
       const template = deps.templates.get(campaign.steps[enrollment.step].templateId);
       const letter = template && composeLetter({

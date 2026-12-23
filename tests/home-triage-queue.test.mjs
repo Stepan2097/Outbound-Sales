@@ -3,7 +3,9 @@ import { createServer } from "node:http";
 import test from "node:test";
 
 import { noteWrite } from "../state/answer-cache.mjs";
+import { crmStopOf } from "../esp/filters.mjs";
 import { nextContact } from "../triage/queue.mjs";
+import { STOP_UNREAD, forgetStops, stopFor } from "../triage/stops.mjs";
 import { ageTriageKept, crmSides, forgetTriageKept } from "../warmup/first-messages.mjs";
 
 /**
@@ -22,6 +24,7 @@ const flying = {};
 const slow = {};
 // Запити, що несуть одну з цих людей: читання, яке минулий тест лишив за спиною, сюди не рахується.
 let watched = null;
+let refuseContacts = false;
 let stub;
 let previous;
 
@@ -67,6 +70,11 @@ test.before(async () => {
     if (inbox) hits.inbox = (hits.inbox || 0) + 1;
     flying[table] = (flying[table] || 0) + 1;
     peak[table] = Math.max(peak[table] || 0, flying[table]);
+    if (refuseContacts && table === "contacts" && (params.get("lead_status") || "").startsWith("in.")) {
+      flying[table] -= 1;
+      response.writeHead(503, { "Content-Type": "application/json" });
+      return response.end(JSON.stringify({ message: "the CRM is not answering" }));
+    }
     let found = (rows[table] || []).filter((row) => matches(row, params));
     const order = params.get("order");
     if (order) {
@@ -97,6 +105,8 @@ test.after(async () => {
 });
 
 test.beforeEach(() => {
+  forgetStops();
+  refuseContacts = false;
   for (const tally of [hits, peak, flying, slow]) for (const key of Object.keys(tally)) delete tally[key];
   rows.activities = [];
   const contact = (n, extra = {}) => ({ id: id(n), folder_id: FOLDER, name: `Person ${n}`, company: "Acme", created_at: `2026-01-0${n}T00:00:00Z`, ...extra });
@@ -321,4 +331,55 @@ test("історію CRM про 130 прийнятих питаємо трьом
   assert.deepEqual(sides.get(contacts[0]), { ours: false, theirs: false }, "рядок запиту на контакт повідомленням не є");
   assert.deepEqual(sides.get(contacts[60]), { ours: true, theirs: false });
   assert.deepEqual(sides.get(contacts[129]), { ours: false, theirs: true });
+});
+
+// ── Один стоп на всі канали (таск 37e029cb) ───────────────────────────────
+
+const STOPPED = ["not_interested", "not_icp", "booked_call"];
+const mark = (n, status) => {
+  rows.contacts = rows.contacts.map((row) => (row.id === id(n) ? { ...row, lead_status: status } : row));
+  noteWrite("contacts");
+  forgetStops();
+};
+
+test("37e029cb: людини під стопом немає в «Нових» ні серед друзів, ні в папці; зняли стоп, вона знову є", async () => {
+  for (const status of STOPPED) {
+    mark(2, status);
+    mark(1, status);
+    const seen = [];
+    for (let at = 0; at < 6; at += 1) {
+      const answer = await ask(seen);
+      if (!answer.contact) break;
+      seen.push(answer.contact.id);
+    }
+    assert.deepEqual(seen, [id(6)], `${status}: лишилась тільки людина без стопу`);
+    mark(2, "new");
+    mark(1, "new");
+    assert.equal((await ask()).contact.id, id(2), `${status} знято: друг знову перший`);
+    assert.equal((await ask([id(2)])).contact.id, id(1));
+  }
+});
+
+test("37e029cb: стоп на другому записі тієї самої людини теж стоп", async () => {
+  rows.contacts.push({ id: id(9), folder_id: "other", name: "Person 2 again", linkedin: "https://linkedin.com/in/Friend-Two/", lead_status: "not_interested", created_at: "2026-01-09T00:00:00Z" });
+  noteWrite("contacts");
+  assert.equal((await ask()).contact.id, id(1));
+});
+
+test("37e029cb: статуси не прочитались: помилка, а не людина без перевірки", async () => {
+  refuseContacts = true;
+  await assert.rejects(ask());
+  assert.equal(await stopFor({ id: id(1) }), STOP_UNREAD);
+  assert.equal((await crmStopOf({ email: "one@acme.com" })).reason, "crm_unread");
+});
+
+test("37e029cb: пошта впізнає людину за будь-якою її адресою в CRM", async () => {
+  rows.contacts.push({ id: id(8), folder_id: FOLDER, name: "Person 8", email: "Eight@Acme.com", lead_status: "not_icp",
+    emails: [{ email: "eight@home.example" }], created_at: "2026-01-08T00:00:00Z" });
+  for (const email of ["eight@acme.com", "eight@home.example"]) {
+    const stop = await crmStopOf({ email });
+    assert.equal(stop.reason, "crm_not_icp", email);
+    assert.match(stop.detail, /не наш клієнт/);
+  }
+  assert.equal(await crmStopOf({ email: "three@acme.com" }), null);
 });
