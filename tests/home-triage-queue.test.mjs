@@ -283,16 +283,15 @@ test("рішення продавця скинуло кеш відповідей
     assert.equal(hits.inbox, first.inbox, "розмови не перечитано");
     assert.equal(hits.activities, first.activities, "історію CRM не перепитано");
 
-    // Минуло дві хвилини, розмови й CRM відповідають по 700 мс: картка на них не чекає, оновлення йде за спиною.
+    // Минуло дві хвилини, розмови й CRM відповідають по 3 с: картка на них не чекає, оновлення йде за спиною.
+    // Час не міряємо: на завантаженому сервері 760 мс замість 500 зупинили викатку ca2dbb9. Доказ: картка є, а повільні відповіді ще в дорозі.
     ageTriageKept(2 * 60_000);
-    slow.inbox = 700;
-    slow.activities = 700;
+    slow.inbox = 3000;
+    slow.activities = 3000;
     noteWrite();
-    const started = Date.now();
     assert.equal((await ask()).contact.id, id(2));
-    const waited = Date.now() - started;
-    assert.ok(waited < 500, `картка не чекає на повільні розмови й CRM: ${waited} мс`);
-    for (let spent = 0; spent < 5000 && !(hits.inbox > first.inbox && hits.activities >= first.activities + 6); spent += 50) await pause(50);
+    assert.ok(flying.wl_events > 0 && flying.activities > 0, `картка не чекає на повільні розмови й CRM, ще в дорозі: ${JSON.stringify(flying)}`);
+    for (let spent = 0; spent < 10_000 && !(hits.inbox > first.inbox && hits.activities >= first.activities + 6); spent += 50) await pause(50);
     assert.ok(hits.inbox > first.inbox, "розмови оновлено за спиною");
     assert.ok(hits.activities >= first.activities + 6, "історію CRM оновлено за спиною");
     while (Object.values(flying).some((count) => count > 0)) await pause(50);
