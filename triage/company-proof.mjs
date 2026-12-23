@@ -43,6 +43,13 @@ export function currentRoles(experience) {
   }));
 }
 
+/** Поточна робота, записана в CRM при перевірці списку (custom_fields.linkedin_person_role): посада, компанія, сторінка. */
+export function savedRoles(contact = {}) {
+  const role = contact?.custom_fields?.linkedin_person_role;
+  if (!role || typeof role !== "object" || !role.company) return [];
+  return [{ title: String(role.title || "").slice(0, 160), company: String(role.company).slice(0, 160), page: String(role.page || "").slice(0, 300), since: "" }];
+}
+
 /**
  * Чи працює людина зараз саме в компанії з CRM, і за чим упізнавати цю компанію.
  * Сайт із CRM береться лише тоді, коли сторінка LinkedIn з того самого рядка CRM збіглась із профілем

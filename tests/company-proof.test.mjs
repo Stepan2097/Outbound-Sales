@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { postsToSignals } from "../triage/account-signals.mjs";
-import { companyProof, currentRoles, ownCompanyResearch, ownCompanySignals, ownPersonPosts, pageNamesCompany } from "../triage/company-proof.mjs";
+import { companyProof, currentRoles, ownCompanyResearch, ownCompanySignals, ownPersonPosts, pageNamesCompany, savedRoles } from "../triage/company-proof.mjs";
 import { loadPitchBook, publicPitchBook } from "../knowledge/pitch.mjs";
 import { ROLE_QUESTIONS, frameData, frameForPrompt, roleQuestion } from "../triage/frames.mjs";
 
@@ -28,6 +28,13 @@ test("компанію підтверджує сторінка з профілю
 test("однойменна компанія: сторінка в CRM чужа, тож беремо сторінку з профілю і не віримо сайту з CRM", () => {
   const proof = companyProof({ contact: { ...contact, email: "" }, roles: [{ company: "Orbita Ltd", page: "https://www.linkedin.com/company/orbita-studio" }] });
   assert.deepEqual([proof.ok, proof.page, proof.domain], [true, "orbita-studio", ""]);
+});
+
+test("профіль не прочитався: діє робота, записана в CRM при перевірці", () => {
+  const role = { title: "Founder", company: "Orbita", page: "https://www.linkedin.com/company/orbita-agency", at: "2026-12-23" };
+  assert.equal(companyProof({ contact, roles: savedRoles({ custom_fields: { linkedin_person_role: role } }) }).page, "orbita-agency");
+  assert.deepEqual(savedRoles({ custom_fields: null }), []);
+  assert.deepEqual(savedRoles({ custom_fields: { linkedin_person_role: "x" } }), []);
 });
 
 test("сигнал лишається лише про компанію ліда", async () => {

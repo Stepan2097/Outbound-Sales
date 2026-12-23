@@ -24,7 +24,7 @@ import { walkAhead } from "./triage/ahead.mjs";
 import { AUTO_TACTIC, tacticData, tacticForPrompt, tacticLabel, tacticOptions } from "./triage/tactics.mjs";
 import { FRAMES, checkedFrame, frameData, frameForPrompt, frameLabel, frameOptions, usesFrames } from "./triage/frames.mjs";
 import { ENRICH_STEPS, FIXED_STEPS, currentLead, emptySpend, normalizeEnrichSettings, normalizeSpend, overLimit, recordSpend, spendView, stepOn, withLead, withStep } from "./triage/lead-spend.mjs";
-import { companyProof, currentRoles, linkedinSlug, ownCompanyResearch, ownCompanySignals, ownPersonPosts } from "./triage/company-proof.mjs";
+import { companyProof, currentRoles, linkedinSlug, ownCompanyResearch, ownCompanySignals, ownPersonPosts, savedRoles } from "./triage/company-proof.mjs";
 import { emptyLedger, frameSendEntry, frameTable, normalizeLedger, recordFrameSend } from "./triage/frame-ledger.mjs";
 import { LINKEDIN_POSTS_ACTOR, SIGNAL_MODEL, SIGNAL_WINDOW_DAYS, collectSignals, postsToSignals, productKind } from "./triage/account-signals.mjs";
 import { GOOD_REPLY_LABELS, coldReplyTelegram, coldReplyText, digestDue, digestText, freshReplies, leadgenTelegram, replyText, troubleText } from "./triage/leadgen-notify.mjs";
@@ -4337,6 +4337,8 @@ async function personProfileFor(prospect, contact) {
     const actor = normalizeApifyActorId(process.env.APIFY_LINKEDIN_PROFILE_ACTOR_ID || state.integrations.apify.actorIds.linkedinProfile || DEFAULT_LINKEDIN_PROFILE_ACTOR);
     const rows = await runApifyActor(actor, linkedinReadInput(url), 0.2, { timeoutMs: 90_000 });
     const row = rows[0] || {};
+    // Відмова актора (вичерпаний безплатний ліміт) приходить рядком без імені: порожнім профілем її не зберігаємо.
+    if (!row.firstName) throw new Error(cleanText(row.error || "порожня відповідь").slice(0, 160));
     const text = (value) => cleanText(typeof value === "object" && value ? value.text || value.name || "" : value || "");
     const job = (Array.isArray(row.experience) ? row.experience : [])[0] || {};
     const profile = {
@@ -4364,13 +4366,12 @@ async function personProfileFor(prospect, contact) {
 
 /**
  * Чи компанія з CRM справді та, де людина працює зараз (таск cc376580, лише картки з фреймами): за профілем
- * LinkedIn. Її підтверджену сторінку й читаємо, а не знайдену за назвою. Профіль без поточних робіт, збережений
- * раніше, перечитуємо раз.
+ * LinkedIn. Її підтверджену сторінку й читаємо, а не знайдену за назвою. Профіль не прочитався: беремо
+ * поточну роботу, записану в CRM при перевірці списку.
  */
 async function companyProofFor(prospect, contact, { productId = "" } = {}) {
-  if (prospect.personProfile && !prospect.personProfile.roles) prospect.personProfile = null;
   const profile = stepOn(state.enrichSettings, "profile", productId) ? await withStep("profile", () => personProfileFor(prospect, contact)) : prospect.personProfile;
-  const proof = companyProof({ contact, roles: profile?.roles || [] });
+  const proof = companyProof({ contact, roles: profile?.roles?.length ? profile.roles : savedRoles(contact) });
   prospect.provenCompanyPage = proof.page ? `https://www.linkedin.com/company/${proof.page}` : "";
   return proof;
 }
