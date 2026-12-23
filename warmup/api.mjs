@@ -38,7 +38,7 @@ import {
   describeTargeting, folderNameOf, forecastFor, listFolders, normalizeFilters
 } from "./targeting.mjs";
 import {
-  AUDIT_HIDDEN_TYPES, MAX_THREADS_PER_RUN, adoptWaitingThreads, lastSyncedAt, lastSyncedByAccount, listThreads, markRead, markSynced, normalizeThreadInput,
+  AUDIT_HIDDEN_TYPES, MAX_THREADS_PER_RUN, MESSAGE_IN, MESSAGE_TYPES, contactBySlug, isServiceCard, adoptWaitingThreads, lastSyncedAt, lastSyncedByAccount, listThreads, markRead, markSynced, normalizeThreadInput,
   messagesForContact, outreachFor, readAllRows, readThread, retryCrmCopies, storeThread, summarizeAccounts, syncSummary,
   syncedTodayAccounts, threadKeyOf, unreadCount
 } from "./inbox.mjs";
@@ -46,7 +46,7 @@ import {
   FIRST_AUDIT_HIDDEN, FIRST_LIMIT, acceptedRow, dismissFirst, firstMarks, firstMessageBoard, firstThreadKey, saveDraft
 } from "./first-messages.mjs";
 import {
-  REPLY_LIMIT, cancelReply, cleanReply, markReplyFailed, markReplySent, prepareReply, queueReply, repliesOf, repliesToSend, sameText, visibleReplies
+  REPLY_LIMIT, cancelReply, cleanReply, markReplyFailed, markReplySent, prepareReply, queueReply, repliesOf, repliesToSend, sameText, sendStop, visibleReplies
 } from "./outbox.mjs";
 import { URGENT_POLL_SECONDS, activeLease, askInboxRefresh, decideNext, finishRun, leaseAccount, leaseOf, upkeepFor, viewsHeldBackFor } from "./scheduler.mjs";
 import {
@@ -1396,6 +1396,62 @@ async function replyDoor(account) {
   return { open: true, reason: null };
 }
 
+/**
+ * Людина, якій зараз підуть слова, такою, якою вона є цієї миті (таск cb090f7b): статус у CRM,
+ * запрошення, що вона написала. Нічого не береться з кешу, і нічого не ковтається: не прочиталось,
+ * то помилка йде далі, а `prepareReply` лишає повідомлення чекати.
+ */
+async function personNow(accountId, { kind, outreachId = null, threadKey = "", linkedin = null }) {
+  const statusesOf = async (ids, slug) => {
+    const known = [...new Set(ids.filter(Boolean).map(String))];
+    let found = known.length ? await crm.from("contacts").select("id,lead_status").in("id", known).rows() : [];
+    // Контакту немає чи його злито з іншим: та сама людина за посиланням на профіль.
+    if (!found.length && slug) {
+      const same = await contactBySlug(slug);
+      if (same) found = await crm.from("contacts").select("id,lead_status").in("id", [String(same)]).rows();
+    }
+    return { ids: found.map((row) => String(row.id)), statuses: found.map((row) => row.lead_status) };
+  };
+
+  if (kind === "first") {
+    const row = await anty.from("wl_outreach").select("id,status,crm_contact_id,person_name,person_linkedin").eq("id", String(outreachId)).maybeSingle();
+    const { ids, statuses } = await statusesOf([row?.crm_contact_id], row?.person_linkedin || linkedin);
+    const contactId = ids[0] || (row?.crm_contact_id ? String(row.crm_contact_id) : null);
+    const [said, history] = await Promise.all([
+      row ? messagesForContact({ accountId, crmContactId: contactId, personName: null, personLinkedin: row.person_linkedin }) : [],
+      contactId ? crm.from("activities").select("id").eq("type", "linkedin").eq("direction", "incoming").eq("contact_id", contactId).limit(1).rows() : []
+    ]);
+    return { statuses, outreachStatus: row?.status ?? null, wrote: history.length > 0 || said.some((message) => message.direction === "in") };
+  }
+
+  const [found, events] = await Promise.all([
+    readThread({ accountId, threadKey }),
+    readAllRows(() => anty.from("wl_events").select("id,type,meta,created_at").in("type", MESSAGE_TYPES)
+      .eq("account_id", accountId).eq("meta->>threadKey", threadKey).order("created_at", { ascending: false }).order("id", { ascending: false }))
+  ]);
+  if (!found) throw new Error("the conversation is not there");
+  const approach = (await outreachFor([found.thread])).get(threadKeyOf(found.thread));
+  const { statuses } = await statusesOf([approach?.crmContactId, found.thread.crmContactId], found.thread.participant?.slug);
+  return {
+    statuses,
+    messages: found.messages,
+    stored: events.filter((event) => !isServiceCard(event.meta?.body, event.meta?.participant)).map((event) => ({
+      direction: event.type === MESSAGE_IN ? "in" : "out", storedAt: event.created_at,
+      sentAt: event.meta?.sentAt || event.created_at, sentAtReal: event.meta?.sentAtIso === true || event.meta?.sentAtGiven === true
+    }))
+  };
+}
+
+/** Чи є причина не писати вже тепер, коли людина тисне «Надіслати». Не прочиталось: у чергу можна, перед відправкою спитають знову. */
+async function stopNow(accountId, target) {
+  try {
+    return sendStop(target, await personNow(accountId, target));
+  } catch (error) {
+    console.error(`[outbox] ${accountId}: the person could not be checked before queueing — ${error.message}`);
+    return null;
+  }
+}
+
 /** What the plan hands the agent: the replies it sends this session, in the shape it reads them. */
 async function outboxPlan(accountId) {
   const work = await repliesToSend(accountId, { todayIso: today() });
@@ -1776,6 +1832,9 @@ export async function handleWarmupApi({ request, response, url, sendJson, readJs
       if (!door.open) return fail(response, sendJson, 409, door.reason);
       const text = String(body.text ?? "");
       if (text.trim().length > FIRST_LIMIT) return fail(response, sendJson, 400, `Задовге: ${text.trim().length} з ${FIRST_LIMIT} символів.`);
+
+      const stop = await stopNow(account.id, { kind: "first", outreachId: String(row.id), linkedin: row.person_linkedin });
+      if (stop) return fail(response, sendJson, 409, stop);
 
       return await withAccountQuota(account.id, async () => {
         const already = (await repliesOf(account.id)).find((reply) =>
@@ -3542,7 +3601,10 @@ export async function handleWarmupApi({ request, response, url, sendJson, readJs
         account ? repliesOf(account.id) : [],
         door.open && account ? replyGoesOut(account) : null
       ]);
-      const own = queue.filter((reply) => reply.threadKey === threadKey);
+      // Перше повідомлення, яке не пішло, бо людина написала сама, видно тут: розмова вже є, а свого треду в нього не було.
+      const personSlug = linkedinSlug(found.thread.participant?.slug);
+      const own = queue.filter((reply) => reply.threadKey === threadKey
+        || (reply.kind === "first" && reply.state === "failed" && personSlug && linkedinSlug(reply.linkedin) === personSlug));
       const allowance = account && door.open ? await repliesToSend(account.id, { todayIso: today() }) : null;
       // Our own message whose minute LinkedIn did not print (it shows only «8 жовт.»
       // for older ones): sent from here, so we know when the account sent it
@@ -3610,6 +3672,9 @@ export async function handleWarmupApi({ request, response, url, sendJson, readJs
       if (!isFollowUp && !found.messages.some((message) => message.direction === "in")) {
         return fail(response, sendJson, 409, "Тут ще ніхто не відповів — це не відповідь, а перше повідомлення, і воно йде через «Прогрів».");
       }
+
+      const stop = await stopNow(accountId, { kind: "reply", threadKey });
+      if (stop) return fail(response, sendJson, 409, stop);
 
       return await withAccountQuota(account.id, async () => {
         const queued = await queueReply({
@@ -4481,7 +4546,7 @@ export async function handleWarmupApi({ request, response, url, sendJson, readJs
         const stopAll = !run || account.health !== "ok" || account.status === "excluded";
         const prepared = stopAll
           ? { allowed: false, reply: null, reason: "stopped" }
-          : await prepareReply(account.id, replyId, { todayIso: today() });
+          : await prepareReply(account.id, replyId, { todayIso: today(), readPerson: (reply) => personNow(account.id, reply) });
         sendJson(response, 200, {
           success: true, allowed: prepared.allowed, reason: prepared.reason, stopAll,
           reply: prepared.allowed ? {

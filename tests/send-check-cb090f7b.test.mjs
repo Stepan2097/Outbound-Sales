@@ -1,0 +1,413 @@
+import assert from "node:assert/strict";
+import { createServer } from "node:http";
+import test from "node:test";
+
+import { handleWarmupApi } from "../warmup/api.mjs";
+import { forgetAdoptionFolder } from "../warmup/people.mjs";
+import { HOLD_RETRY_MS, NOT_READ, asksToStop, prepareReply, sendStop } from "../warmup/outbox.mjs";
+import { DEFAULT_STRATEGY } from "../warmup/strategy.mjs";
+import { replyDraftStore } from "../warmup/reply-drafts.mjs";
+
+/**
+ * Перед самою відправкою людину перевіряють ще раз (таск cb090f7b, Д12 аудиту 22.12): відмовилась чи
+ * написала сама, поки повідомлення чекало, то воно не йде. Ті самі маршрути, що їх кличуть сторінка й
+ * агент, над заглушкою обох баз; люди вигадані, назовні нічого не йде.
+ */
+
+// Хто може писати від імені акаунта (таск 12e044b4): сервер передає це завжди, тест за потреби.
+let mayWriteAs = null;
+const rows = {};
+const refuse = {};
+// How many requests the stub was asked, as `METHOD table`.
+const hits = {};
+let stub;
+let previousEnv;
+let nextId = 0;
+// Чернетки (02.12): той самий стан, що на сервері, але в пам'яті тесту.
+let draftState = {};
+const replyDrafts = replyDraftStore({ read: () => draftState, write: async (value) => { draftState = value; } });
+
+function columnValue(row, column) {
+  if (!column.includes("->>")) return row[column];
+  const [outer, key] = column.split("->>");
+  const holder = row[outer];
+  const value = holder && typeof holder === "object" ? holder[key] : undefined;
+  return value === null || value === undefined ? value : String(value);
+}
+
+function ilike(value, pattern) {
+  if (value === null || value === undefined) return false;
+  const like = pattern.replaceAll("*", "%");
+  const literal = (char) => char.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&");
+  let source = "";
+  for (let at = 0; at < like.length; at += 1) {
+    const char = like[at];
+    if (char === "\\" && at + 1 < like.length) source += literal(like[++at]);
+    else if (char === "%") source += ".*";
+    else if (char === "_") source += ".";
+    else source += literal(char);
+  }
+  return new RegExp(`^${source}$`, "is").test(String(value));
+}
+
+function listValues(list) {
+  const values = [];
+  let at = 1;
+  while (at < list.length) {
+    let value = "";
+    if (list[at] === "\"") {
+      at += 1;
+      while (at < list.length && list[at] !== "\"") {
+        if (list[at] === "\\") at += 1;
+        value += list[at];
+        at += 1;
+      }
+      at += 1;
+    } else {
+      while (at < list.length && list[at] !== "," && list[at] !== ")") value += list[at++];
+    }
+    values.push(value);
+    if (list[at] === ")") break;
+    at += 1;
+  }
+  return values;
+}
+
+function matches(row, params) {
+  for (const [column, expression] of params.entries()) {
+    if (["select", "limit", "offset", "order"].includes(column)) continue;
+    const value = columnValue(row, column);
+    if (expression === "is.null") {
+      if (value !== null && value !== undefined) return false;
+    } else if (expression === "not.is.null") {
+      if (value === null || value === undefined) return false;
+    } else if (expression.startsWith("eq.")) {
+      if (String(value) !== expression.slice(3)) return false;
+    } else if (expression.startsWith("neq.")) {
+      if (String(value) === expression.slice(4)) return false;
+    } else if (expression.startsWith("ilike.")) {
+      if (!ilike(value, expression.slice(6))) return false;
+    } else if (expression.startsWith("not.in.(")) {
+      if (listValues(expression.slice(7)).includes(String(value))) return false;
+    } else if (expression.startsWith("in.(")) {
+      if (!listValues(expression.slice(3)).includes(String(value))) return false;
+    } else if (expression.startsWith("lt.")) {
+      if (value === null || value === undefined || !(String(value) < expression.slice(3))) return false;
+    } else if (expression.startsWith("gte.")) {
+      if (value === null || value === undefined || !(String(value) >= expression.slice(4))) return false;
+    }
+  }
+  return true;
+}
+
+function ordered(found, params) {
+  const terms = (params.get("order") || "").split(",").filter(Boolean).map((term) => {
+    const [column, direction] = term.split(".");
+    return { column, sign: direction === "desc" ? -1 : 1 };
+  });
+  const sorted = found.slice().sort((left, right) => {
+    for (const { column, sign } of terms) {
+      const a = String(left[column] ?? "");
+      const b = String(right[column] ?? "");
+      if (a !== b) return a < b ? -sign : sign;
+    }
+    return 0;
+  });
+  const offset = Number(params.get("offset")) || 0;
+  const limit = params.has("limit") ? Number(params.get("limit")) : Infinity;
+  return sorted.slice(offset, offset + limit);
+}
+
+async function call({ method, path, body = null }) {
+  let captured = null;
+  await handleWarmupApi({
+    request: { method, headers: {}, auth: { profile: { email: "seller@example.com" } } },
+    response: {},
+    url: new URL(`http://127.0.0.1${path}`),
+    sendJson: (_response, status, payload) => { captured = { status, payload }; },
+    readJson: async () => body,
+    campaigns: { read: () => [], readTargeting: () => null, write: async () => {}, products: () => [] },
+    replyDrafts,
+    mayWriteAs
+  });
+  return captured;
+}
+
+test.before(async () => {
+  stub = createServer((request, response) => {
+    const [route, query] = request.url.split("?");
+    const table = route.replace("/rest/v1/", "");
+    const params = new URLSearchParams(query || "");
+    const found = (rows[table] ?? []).filter((row) => matches(row, params));
+
+    hits[`${request.method} ${table}`] = (hits[`${request.method} ${table}`] || 0) + 1;
+    const refused = refuse[table]?.[request.method];
+    const answer = (payload, status = 200) => {
+      response.writeHead(status, { "Content-Type": "application/json" });
+      response.end(JSON.stringify(payload));
+    };
+    if (refused) {
+      request.resume();
+      return answer({ message: "the CRM is not answering", code: "57014" }, refused);
+    }
+    if (request.method === "GET") return answer(ordered(found, params).slice(0, 1000));
+
+    let payload = "";
+    request.on("data", (chunk) => { payload += chunk; });
+    request.on("end", () => {
+      const sent = payload ? JSON.parse(payload) : null;
+      if (request.method === "POST") {
+        const at = new Date(Date.now() + ++nextId).toISOString();
+        const made = (Array.isArray(sent) ? sent : [sent]).map((value) => ({ id: `row-${++nextId}`, created_at: at, ...value }));
+        rows[table] = [...(rows[table] ?? []), ...made];
+        return answer(made, 201);
+      }
+      return answer(found.map((row) => Object.assign(row, sent)));
+    });
+  });
+  await new Promise((resolve) => stub.listen(0, "127.0.0.1", resolve));
+
+  previousEnv = {
+    url: process.env.ANTY_SUPABASE_URL, key: process.env.ANTY_SERVICE_ROLE_KEY,
+    crmUrl: process.env.WARMUP_CRM_SUPABASE_URL, crmKey: process.env.WARMUP_CRM_SERVICE_ROLE_KEY,
+    adopt: process.env.INBOX_ADOPT_CONTACTS, folder: process.env.INBOX_CONTACTS_FOLDER, owner: process.env.WARMUP_CRM_LEADS_OWNER_ID
+  };
+  const address = `http://127.0.0.1:${stub.address().port}`;
+  process.env.ANTY_SUPABASE_URL = address;
+  process.env.ANTY_SERVICE_ROLE_KEY = "stub-key";
+  process.env.WARMUP_CRM_SUPABASE_URL = address;
+  process.env.WARMUP_CRM_SERVICE_ROLE_KEY = "stub-key";
+});
+
+test.after(async () => {
+  const restore = (name, value) => { if (value === undefined) delete process.env[name]; else process.env[name] = value; };
+  restore("ANTY_SUPABASE_URL", previousEnv.url);
+  restore("ANTY_SERVICE_ROLE_KEY", previousEnv.key);
+  restore("WARMUP_CRM_SUPABASE_URL", previousEnv.crmUrl);
+  restore("WARMUP_CRM_SERVICE_ROLE_KEY", previousEnv.crmKey);
+  restore("INBOX_ADOPT_CONTACTS", previousEnv.adopt);
+  restore("INBOX_CONTACTS_FOLDER", previousEnv.folder);
+  restore("WARMUP_CRM_LEADS_OWNER_ID", previousEnv.owner);
+  await new Promise((resolve) => stub.close(resolve));
+});
+
+
+test.beforeEach(() => {
+  draftState = {};
+  mayWriteAs = null;
+  for (const table of Object.keys(refuse)) delete refuse[table];
+  for (const key of Object.keys(hits)) delete hits[key];
+  delete process.env.INBOX_REPLIES_PER_DAY;
+  forgetAdoptionFolder();
+  rows.wl_accounts = [
+    { id: "acc-1", label: "Chloe Stewart", login: "chloe@example.com", profile_remote_id: "profile-1", status: "warming", health: "ok" },
+    { id: "acc-2", label: "Mary Lindsay", login: "mary@example.com", profile_remote_id: "profile-2", status: "warming", health: "ok" }
+  ];
+  const started = new Date();
+  started.setUTCDate(started.getUTCDate() - 11);
+  started.setUTCHours(0, 0, 0, 0);
+  rows.wl_runs = ["acc-1", "acc-2"].map((accountId) => ({
+    id: `run-${accountId}`, account_id: accountId, state: "running", started_at: started.toISOString(),
+    paused_days: 0, paused_until: null, strategy_snapshot: DEFAULT_STRATEGY
+  }));
+  rows.wl_day_actions = [];
+  rows.wl_sessions = [];
+  rows.wl_events = [];
+  rows.wl_outreach = [];
+  rows.contacts = [];
+  rows.contact_folders = [];
+  rows.activities = [];
+});
+
+const IVAN = { name: "Ivan Petrov", slug: "ivan-petrov", headline: "Head of UA, Pixel Forge" };
+const OURS = { externalId: "m-1", direction: "out", body: "Вітаю, Іване! Бачу, ви в Pixel Forge.", sentAt: "2026-09-20T09:00:00.000Z" };
+const THEIRS = { externalId: "m-2", direction: "in", body: "Привіт! Розкажіть детальніше.", sentAt: "2026-09-20T11:30:00.000Z" };
+
+const post = (body) => call({ method: "POST", path: "/api/warmup/agent", body });
+const ask = (path, body) => call({ method: "POST", path: `/api/warmup/${path}`, body });
+const store = (messages, participant = IVAN, threadKey = "t-ivan", accountId = "acc-1") =>
+  post({ action: "inbox.thread", accountId, threadKey, participant, messages });
+const reply = (text, overrides = {}) => ask("inbox/reply", { accountId: "acc-1", threadKey: "t-ivan", text, ...overrides });
+const plan = async (accountId = "acc-1") =>
+  (await call({ method: "GET", path: `/api/warmup/agent?accountId=${accountId}` })).payload;
+const openThread = async (threadKey = "t-ivan", accountId = "acc-1") =>
+  (await call({ method: "GET", path: `/api/warmup/inbox/thread?accountId=${accountId}&threadKey=${threadKey}` })).payload;
+const events = (type) => rows.wl_events.filter((row) => row.type === type);
+
+const NOT_NOW = /^не надсилаємо, бо /;
+const prepare = async (replyId) => (await post({ action: "outbox.prepare", accountId: "acc-1", replyId })).payload;
+const contact = (status) => { rows.contacts = [{ id: "c-1", name: "Ivan Petrov", linkedin: "https://www.linkedin.com/in/ivan-petrov", lead_status: status, folder_id: null, created_at: "2026-09-01T10:00:00Z" }]; };
+const accepted = (status = "accepted") => {
+  rows.wl_outreach = [{ id: "o-1", account_id: "acc-1", crm_contact_id: "c-1", person_name: "Ivan Petrov", person_company: "", person_position: "",
+    person_linkedin: "https://www.linkedin.com/in/ivan-petrov", person_country: "", status, created_at: "2026-09-15T10:00:00.000Z" }];
+};
+const sendFirst = (text = "Hi Ivan, thanks for connecting!") => ask("first-messages/send", { outreachId: "o-1", text });
+/** Не пішло: дозволу й тексту немає, причина на самому повідомленні й у журналі акаунта, агентові його більше не дають. */
+async function stopped(replyId, why) {
+  const answer = await prepare(replyId);
+  assert.equal(answer.allowed, false);
+  assert.equal(answer.reply, null, "тексту агент не отримує");
+  assert.equal(answer.stopAll, false, "інші повідомлення акаунта йдуть далі");
+  assert.match(answer.reason, NOT_NOW);
+  assert.match(answer.reason, why);
+  assert.equal(events("outbox.failed").at(-1).meta.reason, answer.reason);
+  const journal = (await call({ method: "GET", path: "/api/warmup/events?accountId=acc-1&limit=30" })).payload;
+  assert.match(JSON.stringify(journal), /не надсилаємо, бо /, "журнал акаунта каже чому");
+  assert.deepEqual((await plan()).outbox.toSend, []);
+}
+
+// ── П'ять проб аудиту ─────────────────────────────────────────────────────
+
+test("проба 1: перше повідомлення людині зі статусом «Не актуально» не стає в чергу", async () => {
+  contact("not_interested");
+  accepted();
+  const refused = await sendFirst();
+  assert.equal(refused.status, 409);
+  assert.match(refused.payload.error, NOT_NOW);
+  assert.match(refused.payload.error, /відмовилась/);
+  assert.equal(events("outbox.queued").length, 0);
+});
+
+test("проба 2: перше повідомлення чекало, людину позначили «Не актуально»: не йде", async () => {
+  contact("new");
+  accepted();
+  const made = (await sendFirst()).payload.reply;
+  contact("not_interested");
+  await stopped(made.id, /відмовилась/);
+});
+
+test("проба 3: перше повідомлення чекало, людина написала сама: не йде, і причину видно в її розмові", async () => {
+  contact("new");
+  accepted();
+  const made = (await sendFirst()).payload.reply;
+  await store([THEIRS]);
+  await stopped(made.id, /написала сама/);
+  const shown = (await openThread()).outbox;
+  assert.equal(shown.length, 1);
+  assert.equal(shown[0].state, "failed");
+  assert.match(shown[0].reason, /написала сама/);
+});
+
+test("проба 4: відповідь чекала, людина попросила не писати: не йде", async () => {
+  contact("responded");
+  await store([OURS, THEIRS]);
+  const made = (await reply("Ось приклад")).payload.reply;
+  await store([OURS, THEIRS, { externalId: "m-3", direction: "in", body: "Please do not write to me again.", sentAt: new Date().toISOString() }]);
+  await stopped(made.id, /попросила більше їй не писати/);
+  assert.match((await openThread()).outbox[0].reason, NOT_NOW);
+  // І написати знову не можна, доки вона сама не повернеться до розмови.
+  assert.equal((await reply("Точно?")).status, 409);
+});
+
+test("проба 5: відповідь чекала, статус у CRM став «Не актуально»: не йде", async () => {
+  contact("responded");
+  await store([OURS, THEIRS]);
+  const made = (await reply("Ось приклад")).payload.reply;
+  contact("not_interested");
+  await stopped(made.id, /відмовилась/);
+});
+
+// ── Решта випадків ────────────────────────────────────────────────────────
+
+test("людина відповіла будь-що, поки відповідь чекала: стара не йде, нова після прочитаного йде", async () => {
+  contact("responded");
+  await store([OURS, THEIRS]);
+  const made = (await reply("Ось приклад")).payload.reply;
+  await store([OURS, THEIRS, { externalId: "m-3", direction: "in", body: "До речі, ми вже все вирішили.", sentAt: new Date().toISOString() }]);
+  await stopped(made.id, /відповіла, поки повідомлення чекало/);
+  const again = await reply("Радий чути!");
+  assert.equal(again.status, 201);
+  assert.equal((await prepare(again.payload.reply.id)).allowed, true);
+});
+
+test("людина відповіла іншому нашому акаунту (рядок у CRM): вступне повідомлення не йде", async () => {
+  contact("new");
+  accepted();
+  const made = (await sendFirst()).payload.reply;
+  rows.activities.push({ id: "a-1", contact_id: "c-1", type: "linkedin", direction: "incoming", content: "Hello" });
+  await stopped(made.id, /написала сама/);
+});
+
+test("запрошення відкликано, поки перше повідомлення чекало: не йде", async () => {
+  contact("new");
+  accepted();
+  const made = (await sendFirst()).payload.reply;
+  accepted("withdrawn");
+  await stopped(made.id, /не у ваших контактах/);
+});
+
+test("нічого не змінилось: перше повідомлення й відповідь ідуть, як раніше", async () => {
+  contact("in_progress");
+  accepted();
+  const first = await sendFirst();
+  assert.equal(first.status, 201);
+  assert.equal((await prepare(first.payload.reply.id)).reply.text, "Hi Ivan, thanks for connecting!");
+  rows.wl_outreach = [];
+  await store([OURS, THEIRS]);
+  const made = await reply("Ось приклад");
+  assert.equal(made.status, 201);
+  const yes = await prepare(made.payload.reply.id);
+  assert.equal(yes.allowed, true);
+  assert.equal(yes.reply.text, "Ось приклад");
+  assert.equal(events("outbox.failed").length + events("outbox.held").length, 0);
+});
+
+test("CRM не відповіла: не йде зараз, чекає з причиною, браузер щоразу не відкривають, а потім іде", async () => {
+  contact("responded");
+  await store([OURS, THEIRS]);
+  const made = (await reply("Ось приклад")).payload.reply;
+  refuse.contacts = { GET: 503 };
+  const held = await prepare(made.id);
+  assert.equal(held.allowed, false);
+  assert.equal(held.stopAll, false);
+  assert.equal(held.reason, NOT_READ);
+  const shown = (await openThread()).outbox[0];
+  assert.equal(shown.state, "waiting", "лишилась у черзі");
+  assert.equal(shown.reason, NOT_READ);
+  const outbox = (await plan()).outbox;
+  assert.equal(outbox.waiting, 1);
+  assert.deepEqual(outbox.toSend, [], "пів години агентові її не дають");
+
+  delete refuse.contacts;
+  events("outbox.held")[0].created_at = new Date(Date.now() - HOLD_RETRY_MS).toISOString();
+  assert.equal((await plan()).outbox.toSend.length, 1);
+  assert.equal((await prepare(made.id)).allowed, true);
+});
+
+test("CRM не відповіла, коли людина тисне «Надіслати»: повідомлення стає в чергу, перевірять перед відправкою", async () => {
+  contact("new");
+  accepted();
+  refuse.contacts = { GET: 503 };
+  const made = await sendFirst();
+  assert.equal(made.status, 201);
+  assert.equal((await prepare(made.payload.reply.id)).reason, NOT_READ);
+});
+
+test("без перевірки людини дозволу немає", async () => {
+  await store([OURS, THEIRS]);
+  const made = (await reply("Ось приклад")).payload.reply;
+  assert.equal((await prepareReply("acc-1", made.id, { todayIso: "2026-12-23" })).allowed, false);
+});
+
+test("давня історія, дочитана пізніше, не є новою відповіддю; розмова, до якої людина повернулась, відкрита", () => {
+  const stored = [
+    { direction: "in", storedAt: "2026-12-20T10:00:00Z", sentAt: "2026-12-20T09:00:00Z", sentAtReal: true },
+    { direction: "in", storedAt: "2026-12-22T10:00:00Z", sentAt: "2026-11-01T09:00:00Z", sentAtReal: true }
+  ];
+  const queued = { kind: "reply", queuedAt: "2026-12-21T10:00:00Z" };
+  assert.equal(sendStop(queued, { stored }), null);
+  // Без справжнього часу: безпечніше вважати новою.
+  assert.match(sendStop(queued, { stored: [stored[0], { ...stored[1], sentAtReal: false }] }), NOT_NOW);
+  const said = (...lines) => ({ messages: lines.map(([direction, body]) => ({ direction, body })) });
+  assert.match(sendStop({ kind: "reply" }, said(["in", "Don't message me"], ["in", "Thanks"], ["out", "Ok"])), NOT_NOW);
+  assert.equal(sendStop({ kind: "reply" }, said(["in", "Don't message me"], ["out", "Ok"], ["in", "Actually, tell me more"])), null);
+});
+
+test("пряме прохання не писати впізнається, звичайні слова ні", () => {
+  for (const text of ["please do not write to me", "Stop messaging me", "Don’t contact us again", "Unsubscribe", "Не пишіть мені більше", "Больше не пишите", "Не турбуйте, будь ласка"]) {
+    assert.equal(asksToStop(text), true, text);
+  }
+  for (const text of ["Not interested right now", "Why don't we talk Thursday?", "Please write to me", "We stop ads in January", "Не пишіть на пошту, краще тут", "Don't write to my email, use LinkedIn", "I don't text much, call me", "Напишіть мені завтра", ""]) {
+    assert.equal(asksToStop(text), false, text);
+  }
+});

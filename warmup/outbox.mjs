@@ -33,7 +33,12 @@ export const QUEUED = "outbox.queued";
 export const SENT = "outbox.sent";
 export const FAILED = "outbox.failed";
 export const CANCELLED = "outbox.cancelled";
-export const OUTBOX_TYPES = [QUEUED, SENT, FAILED, CANCELLED];
+/** Не зараз: стан людини не прочитався. Відповідь і далі чекає, рядок лише каже чому (таск cb090f7b). */
+export const HELD = "outbox.held";
+export const OUTBOX_TYPES = [QUEUED, SENT, FAILED, CANCELLED, HELD];
+
+/** Скільки притримана відповідь не йде в план: інакше кожен збій CRM відкривав би браузер акаунта знов і знов. */
+export const HOLD_RETRY_MS = 30 * 60 * 1000;
 
 /**
  * The reply's own text is private, like a message's, and the audit log has no
@@ -85,14 +90,21 @@ export function cleanReply(text) {
 export function deriveReplies(events, { nowMs = Date.now() } = {}) {
   const queued = events.filter((row) => row.type === QUEUED);
   const verdicts = new Map();
+  const holds = new Map();
   for (const row of events) {
     if (row.type === QUEUED || !row.meta?.replyId) continue;
+    if (row.type === HELD) {
+      const last = holds.get(String(row.meta.replyId));
+      if (!last || String(row.created_at) > String(last.created_at)) holds.set(String(row.meta.replyId), row);
+      continue;
+    }
     const held = verdicts.get(String(row.meta.replyId));
     if (!held || String(row.created_at) > String(held.created_at)) verdicts.set(String(row.meta.replyId), row);
   }
 
   return queued.map((row) => {
     const verdict = verdicts.get(String(row.id)) ?? null;
+    const hold = holds.get(String(row.id)) ?? null;
     const queuedAt = row.created_at;
     let state = "waiting";
     if (verdict?.type === SENT) state = "sent";
@@ -115,7 +127,9 @@ export function deriveReplies(events, { nowMs = Date.now() } = {}) {
       queuedAt,
       state,
       at: verdict?.created_at ?? null,
-      reason: state === "failed" ? String(verdict?.meta?.reason ?? "") : null
+      // Чому не пішла; для тієї, що чекає, чому її притримано.
+      reason: state === "failed" ? String(verdict?.meta?.reason ?? "") : (state === "waiting" && hold ? String(hold.meta?.reason ?? "") : null),
+      heldAt: state === "waiting" && hold ? hold.created_at : null
     };
   }).sort((left, right) => String(left.queuedAt).localeCompare(String(right.queuedAt)));
 }
@@ -201,10 +215,12 @@ export async function replyOf(accountId, replyId, options = {}) {
   return (await repliesOf(accountId, options)).find((reply) => reply.id === String(replyId)) ?? null;
 }
 
+const forJournal = (reply, reason) => `${reply.participantName || "Повідомлення"}: ${reason}`;
+
 async function note(accountId, type, replyId, message, meta = {}) {
   await anty.from("wl_events").insert({
     account_id: accountId,
-    level: type === FAILED ? "warn" : "info",
+    level: type === FAILED || type === HELD ? "warn" : "info",
     type,
     message,
     meta: { replyId: String(replyId), ...meta }
@@ -234,25 +250,107 @@ export async function repliesToSend(accountId, { todayIso, nowMs = Date.now() } 
   const replies = await repliesOf(accountId, { nowMs });
   const waiting = replies.filter((reply) => reply.state === "waiting");
   const room = Math.max(0, repliesPerDay() - sentToday(replies, todayIso));
+  const ready = waiting.filter((reply) => !reply.heldAt || nowMs - Date.parse(reply.heldAt) >= HOLD_RETRY_MS);
   return {
-    toSend: waiting.slice(0, Math.min(REPLIES_PER_SESSION, room)),
+    toSend: ready.slice(0, Math.min(REPLIES_PER_SESSION, room)),
     waiting: waiting.length,
     sentToday: sentToday(replies, todayIso),
     perDay: repliesPerDay()
   };
 }
 
+// Пряме прохання не писати. Просте «not interested» сюди не входить: людина з команди його бачила
+// і може свідомо чемно відповісти. «Не пишіть на пошту, краще тут» теж не відмова.
+const ASKED_TO_STOP = [
+  /(?<!\b(?:i|we|they)\s)\b(?:do not|don['’]?t|please stop|stop|quit|never)\s+(?:ever\s+)?(?:writ(?:e|ing)|contact(?:ing)?|messag(?:e|ing)|text(?:ing)?|reach(?:ing)? out|bother(?:ing)?|spam(?:ming)?)(?:\s+(?:to\s+)?(?:me|us))?\b(?!\s+(?:(?:by|via|to|on|at)\s+)?(?:my\s+)?e-?mail)/i,
+  /\b(?:unsubscribe|leave me alone|remove me from|take me off)\b/i,
+  /(?:^|[^\p{L}])не\s+(?:пишіть|пиши|турбуйте|турбуй|надсилайте|пишите|беспокойте|беспокой|присылайте)(?![\p{L}])(?!\s+(?:мені\s+|мне\s+)?на\s+(?:пошту|почту|e-?mail))/iu
+];
+
+/** Чи просить людина більше їй не писати. */
+export function asksToStop(text) {
+  return ASKED_TO_STOP.some((pattern) => pattern.test(String(text ?? "")));
+}
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * Чому цій людині зараз не пишемо: «не надсилаємо, бо…», або null, коли можна (таск cb090f7b).
+ *
+ * `person`, яким він є цієї миті (його читає `api.mjs`):
+ *   statuses      статуси контакту в CRM;
+ *   outreachStatus  для першого повідомлення: де стоїть запрошення (null: рядка вже немає);
+ *   wrote         для першого повідомлення: людина вже писала комусь із нас;
+ *   messages      для відповіді: розмова від найстарішого, `{ direction, body }`;
+ *   stored        для відповіді: ті самі повідомлення, `{ direction, storedAt, sentAt, sentAtReal }`.
+ *
+ * `queuedAt`: коли повідомлення поставили в чергу; без нього (саме ставлять) нового ще не могло бути.
+ */
+export function sendStop({ kind, queuedAt = null }, person) {
+  if ((person.statuses || []).includes("not_interested")) {
+    return "не надсилаємо, бо людина відмовилась: у CRM статус «Не актуально». Якщо вона повернулась, спершу змініть статус.";
+  }
+  if (kind === "first") {
+    if (person.wrote || person.outreachStatus === "connected") {
+      return "не надсилаємо, бо людина вже написала сама. Відповідайте в розмові, вступне повідомлення їй не потрібне.";
+    }
+    if (person.outreachStatus !== "accepted") {
+      return "не надсилаємо, бо людина вже не у ваших контактах LinkedIn: запрошення відхилено, відкликано або прибрано.";
+    }
+    return null;
+  }
+
+  const messages = person.messages || [];
+  // Останнє, що сказала людина, одним шматком: «не пишіть мені» і слідом «дякую» це одна відмова.
+  let end = messages.length - 1;
+  while (end >= 0 && messages[end].direction !== "in") end -= 1;
+  for (let at = end; at >= 0 && messages[at].direction === "in"; at -= 1) {
+    if (asksToStop(messages[at].body)) return "не надсилаємо, бо людина попросила більше їй не писати.";
+  }
+
+  if (queuedAt) {
+    const before = (person.stored || []).filter((row) => row.storedAt <= queuedAt);
+    const known = Math.max(0, ...before.map((row) => Date.parse(row.sentAt) || 0));
+    // Важить, коли ми про неї дізнались: хто писав, її не бачив. Виняток: давня історія, дочитана пізніше.
+    const news = (person.stored || []).some((row) => row.direction === "in" && row.storedAt > queuedAt
+      && !(row.sentAtReal && known && Date.parse(row.sentAt) < known - DAY_MS));
+    if (news) return "не надсилаємо, бо людина відповіла, поки повідомлення чекало. Прочитайте її відповідь і напишіть знову.";
+  }
+  return null;
+}
+
+/** Причина, з якою повідомлення лишається в черзі, коли стан людини не прочитався. */
+export const NOT_READ = "не надсилаємо зараз, бо не вдалось перевірити людину в CRM і розмовах. Повідомлення чекає, акаунт спробує знову.";
+
 /**
  * The agent asks, right before typing, whether this one still goes out. Asked
  * rather than assumed because the plan was cut minutes or hours earlier and a
  * person may have taken the reply back since — and a message typed after it was
  * cancelled is not something that can be undone.
+ *
+ * І ще раз питаємо про саму людину (таск cb090f7b): `readPerson(reply)` читає її стан цієї миті.
+ * Відмовилась чи відповіла сама: повідомлення не йде, причина стає на ньому. Не прочиталось: не йде
+ * зараз і чекає далі. Без `readPerson` дозволу немає.
  */
-export async function prepareReply(accountId, replyId, { todayIso, nowMs = Date.now() } = {}) {
+export async function prepareReply(accountId, replyId, { todayIso, nowMs = Date.now(), readPerson = null } = {}) {
   const replies = await repliesOf(accountId, { nowMs });
   const reply = replies.find((row) => row.id === String(replyId)) ?? null;
   if (!reply || reply.state !== "waiting") return { allowed: false, reply, reason: reply ? reply.state : "unknown" };
   if (sentToday(replies, todayIso) >= repliesPerDay()) return { allowed: false, reply, reason: "limit" };
+
+  let stop = null;
+  try {
+    if (!readPerson) throw new Error("nobody to ask about the person");
+    stop = sendStop(reply, await readPerson(reply));
+  } catch (error) {
+    console.error(`[outbox] ${accountId}: the person could not be checked — ${error.message}`);
+    await note(accountId, HELD, replyId, forJournal(reply, NOT_READ), { reason: NOT_READ }).catch(() => {});
+    return { allowed: false, reply, reason: NOT_READ };
+  }
+  if (stop) {
+    await note(accountId, FAILED, replyId, forJournal(reply, stop), { reason: stop, stopped: true });
+    return { allowed: false, reply, reason: stop };
+  }
   return { allowed: true, reply, reason: null };
 }
 
