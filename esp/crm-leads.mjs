@@ -91,12 +91,19 @@ export function crmLeadSource({ crm, listFolders, companies = null, now = () => 
     if (!UUID.test(String(folderId))) throw Object.assign(new Error("Такої папки CRM немає."), { status: 404 });
   };
 
+  let counting = null;
+  async function countFolders(list) {
+    const pairs = await Promise.all(list.map(async (folder) => [folder.id, await inFolder("id", folder.id).count().catch(() => null)]));
+    counts = { at: now(), map: new Map(pairs) };
+  }
+
   async function folders() {
     const list = await listFolders();
-    if (!counts || now() - counts.at > COUNT_TTL) {
-      const pairs = await Promise.all(list.map(async (folder) => [folder.id, await inFolder("id", folder.id).count().catch(() => null)]));
-      counts = { at: now(), map: new Map(pairs) };
-    }
+    // Застарілі числа показуємо одразу, а рахуємо за ними: сторінка «Ліди» на підрахунок не чекає.
+    // Нової папки серед них ще нема — тоді чекаємо.
+    const stale = !counts || now() - counts.at > COUNT_TTL;
+    if (stale && !counting) counting = countFolders(list).finally(() => { counting = null; });
+    if (!counts || (counting && list.some((folder) => !counts.map.has(folder.id)))) await counting;
     const own = list.map((folder) => ({ id: folder.id, name: folder.name, color: folder.color || null, contacts: folder.contactCount ?? null, withEmail: counts.map.get(folder.id) ?? null }));
     // Папки компаній (21.10): люди — контакти компаній папки (esp/crm-company-leads.mjs).
     const ofCompanies = companies ? await companies.folders().catch(() => []) : [];

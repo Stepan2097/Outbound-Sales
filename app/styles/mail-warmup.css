@@ -709,3 +709,16 @@
     min-width: 640px;
   }
 }
+
+/* Сталі ширини колонок: адреси й кнопки, що приходять пізніше, таблицю не перекроюють. */
+@media (min-width: 1200px) {
+  .warmup-mail-table { table-layout: fixed; }
+  .warmup-mail-table th:nth-child(1) { width: 21%; }
+  .warmup-mail-table th:nth-child(2) { width: 12%; }
+  .warmup-mail-table th:nth-child(3) { width: 11.5%; }
+  .warmup-mail-table th:nth-child(4) { width: 9%; }
+  .warmup-mail-table th:nth-child(5) { width: 9.5%; }
+  .warmup-mail-table th:nth-child(6) { width: 9.5%; }
+  .warmup-mail-table th:nth-child(7) { width: 10.5%; }
+  .warmup-mail-table td { overflow-wrap: anywhere; }
+}

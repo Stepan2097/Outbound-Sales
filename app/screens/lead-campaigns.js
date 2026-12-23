@@ -43,6 +43,9 @@ export async function loadLeadCampaigns() {
 // Свіжі шаблони сценарію — у відкриту форму.
 document.addEventListener("scenarios:fresh", () => renderLeadCampaigns());
 
+/** Список, щойно він відомий: порівняння кампаній одразу ставить під нього рядки. */
+export const knownCampaigns = () => (lead.loaded || lead.error ? lead.campaigns : null);
+
 async function loadCampaigns() {
   const mine = listTurn.next();
   renderLeadCampaigns();
@@ -58,6 +61,7 @@ async function loadCampaigns() {
     lead.error = error?.message || "сервер не відповів.";
   }
   renderLeadCampaigns();
+  document.dispatchEvent(new Event("lead-campaigns:known"));
 }
 
 async function loadFolders() {
@@ -262,6 +266,8 @@ export function renderLeadCampaigns() {
   else if (!lead.campaigns.length) body = `${failed}<div class="empty-state">Кампаній ще немає. «Нова кампанія» → папка CRM, продукт і шаблон сценарію з артефакту.</div>`;
   else body = `${failed}<div class="lead-campaign-list">${lead.campaigns.map(rowHtml).join("")}</div>`;
   patchHtml(root, head + body);
+  // Скільки кампаній, ще невідомо: порівняння й хребет під ними з'являються разом зі списком, а не з'їжджають.
+  root.closest(".warmup-layout")?.classList.toggle("is-first-read", !knownCampaigns() && !lead.formOpen);
   if (lead.formOpen) showPlanEditor();
   refreshIcons(root);
 }

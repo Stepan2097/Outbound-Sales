@@ -9,6 +9,7 @@
 
 import { onCacheReset, rememberRead } from "../cache.js";
 import { answerTurn, api, escapeAttr, escapeHtml, onScreen, patchHtml, refreshIcons } from "../core.js";
+import { knownCampaigns } from "./lead-campaigns.js";
 
 // WorkSpace (16.10): порівняння кампаній поруч із кампаніями, не в «Пошта → Звіти».
 onScreen("workspace", { open: () => void openReport(), fresh: () => void openReport(), warm: () => ["/api/campaign-report", "/api/lead-campaigns", "/api/warmup/folders"] });
@@ -158,7 +159,8 @@ function rowHtml(campaign) {
 }
 
 // Місце під рядки, поки звіт рахується вперше: «—», а не нулі.
-const waitingRowHtml = () => `<tr class="campaign-report-wait" data-key="wait"><td role="status">Рахуємо кампанії…</td>${COLUMNS.map((_, index) => cell(index, "—")).join("")}</tr>`;
+// Список кампаній приходить раніше за цифри: їхні рядки стоять одразу, цифри стають на свої місця.
+const waitingRowHtml = () => knownCampaigns()?.map(({ id, name, state }) => rowHtml({ id, name, state })).join("") || `<tr class="campaign-report-wait" data-key="wait"><td role="status">Рахуємо кампанії…</td>${COLUMNS.map((_, index) => cell(index, "—")).join("")}</tr>`;
 
 const problemHtml = (text, again) => `<p class="campaign-report-problem" role="alert"><span>${escapeHtml(text)}</span>${again ? ` <button type="button" class="text-button" ${again}><i data-lucide="refresh-cw"></i><span>Повторити</span></button>` : ""}</p>`;
 
@@ -199,7 +201,7 @@ function renderCampaignReport() {
     ? ""
     : unlabeled
       ? `<button type="button" class="text-button" data-campaign-report-ai ${report.starting ? "disabled" : ""} title="Відповіді без мітки: AI скаже, кваліфікована, не ICP, відмова, тільки трафік чи інше. Сам він це робить кожні 10 хв."><i data-lucide="sparkles"></i><span>Розмітити нові відповіді (${unlabeled})</span></button>`
-      : data ? `<span class="campaign-report-quiet" title="Мітки відповідей (кваліфікована, не ICP, відмова…) AI ставить сам кожні 10 хв.">Усі відповіді розмічено · AI робить це сам кожні 10 хв</span>` : "";
+      : data ? `<span class="campaign-report-quiet" title="Мітки відповідей (кваліфікована, не ICP, відмова…) AI ставить сам кожні 10 хв.">Усі відповіді розмічено · AI робить це сам кожні 10 хв</span>` : '<span class="campaign-report-quiet is-waiting" aria-hidden="true">Усі відповіді розмічено · AI робить це сам кожні 10 хв</span>';
   const head = `
     <div class="campaign-report-head">
       <div><h2 title="Головне число — кваліфіковані відповіді на 100 написаних; дзвінки — як підтвердження.">Порівняння кампаній</h2></div>
@@ -217,6 +219,8 @@ function renderCampaignReport() {
     </table></div>` : empty}</section>`);
   refreshIcons(root);
 }
+
+document.addEventListener("lead-campaigns:known", () => { if (!report.data) renderCampaignReport(); });
 
 document.addEventListener("click", (event) => {
   const target = event.target instanceof Element ? event.target : null;

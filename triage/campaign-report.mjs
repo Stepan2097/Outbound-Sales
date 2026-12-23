@@ -12,6 +12,7 @@
 // його мітку AI вже не переписує. Нова відповідь людини — привід AI подивитись
 // знову (якщо мітку ставив AI). Мітки — у стані робочого простору (server.mjs).
 
+import { cachedAnswer, forgetAnswers } from "../state/answer-cache.mjs";
 import { anty, crm } from "../warmup/db.mjs";
 import { campaignsByContact, leadCampaigns } from "./lead-campaigns.mjs";
 import { listThreads, readThread } from "../warmup/inbox.mjs";
@@ -98,9 +99,15 @@ export async function gatherPeople() {
   const crmContacts = new Map();
   const deals = new Set();
   for (const part of chunks(ids)) {
-    for (const row of await anty.from("wl_outreach").select("crm_contact_id,status").in("crm_contact_id", part).rows()) outreach.set(String(row.crm_contact_id), row.status);
-    for (const row of await crm.from("contacts").select("id,name,company,position,lead_status").in("id", part).rows()) crmContacts.set(String(row.id), row);
-    for (const row of await crm.from("deal_contacts").select("contact_id").in("contact_id", part).rows()) deals.add(String(row.contact_id));
+    // Три таблиці одна від одної не залежать: читаються поруч, а не по черзі.
+    const [statuses, contacts, inDeals] = await Promise.all([
+      anty.from("wl_outreach").select("crm_contact_id,status").in("crm_contact_id", part).rows(),
+      crm.from("contacts").select("id,name,company,position,lead_status").in("id", part).rows(),
+      crm.from("deal_contacts").select("contact_id").in("contact_id", part).rows()
+    ]);
+    for (const row of statuses) outreach.set(String(row.crm_contact_id), row.status);
+    for (const row of contacts) crmContacts.set(String(row.id), row);
+    for (const row of inDeals) deals.add(String(row.contact_id));
   }
   const labels = labelStore.read() || {};
   const people = ids.map((contactId) => {
@@ -128,9 +135,15 @@ export async function gatherPeople() {
   return { campaigns, people };
 }
 
+const REPORT_ANSWER = "campaign-report";
+
+/** Цифри лишаються між запитами; хід AI-міток завжди теперішній. */
 export async function campaignReport() {
-  const { campaigns, people } = await gatherPeople();
-  return { campaigns: buildReport(campaigns, people), labels: LABELS, job: job ? { ...job } : null };
+  const rows = await cachedAnswer(REPORT_ANSWER, async () => {
+    const { campaigns, people } = await gatherPeople();
+    return buildReport(campaigns, people);
+  });
+  return { campaigns: rows, labels: LABELS, job: job ? { ...job } : null };
 }
 
 /** Відповіді людей кампанії — для міток. Найсвіжіші зверху. */
@@ -158,6 +171,7 @@ export async function setLabel({ contactId, label, by = "human", basis = null })
   const next = { ...(labelStore.read() || {}) };
   next[String(contactId)] = { label, by, basis, at: new Date().toISOString() };
   await labelStore.write(next);
+  forgetAnswers(REPORT_ANSWER);
   return next[String(contactId)];
 }
 

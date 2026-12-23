@@ -144,6 +144,8 @@
   font-weight: 600;
 }
 .campaign-report-quiet { color: var(--muted); font-size: 12.5px; }
+.campaign-report-quiet.is-waiting { visibility: hidden; }
+.campaign-report-head { min-height: 32px; }
 
 .campaign-report-table b { font-weight: inherit; }
 .campaign-report-wait td { color: var(--muted); }
