@@ -74,7 +74,7 @@ test("без підтвердження про компанію відома л�
 });
 
 test("фрейм В: різним лідам різні питання, одному те саме; зразки не копіюються", () => {
-  const asked = new Set(Array.from({ length: 60 }, (_, index) => roleQuestion(`lead-${index}`)));
+  const asked = new Set(Array.from({ length: 200 }, (_, index) => roleQuestion(`lead-${index}`)));
   assert.equal(asked.size, ROLE_QUESTIONS.length);
   const data = frameData({ contact: { id: "lead-1", position: "CEO" } });
   assert.ok(frameForPrompt("V", data).instruction.includes(roleQuestion("lead-1")));

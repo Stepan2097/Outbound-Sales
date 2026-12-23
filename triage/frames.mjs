@@ -71,7 +71,13 @@ export const ROLE_QUESTIONS = [
   "whether senior and junior people on the team use AI in the same way, or it differs a lot by level",
   "when somebody new joins a client account, whether they catch up from something written down or mostly from colleagues",
   "whether what the team knows about a client lives in one place, or mostly with the person who runs the account",
-  "whether using AI in the team is something they set a direction for, or people work it out themselves"
+  "whether using AI in the team is something they set a direction for, or people work it out themselves",
+  "whether AI is part of the client work itself by now, or more of a side helper for small things",
+  "whether handing a client over from one person to another goes smoothly, or a lot of it lives in people's heads",
+  "whether the founder is still the one people come to for the background on a client, or the team has it without them",
+  "whether they found one way of working with AI that the whole team follows, or everybody has their own",
+  "how much of what was agreed with a client a month ago is easy to find for somebody who was not on the call",
+  "whether AI helped more with producing the work or with everything around it, like prep and reporting"
 ];
 
 /** Одне питання на ліда, завжди те саме для того самого id. */
@@ -146,7 +152,7 @@ export function frameForPrompt(id, data) {
   const stop = data.companyTalk
     ? " A conversation with this company is already going from one of our accounts: keep the message neutral and short, and note in verifyBeforeSending that it must be agreed with the person who leads that conversation before sending."
     : "";
-  const written = (frame) => (frame.id === "V" ? `${frame.instruction} In frame V only, for this person ask about this instead of the template's question: ${roleQuestion(data.seed)}.` : frame.instruction);
+  const written = (frame) => (frame.id === "V" ? `${frame.instruction} In frame V only, for this person ask about this instead of the template's question: ${roleQuestion(data.seed)}. That is the topic, not the wording: phrase it through what this company does or for whom (its service, client type or channel, when known), so the sentence would not fit another agency.` : frame.instruction);
   const chosen = BY_ID.get(id);
   if (chosen && options.find((row) => row.id === id)?.available) {
     return { id: chosen.id, label: chosen.label, frames: true, instruction: `${written(chosen)}${OWN_WORDS}${stop}` };
