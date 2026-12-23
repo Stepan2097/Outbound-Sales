@@ -4767,6 +4767,8 @@ function enrichNeeded(contact) {
 
 function draftsCurrent(contactId, options) {
   const drafts = state.contactDrafts[contactId];
+  // Чернетка з фреймом, писана до перевірки «чия це компанія» (таск cc376580), могла стояти на чужому факті: пишеться знову.
+  if (drafts?.framed && !drafts.proven) return false;
   return Boolean(drafts && drafts.research && drafts.tactic === options.tactic && drafts.productId === options.productId
     && drafts.language === normalizeLanguage(options.language) && (drafts.event || "") === (options.event || ""));
 }
@@ -4895,7 +4897,7 @@ function prepareTriageContact(contactId, options = {}, { redraft = false, cacheS
       state.contactDrafts[contactId] = {
         ...drafts, tactic: wanted.tactic, event: wanted.event, research: Object.keys(research),
         tacticUsed: frame?.id || drafts.tacticUsed || (tactic.id !== AUTO_TACTIC ? tactic.id : null),
-        ...(framed ? { frame, framed: true, companyTalk: research.companyTalk || null } : {})
+        ...(framed ? { frame, framed: true, proven: true, companyTalk: research.companyTalk || null } : {})
       };
       return { note: framed ? `фрейм: ${frame ? `${frame.label}; сигнал: ${frame.signal}` : "модель не назвала"}` : `тактика: ${tacticLabel(state.contactDrafts[contactId].tacticUsed || wanted.tactic) || "сама вибере"}` };
     });
