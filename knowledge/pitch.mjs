@@ -189,7 +189,16 @@ async function addCompanyCards({ persistAnyway = false } = {}) {
   const at = nowIso();
   const missing = cards.filter((card) => card?.id && !book.products.some((product) => product.id === card.id));
   for (const card of missing) book.products.push(normalizeProduct({ ...card, createdAt: at, updatedAt: at, updatedBy: "" }));
-  if (missing.length || persistAnyway) await persist();
+  // Тимчасові правила LinkedIn з картки замінює прийнятий фреймворк (таск cc376580); правку людини не чіпаємо.
+  let replaced = false;
+  for (const card of cards) {
+    const saved = book.products.find((product) => product.id === card?.id);
+    if (!saved || saved.updatedBy || !saved.linkedinRules.startsWith("ТИМЧАСОВО")) continue;
+    saved.linkedinRules = block(card.linkedinRules, RULES_LIMIT);
+    saved.updatedAt = at;
+    replaced = true;
+  }
+  if (missing.length || replaced || persistAnyway) await persist();
 }
 
 function publicFile(file) {

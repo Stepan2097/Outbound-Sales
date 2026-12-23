@@ -63,6 +63,26 @@ export const FRAMES = [
   }
 ];
 
+// Питання для фрейму В (таск cc376580): у сухому прогоні 17.12 три чернетки з восьми мали те саме речення.
+// Теми з розділу 4 фреймворку; кожному ліду дістається своя, та сама при переписуванні.
+export const ROLE_QUESTIONS = [
+  "whether AI has changed much in how their team works this year, or not really yet",
+  "whether people on the team share what works for them with AI, or it stays with whoever found it",
+  "whether senior and junior people on the team use AI in the same way, or it differs a lot by level",
+  "when somebody new joins a client account, whether they catch up from something written down or mostly from colleagues",
+  "whether what the team knows about a client lives in one place, or mostly with the person who runs the account",
+  "whether using AI in the team is something they set a direction for, or people work it out themselves"
+];
+
+/** Одне питання на ліда, завжди те саме для того самого id. */
+export function roleQuestion(seed = "") {
+  let sum = 0;
+  for (const char of String(seed)) sum = (sum * 31 + char.codePointAt(0)) >>> 0;
+  return ROLE_QUESTIONS[sum % ROLE_QUESTIONS.length];
+}
+
+const OWN_WORDS = " Templates and the sample questions in sellerRules show the shape only: write the sentence in your own words for this person and never copy a sample question.";
+
 const BY_ID = new Map(FRAMES.map((frame) => [frame.id, frame]));
 const SIGNAL_WINDOW_MS = 90 * 86_400_000;
 
@@ -77,7 +97,7 @@ function fresh(date, now) {
 }
 
 /** Що є в ліда під кожен фрейм: з картки CRM і з того, що зібрали для листа. */
-export function frameData({ contact = {}, research = {}, now = Date.now() } = {}) {
+export function frameData({ contact = {}, research = {}, seed = "", now = Date.now() } = {}) {
   const posts = (research.person?.posts || []).filter((row) => row.url && fresh(row.date, now));
   const signals = [...(research.signals || []), ...(research.beforeCall || []).filter((row) => row.whose !== "person")]
     .filter((row) => row.url && fresh(row.date, now));
@@ -85,6 +105,7 @@ export function frameData({ contact = {}, research = {}, now = Date.now() } = {}
   const aiTalk = [...posts, ...signals].filter((row) => AI_WORDS.test(`${row.title || ""} ${row.text || ""}`));
   const position = String(contact.position || "").trim();
   return {
+    seed: String(seed || contact.id || ""),
     companyTalk: Boolean(research.companyTalk?.going),
     personPost: posts.length > 0,
     companyChange: changes.length > 0,
@@ -125,16 +146,17 @@ export function frameForPrompt(id, data) {
   const stop = data.companyTalk
     ? " A conversation with this company is already going from one of our accounts: keep the message neutral and short, and note in verifyBeforeSending that it must be agreed with the person who leads that conversation before sending."
     : "";
+  const written = (frame) => (frame.id === "V" ? `${frame.instruction} For this person ask about this instead of the template's question: ${roleQuestion(data.seed)}.` : frame.instruction);
   const chosen = BY_ID.get(id);
   if (chosen && options.find((row) => row.id === id)?.available) {
-    return { id: chosen.id, label: chosen.label, frames: true, instruction: `${chosen.instruction}${stop}` };
+    return { id: chosen.id, label: chosen.label, frames: true, instruction: `${written(chosen)}${OWN_WORDS}${stop}` };
   }
   return {
     id: AUTO_TACTIC,
     label: "Сама вибере",
     frames: true,
-    instruction: `Pick the frame for the strongest signal this person has, in this order of strength: A (their own fresh post) > B (a change at the company) > G (they wrote about AI or processes) > V (no fresh detail). Use D only when it is unclear this is the right person. Use only facts the research holds. Return the frame id, the signal in a few words, and the URL of the source it stands on in \`frame\`.${stop}`,
-    tactics: possible.map((frame) => ({ id: frame.id, label: frame.label, signal: frame.signal, instruction: frame.instruction }))
+    instruction: `Pick the frame for the strongest signal this person has, in this order of strength: A (their own fresh post) > B (a change at the company) > G (they wrote about AI or processes) > V (no fresh detail). Use D only when it is unclear this is the right person. Use only facts the research holds. Return the frame id, the signal in a few words, and the URL of the source it stands on in \`frame\`.${OWN_WORDS}${stop}`,
+    tactics: possible.map((frame) => ({ id: frame.id, label: frame.label, signal: frame.signal, instruction: written(frame) }))
   };
 }
 

@@ -1,0 +1,90 @@
+import assert from "node:assert/strict";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test from "node:test";
+import { postsToSignals } from "../triage/account-signals.mjs";
+import { companyProof, currentRoles, ownCompanyResearch, ownCompanySignals, ownPersonPosts, pageNamesCompany } from "../triage/company-proof.mjs";
+import { loadPitchBook, publicPitchBook } from "../knowledge/pitch.mjs";
+import { ROLE_QUESTIONS, frameData, frameForPrompt, roleQuestion } from "../triage/frames.mjs";
+
+// Таск cc376580: у чернетці лише факт про компанію самого ліда. Імена й компанії вигадані.
+const day = (n) => new Date(Date.now() - n * 86_400_000).toISOString();
+const contact = { company: "Orbita", companyLinkedin: "http://www.linkedin.com/company/orbita-agency", website: "https://www.orbita.example/", email: "ann@orbita.example" };
+const works = [{ position: "Founder", companyName: "Orbita", companyLinkedinUrl: "https://www.linkedin.com/company/orbita-agency/", startDate: { text: "Jan 2020" }, endDate: { text: "Present" } }];
+
+test("поточна робота з профілю: «Present» і порожній кінець лишаються, завершена ні", () => {
+  const roles = currentRoles([...works, { position: "Chef", companyName: "Old", endDate: { text: "Jan 2019" } }, { title: "Advisor", company: "Open" }]);
+  assert.deepEqual(roles.map((row) => row.company), ["Orbita", "Open"]);
+});
+
+test("компанію підтверджує сторінка з профілю; інша робота чи порожній профіль ні", () => {
+  const proof = companyProof({ contact, roles: currentRoles(works) });
+  assert.deepEqual([proof.ok, proof.page, proof.domain], [true, "orbita-agency", "orbita.example"]);
+  assert.equal(companyProof({ contact, roles: [{ company: "Nimbus", page: "" }] }).ok, false);
+  assert.equal(companyProof({ contact, roles: [] }).ok, false);
+});
+
+test("однойменна компанія: сторінка в CRM чужа, тож беремо сторінку з профілю і не віримо сайту з CRM", () => {
+  const proof = companyProof({ contact: { ...contact, email: "" }, roles: [{ company: "Orbita Ltd", page: "https://www.linkedin.com/company/orbita-studio" }] });
+  assert.deepEqual([proof.ok, proof.page, proof.domain], [true, "orbita-studio", ""]);
+});
+
+test("сигнал лишається лише про компанію ліда", async () => {
+  const proof = companyProof({ contact, roles: currentRoles(works) });
+  const post = (page, extra = {}) => ({ url: `https://www.linkedin.com/feed/update/${page}${extra.reposted ? "r" : ""}`, page: `https://www.linkedin.com/company/${page}/`, reposted: false, ...extra });
+  const rows = [
+    post("orbita-agency"), post("orbita-agency", { reposted: true }), post("orbita-finance"),
+    { url: "https://www.linkedin.com/feed/update/old" },
+    { url: "https://blog.orbita.example/news" }, { url: "https://notorbita.example/news" },
+    { url: "https://news.example/ours" }, { url: "https://news.example/namesake" }, { url: "https://news.example/down" }
+  ];
+  const pages = { "https://news.example/ours": '<a href="https://www.orbita.example">Orbita</a>', "https://news.example/namesake": "Orbita raised money, orbita.example.org" };
+  const own = await ownCompanySignals(rows, proof, { readPage: async (url) => { if (url.endsWith("down")) throw new Error("x"); return pages[url] || ""; } });
+  assert.deepEqual(own.map((row) => row.url), ["https://www.linkedin.com/feed/update/orbita-agency", "https://blog.orbita.example/news", "https://news.example/ours"]);
+  assert.deepEqual(await ownCompanySignals(rows, { ok: false }), []);
+});
+
+test("посилання на схожу сторінку LinkedIn не підтверджує", () => {
+  const proof = { ok: true, page: "orbita", domain: "" };
+  assert.equal(pageNamesCompany('href="https://www.linkedin.com/company/orbita/"', proof), true);
+  assert.equal(pageNamesCompany('href="https://www.linkedin.com/company/orbita-finance/"', proof), false);
+});
+
+test("репост чужого не стає словами ліда; пост знає, з чиєї він стрічки", () => {
+  const url = "https://www.linkedin.com/in/ann-orbita";
+  const rows = postsToSignals([
+    { linkedinUrl: "https://www.linkedin.com/posts/a1", content: "Mine", postedAt: { date: day(3) }, query: { targetUrl: url } },
+    { linkedinUrl: "https://www.linkedin.com/posts/a2", content: "Someone else's", postedAt: { date: day(2) }, repostedBy: { name: "Ann" }, query: { targetUrl: url } }
+  ], { kind: "person" });
+  assert.equal(rows.length, 2, "ADvantage бачить ті самі пости, що й раніше");
+  assert.deepEqual(ownPersonPosts(rows, url).map((row) => row.title), ["Mine"]);
+  assert.deepEqual(ownPersonPosts(rows, "https://www.linkedin.com/in/other"), []);
+});
+
+test("без підтвердження про компанію відома лише назва", () => {
+  assert.deepEqual(ownCompanyResearch("Orbita", { ok: false }, { about: "чуже", own: [{ title: "x" }] }), { name: "Orbita" });
+});
+
+test("фрейм В: різним лідам різні питання, одному те саме; зразки не копіюються", () => {
+  const asked = new Set(Array.from({ length: 60 }, (_, index) => roleQuestion(`lead-${index}`)));
+  assert.equal(asked.size, ROLE_QUESTIONS.length);
+  const data = frameData({ contact: { id: "lead-1", position: "CEO" } });
+  assert.ok(frameForPrompt("V", data).instruction.includes(roleQuestion("lead-1")));
+  const auto = frameForPrompt("auto", data);
+  assert.ok(auto.tactics.find((row) => row.id === "V").instruction.includes(roleQuestion("lead-1")));
+  assert.match(auto.instruction, /never copy a sample question/);
+});
+
+test("тимчасові правила картки замінює фреймворк, а правку людини ні", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "pitch-proof-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const seed = JSON.parse(await readFile(new URL("../knowledge/seed/pitch-company-cards.json", import.meta.url), "utf8")).products[0];
+  assert.doesNotMatch(seed.linkedinRules, /whole pieces of work|ТИМЧАСОВО|[—–]/);
+  await mkdir(join(dir, "pitch"), { recursive: true });
+  for (const [updatedBy, expected] of [["", seed.linkedinRules], ["marko", "ТИМЧАСОВО, моя правка"]]) {
+    await writeFile(join(dir, "pitch", "index.json"), JSON.stringify({ version: 1, products: [{ ...seed, linkedinRules: "ТИМЧАСОВО, моя правка", updatedBy }] }));
+    await loadPitchBook(join(dir, "state.json"));
+    assert.equal(publicPitchBook().products[0].linkedinRules, expected);
+  }
+});

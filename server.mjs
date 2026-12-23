@@ -24,6 +24,7 @@ import { walkAhead } from "./triage/ahead.mjs";
 import { AUTO_TACTIC, tacticData, tacticForPrompt, tacticLabel, tacticOptions } from "./triage/tactics.mjs";
 import { FRAMES, checkedFrame, frameData, frameForPrompt, frameLabel, frameOptions, usesFrames } from "./triage/frames.mjs";
 import { ENRICH_STEPS, FIXED_STEPS, currentLead, emptySpend, normalizeEnrichSettings, normalizeSpend, overLimit, recordSpend, spendView, stepOn, withLead, withStep } from "./triage/lead-spend.mjs";
+import { companyProof, currentRoles, linkedinSlug, ownCompanyResearch, ownCompanySignals, ownPersonPosts } from "./triage/company-proof.mjs";
 import { emptyLedger, frameSendEntry, frameTable, normalizeLedger, recordFrameSend } from "./triage/frame-ledger.mjs";
 import { LINKEDIN_POSTS_ACTOR, SIGNAL_MODEL, SIGNAL_WINDOW_DAYS, collectSignals, postsToSignals, productKind } from "./triage/account-signals.mjs";
 import { GOOD_REPLY_LABELS, coldReplyTelegram, coldReplyText, digestDue, digestText, freshReplies, leadgenTelegram, replyText, troubleText } from "./triage/leadgen-notify.mjs";
@@ -4350,7 +4351,8 @@ async function personProfileFor(prospect, contact) {
         company: text(job.companyName || job.company).slice(0, 160),
         since: text(job.startDate || job.dateRange || "").slice(0, 40),
         duration: text(job.duration).slice(0, 60)
-      } : null
+      } : null,
+      roles: currentRoles(row.experience)
     };
     prospect.personProfile = profile;
     return profile;
@@ -4358,6 +4360,24 @@ async function personProfileFor(prospect, contact) {
     console.warn(`[triage] профіль LinkedIn: ${error.message}`);
     return null;
   }
+}
+
+/**
+ * Чи компанія з CRM справді та, де людина працює зараз (таск cc376580, лише картки з фреймами): за профілем
+ * LinkedIn. Її підтверджену сторінку й читаємо, а не знайдену за назвою. Профіль без поточних робіт, збережений
+ * раніше, перечитуємо раз.
+ */
+async function companyProofFor(prospect, contact, { productId = "" } = {}) {
+  if (prospect.personProfile && !prospect.personProfile.roles) prospect.personProfile = null;
+  const profile = stepOn(state.enrichSettings, "profile", productId) ? await withStep("profile", () => personProfileFor(prospect, contact)) : prospect.personProfile;
+  const proof = companyProof({ contact, roles: profile?.roles || [] });
+  prospect.provenCompanyPage = proof.page ? `https://www.linkedin.com/company/${proof.page}` : "";
+  return proof;
+}
+
+/** Сигнали компанії, підтверджені як її власні; інші сторінки читаємо раз на підготовку. */
+async function provenSignals(prospect, proof) {
+  return ownCompanySignals(prospect.publicAccountSignals?.results, proof, { readPage: fetchPublicPageHtml });
 }
 
 /**
@@ -4369,21 +4389,27 @@ async function personalResearchFor(contact, { productId = "", beforeCall = null,
   const prospect = taken.prospect;
   if (!prospect) return {};
   const research = {};
-  const profile = stepOn(state.enrichSettings, "profile", productId) ? await withStep("profile", () => personProfileFor(prospect, contact)) : null;
-  let posts = prospect.personPosts?.results || null;
-  if (!posts && stepOn(state.enrichSettings, "posts", productId)) posts = (await personPostsFor(prospect, contact, { productId }))?.results || null;
+  // Таск cc376580: факт іде в лист лише з підтвердженням, що він про цю людину чи її компанію.
+  const proof = await companyProofFor(prospect, contact, { productId });
+  const profile = stepOn(state.enrichSettings, "profile", productId) ? prospect.personProfile : null;
+  const posts = ownPersonPosts(stepOn(state.enrichSettings, "posts", productId) ? (await personPostsFor(prospect, contact, { productId, marked: true }))?.results : prospect.personPosts?.results, contact.linkedin || prospect.linkedin);
   const person = Object.fromEntries(Object.entries({
     name: contact.name,
     position: contact.position || "",
     headline: profile?.headline || "",
     about: profile?.about || "",
-    currentRole: profile?.current?.title ? profile.current : null,
+    currentRole: proof.role?.title ? { title: proof.role.title, company: proof.role.company, since: proof.role.since } : null,
     posts: (posts || []).slice(0, 6).map((row) => ({ title: row.title, text: row.snippet, date: String(row.published_at || "").slice(0, 10), url: row.url }))
   }).filter(([, value]) => (Array.isArray(value) ? value.length : value)));
   if (Object.keys(person).length > 2) research.person = person;
-  const facts = beforeCall?.facts || prospect.beforeCall?.facts || [];
+  const facts = [beforeCall, prospect.beforeCall].find((view) => view?.proven)?.facts || [];
   if (facts.length) research.beforeCall = facts.map((row) => ({ text: row.text, date: row.date, url: row.url, whose: row.whose, publisher: row.publisher }));
-  const signals = (prospect.publicAccountSignals?.results || []).filter((row) => row.url).slice(0, 8);
+  const own = await provenSignals(prospect, proof);
+  const signals = own.slice(0, 8);
+  const site = proof.domain ? await fetchPublicPageSummary(`https://${proof.domain}`) : {};
+  const company = ownCompanyResearch(contact.company, proof, { about: [site.title, site.description].filter(Boolean).join(". "), own });
+  if (company) research.company = company;
+  if (!proof.ok) console.warn(`[triage] ${contact.id}: профіль не підтвердив компанію, факти про неї в лист не йдуть`);
   if (signals.length) research.signals = signals.map((row) => ({ title: row.title, text: row.snippet, date: String(row.published_at || "").slice(0, 10), url: row.url, type: row.signal_type, publisher: row.publisher }));
   if (companyTalk?.going) research.companyTalk = companyTalk;
   return research;
@@ -4535,7 +4561,7 @@ function signalsFitProduct(signals, prospect, product = "") {
 }
 
 function companyLinkedinUrl(prospect) {
-  const url = [prospect.companyLinkedin, prospect.companyEnrichment?.companyLinkedinUrl, prospect.publicCompanyResearch?.linkedinCompanyUrl]
+  const url = [prospect.provenCompanyPage, prospect.companyLinkedin, prospect.companyEnrichment?.companyLinkedinUrl, prospect.publicCompanyResearch?.linkedinCompanyUrl]
     .map((value) => cleanText(value || "")).find((value) => /linkedin\.com\/company\//i.test(value));
   return url || "";
 }
@@ -4546,19 +4572,21 @@ function freshWithin(at, days) {
 }
 
 /** The person's own LinkedIn posts for 90 days — kept on the lead for a week. */
-async function personPostsFor(prospect, contact, { productId = "" } = {}) {
+async function personPostsFor(prospect, contact, { productId = "", marked = false } = {}) {
   // Перемикач «Пости людини» (таск 95ef8e5d): вимкнено, то не платимо за них.
   if (!stepOn(state.enrichSettings, "posts", productId)) return { results: [], searched: [], gaps: ["Пости людини вимкнено в налаштуваннях збагачення."] };
   const url = cleanText(contact.linkedin || prospect.linkedin || "");
   if (!/linkedin\.com\/in\//i.test(url)) return { results: [], searched: [], gaps: ["Профілю людини в LinkedIn немає — її пости не читали."] };
   const cached = prospect.personPosts;
-  if (cached?.url === url && freshWithin(cached.checkedAt, BEFORE_CALL_FRESH_DAYS)) return cached;
+  // `marked`: збережені до 23.12 пости не кажуть, чи це репост; для фреймів їх перечитуємо раз.
+  const usable = !marked || (cached?.results || []).every((row) => typeof row.reposted === "boolean");
+  if (cached?.url === url && usable && freshWithin(cached.checkedAt, BEFORE_CALL_FRESH_DAYS)) return cached;
   const { run } = signalSources();
   if (!run) return { results: [], searched: [], gaps: ["Apify не підключено — пости LinkedIn не читали."] };
   let found;
   try {
     const items = await withStep("posts", () => run(LINKEDIN_POSTS_ACTOR, { targetUrls: [url], maxPosts: 10, postedLimit: "3months" }));
-    const results = postsToSignals(items, { kind: "person" });
+    const results = postsToSignals(items, { kind: "person", page: url });
     found = { url, checkedAt: new Date().toISOString(), results, searched: [`пости ${contact.name || "людини"} в LinkedIn за 3 місяці`],
       gaps: results.length ? [] : [`${contact.name || "Людина"} за 3 місяці нічого не публікувала в LinkedIn.`], costUsd: Number(items?.run?.costUsd || 0) };
   } catch (error) {
@@ -4579,20 +4607,31 @@ async function buildBeforeCall(contact, { productId = "", force = false } = {}) 
   if (!taken.prospect) throw Object.assign(new Error(taken.warning), { statusCode: 400 });
   const prospect = taken.prospect;
   const cached = prospect.beforeCall;
-  if (!force && cached && (cached.productId || "") === productId && freshWithin(cached.checkedAt, BEFORE_CALL_FRESH_DAYS)) return cached;
+  const framed = Boolean(productId) && usesFrames(pitchCompanyOf(productId)?.company);
+  if (!force && cached && (cached.productId || "") === productId && (!framed || cached.proven) && freshWithin(cached.checkedAt, BEFORE_CALL_FRESH_DAYS)) return cached;
   const card = productId ? pitchCardForPrompt(productId) : null;
   const product = card?.name || "";
   const searchFor = signalProductText(productId);
+  const proof = framed ? await companyProofFor(prospect, contact, { productId }) : null;
   if (contact.company) {
     // The dossier re-searches its signals itself when they were for another kind of product.
     await researchCompanyForProspect(prospect, { product: searchFor });
     if (anthropicEnrichKey() && (force || prospect.publicAccountSignals?.source !== "claude_web_search")) {
       prospect.publicAccountSignals = await researchPublicAccountSignals(prospect, { product: searchFor });
       saveAccountDossier(prospect);
+    } else if (anthropicEnrichKey() && proof?.page && linkedinSlug(prospect.publicAccountSignals?.companyPage) !== proof.page) {
+      // Пости раніше читались зі сторінки, знайденої за назвою; шукаємо раз на підтвердженій.
+      prospect.publicAccountSignals = await researchPublicAccountSignals(prospect, { product: searchFor });
+      saveAccountDossier(prospect);
     }
   }
-  const companySignals = prospect.publicAccountSignals || {};
-  const person = await personPostsFor(prospect, contact, { productId });
+  const companySignals = { ...(prospect.publicAccountSignals || {}) };
+  const person = { ...await personPostsFor(prospect, contact, { productId, marked: framed }) };
+  if (framed) {
+    companySignals.results = await provenSignals(prospect, proof);
+    companySignals.gaps = [...(companySignals.gaps || []), ...(proof.ok ? [] : ["Профіль LinkedIn не підтвердив, що людина зараз працює в цій компанії: фактів про компанію не беремо."])];
+    person.results = ownPersonPosts(person.results, contact.linkedin || prospect.linkedin);
+  }
   const since = Date.now() - SIGNAL_WINDOW_DAYS * 86_400_000;
   const pool = [
     ...(companySignals.results || []).map((row) => ({ ...row, whose: "company" })),
@@ -4605,7 +4644,7 @@ async function buildBeforeCall(contact, { productId = "", force = false } = {}) 
   const gaps = [...(companySignals.gaps || []), ...(person.gaps || [])];
   const view = {
     checkedAt: new Date().toISOString(), productId, productName: product,
-    facts: [], questions: [], searched, gaps, empty: !pool.length,
+    facts: [], questions: [], searched, gaps, empty: !pool.length, ...(framed ? { proven: true } : {}),
     costUsd: Number(((companySignals.costUsd || 0) + (person.costUsd || 0)).toFixed(4))
   };
   if (pool.length) {
@@ -4808,6 +4847,11 @@ function prepareTriageContact(contactId, options = {}, { redraft = false, cacheS
         })(),
         step("company", async () => {
           if (!contact.company) return { skipped: true, note: "у базі немає компанії" };
+          // Картка з фреймами спершу дізнається справжню сторінку компанії, щоб одразу читати її пости (таск cc376580).
+          if (framed) {
+            const { prospect } = takeCrmContactIntoQueue(contact);
+            if (prospect) await companyProofFor(prospect, contact, { productId: wanted.productId });
+          }
           const fresh = companyDossierForContact(contact);
           let note;
           if (fresh?.brief) { job.company = companyView(fresh); note = "уже в досьє"; }
@@ -4834,11 +4878,12 @@ function prepareTriageContact(contactId, options = {}, { redraft = false, cacheS
       const research = researchForDrafts({ company: job.company || companyView(companyDossierForContact(contact)), channels, enrich: job.enrich });
       // Stelemind (таск 95ef8e5d): у лист ідуть профіль, пости й факти людини, а тактики замінюють фрейми А-Д.
       if (framed) {
+        // Досьє й новини, зібрані за назвою, моделі не даємо: лише підтверджене нижче (таск cc376580).
+        delete research.company;
         job.companyBlock = await companyBlock(contact).catch(() => null);
         Object.assign(research, await personalResearchFor(contact, { productId: wanted.productId, beforeCall: job.beforeCall, companyTalk: job.companyBlock?.conversation }));
-        if (research.company?.news && job.company?.signals) research.company.news = job.company.signals.map((row) => ({ title: row.title, date: row.date, publisher: row.publisher, url: row.url }));
       }
-      const data = framed ? frameData({ contact, research }) : tacticData({ contact, research, product, event: wanted.event });
+      const data = framed ? frameData({ contact, research, seed: contactId }) : tacticData({ contact, research, product, event: wanted.event });
       job.tactics = framed ? frameOptions(data) : tacticOptions(data);
       const tactic = framed ? frameForPrompt(wanted.tactic, data) : tacticForPrompt(wanted.tactic, data);
       // Лист пишемо, лише коли є куди: після пошуку адрес (крок «enrich») порожньо — значить, листа не буде.
@@ -11142,8 +11187,10 @@ async function researchPublicAccountSignals(prospect, { product = "" } = {}) {
   // запити під продукт кампанії; DuckDuckGo нижче лишається, коли ключа немає.
   const sources = signalSources();
   if (sources.post) {
-    const found = await collectSignals({ ...sources, company, domain, companyLinkedin: companyLinkedinUrl(prospect), product, industry });
+    const companyPage = companyLinkedinUrl(prospect);
+    const found = await collectSignals({ ...sources, company, domain, companyLinkedin: companyPage, product, industry });
     return {
+      companyPage,
       checkedAt: found.checkedAt,
       windowDays: found.windowDays,
       source: "claude_web_search",
@@ -11421,7 +11468,7 @@ function companyTokens(company) {
     .slice(0, 5);
 }
 
-async function fetchPublicPageSummary(url) {
+async function fetchPublicPageHtml(url, limit = 600_000) {
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 5000);
   try {
@@ -11429,8 +11476,18 @@ async function fetchPublicPageSummary(url) {
       headers: { "User-Agent": "Mozilla/5.0 OutboundSalesOS/0.1 public-research" },
       signal: controller.signal
     });
-    if (!response.ok) return {};
-    const html = (await response.text()).slice(0, 120000);
+    return response.ok ? (await response.text()).slice(0, limit) : "";
+  } catch {
+    return "";
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
+async function fetchPublicPageSummary(url) {
+  try {
+    const html = await fetchPublicPageHtml(url, 120_000);
+    if (!html) return {};
     return {
       title: cleanText(stripHtml(decodeHtml(html.match(/<title[^>]*>([\s\S]*?)<\/title>/i)?.[1] || ""))).slice(0, 180),
       description: cleanText(stripHtml(decodeHtml(
@@ -11441,8 +11498,6 @@ async function fetchPublicPageSummary(url) {
     };
   } catch {
     return {};
-  } finally {
-    clearTimeout(timeout);
   }
 }
 

@@ -203,7 +203,7 @@ export async function researchSignals({ post, company, domain = "", person = "",
  * hiring show up first, dated and linked. `kind` — whose posts: the company's
  * or the person's.
  */
-export function postsToSignals(items, { kind = "company", now = new Date() } = {}) {
+export function postsToSignals(items, { kind = "company", page = "", now = new Date() } = {}) {
   const from = now.getTime() - SIGNAL_WINDOW_DAYS * 86_400_000;
   const kept = [];
   const seen = new Set();
@@ -219,6 +219,9 @@ export function postsToSignals(items, { kind = "company", now = new Date() } = {
       url,
       publisher: "linkedin.com",
       snippet: text.slice(0, 520),
+      // Чия стрічка і чи це репост чужого (таск cc376580): без цього чужий пост не відрізнити від свого.
+      page: String(item?.query?.targetUrl || page || ""),
+      reposted: Boolean(item?.repostedBy),
       signal_type: kind === "person" ? "person_post" : "company_post",
       published_at: new Date(at).toISOString(),
       retrieved_at: now.toISOString(),
@@ -246,7 +249,7 @@ export async function collectSignals({ post = null, run = null, company, domain 
   const spend = { tokens: 0, searches: 0, aiUsd: 0, apifyUsd: 0, apifyRuns: 0 };
   const web = post ? researchSignals({ post, company, domain, person, title, product, industry, now }).catch((error) => ({ failed: error.message })) : null;
   const posts = (url, kind) => (run && url ? run(LINKEDIN_POSTS_ACTOR, { targetUrls: [url], maxPosts: 10, postedLimit: "3months" }).then(
-    (items) => ({ results: postsToSignals(items, { kind, now }), costUsd: Number(items?.run?.costUsd || 0) }),
+    (items) => ({ results: postsToSignals(items, { kind, page: url, now }), costUsd: Number(items?.run?.costUsd || 0) }),
     (error) => ({ failed: error.message })
   ) : null);
   const [webOut, companyOut, personOut] = await Promise.all([web, posts(companyLinkedin, "company"), posts(personLinkedin, "person")]);
