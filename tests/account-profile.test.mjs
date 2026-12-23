@@ -232,20 +232,25 @@ test("two open tabs count once, because the clock belongs to the person", async 
 
     await new Promise((resolve) => setTimeout(resolve, 1200));
 
+    // Друга вкладка може отримати лише час між двома запитами: на завантаженому сервері це не 0,25 с, тож міряємо.
+    const secondPairAt = Date.now();
     const secondFromA = await server.post("/api/account/heartbeat", { tabId: "tab-a" });
     const secondFromB = await server.post("/api/account/heartbeat", { tabId: "tab-b" });
+    const secondGap = (Date.now() - secondPairAt) / 1000;
 
     await new Promise((resolve) => setTimeout(resolve, 1200));
 
+    const thirdPairAt = Date.now();
     const thirdFromB = await server.post("/api/account/heartbeat", { tabId: "tab-b" });
     const thirdFromA = await server.post("/api/account/heartbeat", { tabId: "tab-a" });
+    const thirdGap = (Date.now() - thirdPairAt) / 1000;
     const elapsedSeconds = (Date.now() - startedAt) / 1000;
 
     // The tab that beats second finds the time already claimed.
     assert.ok(secondFromA.payload.credited >= 1, `first tab claimed ${secondFromA.payload.credited}s`);
-    assert.ok(secondFromB.payload.credited < 0.25, `second tab claimed ${secondFromB.payload.credited}s`);
+    assert.ok(secondFromB.payload.credited <= secondGap + 0.05, `second tab claimed ${secondFromB.payload.credited}s`);
     assert.ok(thirdFromB.payload.credited >= 1, `first tab claimed ${thirdFromB.payload.credited}s`);
-    assert.ok(thirdFromA.payload.credited < 0.25, `second tab claimed ${thirdFromA.payload.credited}s`);
+    assert.ok(thirdFromA.payload.credited <= thirdGap + 0.05, `second tab claimed ${thirdFromA.payload.credited}s`);
 
     // Six beats from two tabs, and the day never exceeds the wall clock.
     assert.equal(thirdFromA.payload.openTabs, 2);
