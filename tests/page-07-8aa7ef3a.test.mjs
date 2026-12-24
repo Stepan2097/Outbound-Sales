@@ -174,11 +174,16 @@ async function inPage() {
   last("/api/today/refresh", "POST").resolve({}); await settle();
   check("backToLead", back?.id === "n" && !$("#leadCampaignForm"));
 
-  // Звіт: на паузі «—», а не нуль; у живій кампанії нуль лишається нулем.
-  last(REPORT).resolve(report([numbers("a"), numbers("b", { ...NONE, state: "paused" })], { running: true, done: 1, total: 3, failed: 0 }));
-  await settle();
+  // Звіт не прочитався: у рядках «—», далі причина, і жодного нуля (таск fb4eaec9).
   const cells = (id) => [...document.querySelectorAll(`tr[data-key="${id}"] td b`)].map((node) => node.textContent);
-  check("pausedDash", cells("b").every((text) => text === "—") && $('tr[data-key="b"]').textContent.includes("на паузі не рахується"));
+  check("waitingDash", cells("b").length === 7 && cells("b").every((text) => text === "—"));
+  last(REPORT).reject(new Error("CRM спить")); await settle();
+  check("failNoZeros", $("#campaignReportRoot").textContent.includes("Звіт не прочитався: CRM спить") && ![...document.querySelectorAll("#campaignReportRoot td b")].some((node) => /\d/.test(node.textContent)));
+  $("[data-campaign-report-again]").click(); await settle();
+  // На паузі ті самі цифри, що й у живій; нуль, який порахували, стоїть нулем.
+  last(REPORT).resolve(report([numbers("a"), numbers("b", { state: "paused" })], { running: true, done: 1, total: 3, failed: 0 }));
+  await settle();
+  check("pausedNumbers", (cells("b").join() === "10,8,9,2,0,0,1" && $('tr[data-key="b"]').textContent.includes("Пауза") && !$('tr[data-key="b"]').textContent.includes("не рахується")) || cells("b"));
   check("liveZero", cells("a").join() === "10,8,9,2,0,0,1" || cells("a"));
 
   // Один таймер AI; на закритому екрані мовчить, при поверненні йде далі.
@@ -187,6 +192,7 @@ async function inPage() {
   reopen(); reopen();
   for (const read of all(REPORT).slice(-2)) read.resolve(report([numbers("a"), numbers("b", { ...NONE, state: "paused" })], { running: true, done: 2, total: 3, failed: 0 }));
   await settle();
+  check("pausedZero", cells("b").join() === "0,0,0,0,0,—,0" || cells("b"));
   check("stillOneTimer", timers.size === 1 && $(".campaign-report-job").textContent.includes("2 з 3"));
   $("#view-workspace").classList.remove("active");
   let reads = all(REPORT).length;
@@ -268,5 +274,5 @@ test("«Кампанії LinkedIn»: міняється лише своє, на�
   const answer = await Promise.race([result, new Promise((_, reject) => setTimeout(() => reject(new Error("браузер не відповів за 40 с")), 40_000).unref())]);
   const bad = Object.entries(answer).filter(([, value]) => value !== true);
   assert.deepEqual(bad, []);
-  assert.equal(Object.keys(answer).length, 45);
+  assert.equal(Object.keys(answer).length, 48);
 });

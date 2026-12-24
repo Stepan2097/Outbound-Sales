@@ -140,19 +140,18 @@ const cell = (index, value, extra = "") => `<td data-label="${COLUMNS[index]}"${
 
 function rowHtml(campaign) {
   const isOpen = report.open === campaign.id;
-  // Людей рахують лише в живих кампаніях: на паузі нуль означав би «ніхто не відповів», а це не так.
-  const paused = campaign.state === "paused";
-  const count = (value) => (paused && !value ? "—" : value ?? "—");
+  // На паузі цифри ті самі, що до неї (таск fb4eaec9). «—» лише там, де цифри ще немає; нуль порахований.
+  const count = (value) => value ?? "—";
   return `
     <tr class="campaign-report-row${isOpen ? " is-open" : ""}" data-key="${escapeAttr(campaign.id)}" data-campaign-report-open="${escapeAttr(campaign.id)}">
       <td><button type="button" class="text-button" aria-expanded="${isOpen}"><i data-lucide="${isOpen ? "chevron-down" : "chevron-right"}"></i><span>${escapeHtml(campaign.name || "Без назви")}</span></button>
-        <small>${escapeHtml(STATES[campaign.state] || campaign.state || "")}${paused ? " · на паузі не рахується" : ""}</small></td>
+        <small>${escapeHtml(STATES[campaign.state] || campaign.state || "")}</small></td>
       ${cell(0, count(campaign.people))}
       ${cell(1, count(campaign.written))}
       ${cell(2, count(campaign.accepted))}
       ${cell(3, count(campaign.replied), campaign.unlabeled ? ` <small title="Відповіді без мітки">· ${campaign.unlabeled} без мітки</small>` : "")}
       ${cell(4, count(campaign.qualified))}
-      ${cell(5, paused && !campaign.qualifiedPer100 ? "—" : per100(campaign.qualifiedPer100))}
+      ${cell(5, per100(campaign.qualifiedPer100))}
       ${cell(6, count(campaign.calls))}
     </tr>
     ${isOpen ? `<tr class="campaign-report-replies" data-key="${escapeAttr(campaign.id)}:replies"><td colspan="8">${repliesHtml(campaign)}</td></tr>` : ""}`;
@@ -169,7 +168,7 @@ function repliesHtml(campaign) {
   const { list, error } = report.replies[campaignId] || {};
   const failed = error ? problemHtml(`Відповіді не прочиталися: ${error}`, "data-replies-again") : "";
   if (!list) return failed || `<div class="empty-state" role="status">Читаємо відповіді...</div>`;
-  if (!list.length) return `${failed}<div class="empty-state">${campaign.state === "paused" ? "На паузі відповіді не рахуються." : "У цій кампанії ще ніхто не відповів."}</div>`;
+  if (!list.length) return `${failed}<div class="empty-state">У цій кампанії ще ніхто не відповів.</div>`;
   const labels = report.data?.labels || [];
   return `${failed}<ul class="campaign-report-list">${list.map((item) => {
     const pending = report.pending.get(item.contactId);
