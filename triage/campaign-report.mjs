@@ -82,12 +82,12 @@ async function touchedContacts(threads) {
 
 /**
  * Люди кампаній лідгенів (WorkSpace, «варіант А», 16.10): ті, кого ми торкнулися в
- * LinkedIn і хто лежить у папці кампанії. Автозапити прогріву тут ні до чого.
+ * LinkedIn і хто лежить у папці кампанії, на паузі теж. Автозапити прогріву тут ні до чого.
  */
 export async function gatherPeople() {
   const campaigns = leadCampaigns();
   const threads = await listThreads();
-  const byCampaign = campaigns.length ? await campaignsByContact(await touchedContacts(threads)) : new Map();
+  const byCampaign = campaigns.length ? await campaignsByContact(await touchedContacts(threads), { withPaused: true }) : new Map();
   const byContact = new Map([...byCampaign].map(([contactId, campaign]) => [contactId, { campaignId: campaign.id }]));
   const ids = [...byContact.keys()];
   const threadsOf = new Map();

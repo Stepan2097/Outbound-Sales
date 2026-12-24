@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { createServer } from "node:http";
 import test from "node:test";
 
-import { setLeadCampaignStore } from "../triage/lead-campaigns.mjs";
+import { campaignsByContact, setLeadCampaignStore } from "../triage/lead-campaigns.mjs";
 import { buildReport, campaignReport, campaignReplies, handleCampaignReportApi, labelReplies, needsAiLabel, setLabel, setReportStores } from "../triage/campaign-report.mjs";
 
 // Звіт LinkedIn-кампаній (етап 6/6, таск 011c66da): кваліфіковані відповіді на 100
@@ -12,6 +12,7 @@ import { buildReport, campaignReport, campaignReplies, handleCampaignReportApi, 
 const rows = {};
 let stub;
 let previousEnv;
+let refused = "";
 let nextId = 0;
 
 function columnValue(row, column) {
@@ -52,6 +53,7 @@ test.before(async () => {
       response.writeHead(status, { "Content-Type": "application/json" });
       response.end(JSON.stringify(payload));
     };
+    if (refused && table === refused) return answer({ message: "база не відповідає" }, 500);
     if (request.method === "GET") return answer(ordered(found, params));
     let payload = "";
     request.on("data", (chunk) => { payload += chunk; });
@@ -97,6 +99,7 @@ const member = (contactId, folderId) => ({ contact_id: contactId, folder_id: fol
 test.beforeEach(() => {
   for (const table of Object.keys(rows)) delete rows[table];
   labels = {};
+  refused = "";
   setReportStores({ labels: { read: () => labels, write: async (value) => { labels = value; } } });
   setLeadCampaignStore({ read: () => [{ id: "camp-a", name: "Підхід А", folderIds: ["f-a"], state: "active" }, { id: "camp-b", name: "Підхід Б", folderIds: ["f-b"], state: "active", order: 1 }], write: async () => {} });
   rows.wl_accounts = [{ id: "acc-1", label: "Chloe", login: "chloe@example.com", status: "warming", health: "ok" }];
@@ -196,6 +199,43 @@ test("кампанії поруч з бази; AI ставить мітки, л�
   await settled();
   assert.deepEqual(again, ["a2"], "лише a2: у нього нова відповідь після мітки AI");
   assert.equal(labels.b1.label, "qualified");
+});
+
+test("пауза не міняє цифр: «А» та сама до паузи, на паузі й після, «Б» чужих людей не забирає (таск fb4eaec9)", async () => {
+  // a1 і a3 лежать в обох папках: перша за порядком «А».
+  rows.contact_folder_memberships.push(member("a1", "f-b"), member("a3", "f-b"));
+  labels = { a1: { label: "qualified", by: "human" }, a2: { label: "refusal", by: "human" }, b1: { label: "traffic_only", by: "human" } };
+  const campaigns = (state) => [{ id: "camp-a", name: "Підхід А", folderIds: ["f-a"], state }, { id: "camp-b", name: "Підхід Б", folderIds: ["f-b"], state: "active", order: 1 }];
+  const numbers = async (state) => {
+    setLeadCampaignStore({ read: () => campaigns(state), write: async () => {} });
+    const { campaigns: found } = await campaignReport();
+    assert.equal(found[0].state, state);
+    return { a: { ...found[0], state: "" }, b: found[1], replies: (await campaignReplies("camp-a")).map((item) => item.contactId).sort() };
+  };
+  const before = await numbers("active");
+  assert.deepEqual([before.a.people, before.a.written, before.a.replied, before.a.qualified, before.a.calls], [4, 3, 2, 1, 1]);
+  assert.deepEqual([before.b.people, before.b.written, before.b.replied], [2, 1, 1]);
+  assert.deepEqual(await numbers("paused"), before);
+
+  // Нові повідомлення й «Сьогодні» беруть кампанію звідси: там пауза діє, як і раніше.
+  const forMessages = await campaignsByContact(["a1", "a2", "b1"]);
+  assert.deepEqual([...forMessages].map(([id, campaign]) => [id, campaign.id]).sort(), [["a1", "camp-b"], ["b1", "camp-b"]]);
+
+  assert.deepEqual(await numbers("active"), before);
+});
+
+test("CRM не відповіла: звіт каже про помилку, а не показує нулі", async () => {
+  for (const table of ["contact_folder_memberships", "contacts", "deal_contacts"]) {
+    refused = table;
+    const answer = {};
+    await handleCampaignReportApi({
+      request: { method: "GET" }, response: {}, url: new URL("http://x/api/campaign-report"),
+      sendJson: (_, status, payload) => Object.assign(answer, { status, payload })
+    });
+    assert.ok(answer.status >= 500, table);
+    assert.ok(answer.payload.error, table);
+    assert.equal(answer.payload.campaigns, undefined, table);
+  }
 });
 
 test("needsAiLabel: без відповіді — ні; мітка людини — ніколи; мітка AI — лише після нової відповіді", () => {
