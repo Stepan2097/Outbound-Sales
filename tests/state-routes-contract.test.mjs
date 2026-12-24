@@ -125,6 +125,7 @@ const SAVED_AS = {
   enrichSettings: "enrichSettings",
   leadSpend: "leadSpend",
   frameLedger: "frameLedger",
+  frameLedgerGaps: "frameLedgerGaps",
   newContactPolicy: "newContactPolicy",
   pingCapacity: "pingCapacity",
   pingReplyHold: "pingReplyHold",

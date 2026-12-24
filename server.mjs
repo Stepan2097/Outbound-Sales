@@ -14,7 +14,7 @@ import { handlePitchApi } from "./knowledge/pitch-api.mjs";
 import { handleTodayApi, todayList, reconcileSoon, setCapacityStore, setReplyHoldStore, setPingArchiveStore, setInboxLabelReader, setLeadgenStore, setReplyDraftReader, setNewContactPolicyStore, setPingStepsStore, startPingReconciler } from "./triage/today.mjs";
 import { setActivityAuthor } from "./warmup/activities.mjs";
 import { invitedOwnerId } from "./warmup/invite-owner.mjs";
-import { campaignsByContact, handleLeadCampaignApi, leadCampaigns, setCampaignSkipStore, setLeadCampaignStore } from "./triage/lead-campaigns.mjs";
+import { anyCampaignOf, campaignsByContact, handleLeadCampaignApi, leadCampaigns, setCampaignSkipStore, setLeadCampaignStore } from "./triage/lead-campaigns.mjs";
 import { handleCampaignReportApi, setReportStores, startReplyLabeler } from "./triage/campaign-report.mjs";
 import { handleScenarioApi, scenarioForPrompt } from "./warmup/scenarios.mjs";
 import { loadPitchBook, pitchCardForPrompt, pitchCatalogForPrompt, pitchCompanyOf, pitchFallbackBrief, pitchProductList } from "./knowledge/pitch.mjs";
@@ -25,7 +25,10 @@ import { AUTO_TACTIC, tacticData, tacticForPrompt, tacticLabel, tacticOptions } 
 import { FRAMES, checkedFrame, frameData, frameForPrompt, frameLabel, frameOptions, sourceMismatch, usesFrames } from "./triage/frames.mjs";
 import { ENRICH_STEPS, FIXED_STEPS, currentLead, emptySpend, normalizeEnrichSettings, normalizeSpend, overLimit, recordSpend, spendView, stepOn, withLead, withStep } from "./triage/lead-spend.mjs";
 import { companyProof, currentRoles, linkedinSlug, ownCompanyResearch, ownCompanySignals, ownPersonPosts, savedRoles } from "./triage/company-proof.mjs";
-import { emptyLedger, frameSendEntry, frameTable, normalizeLedger, recordFrameSend } from "./triage/frame-ledger.mjs";
+import { emptyLedger, frameSendEntry, frameTable, normalizeLedger, recordFrameSend, writtenFrom } from "./triage/frame-ledger.mjs";
+import { firstMarks } from "./warmup/first-messages.mjs";
+import { fedInvites } from "./warmup/invites.mjs";
+import { repliesOf } from "./warmup/outbox.mjs";
 import { LINKEDIN_POSTS_ACTOR, SIGNAL_MODEL, SIGNAL_WINDOW_DAYS, collectSignals, postsToSignals, productKind } from "./triage/account-signals.mjs";
 import { GOOD_REPLY_LABELS, coldReplyTelegram, coldReplyText, digestDue, digestText, freshReplies, leadgenTelegram, replyText, troubleText } from "./triage/leadgen-notify.mjs";
 import { readWindow, reportRange, REPORT_PERIODS, teamReport } from "./triage/team-report.mjs";
@@ -370,6 +373,8 @@ const state = {
   enrichSettings: normalizeEnrichSettings(null),
   leadSpend: emptySpend(),
   frameLedger: emptyLedger(),
+  // Надіслане, що не лягло в облік: { count, at, why } (таск 1c951bb2).
+  frameLedgerGaps: null,
   // Скільки нових контактів лідген бере, коли в нього є живі розмови (Марко 19.10):
   // { email: { mode: "gate" | "limit" | "open", limit } }. Немає запису — правило як було.
   newContactPolicy: {},
@@ -2092,28 +2097,9 @@ async function handleApi(request, response, url) {
         return;
       }
 
-      // Облік фреймів (таск 95ef8e5d): надіслано з «Нових», змістовні відповіді, демо, «ні».
+      // Облік перших повідомлень за кампанією і варіантом (таски 95ef8e5d, 1c951bb2).
       if (request.method === "GET" && url.pathname === "/api/triage/frames") {
-        const productId = cleanText(url.searchParams.get("productId") || "");
-        const ids = [...new Set(state.frameLedger.filter((row) => !productId || row.productId === productId).map((row) => row.contactId))];
-        const statuses = new Map();
-        const booked = new Set();
-        for (let at = 0; at < ids.length && warmupCrm.configured(); at += 100) {
-          const part = ids.slice(at, at + 100);
-          const [rows, history] = await Promise.all([
-            warmupCrm.from("contacts").select("id,lead_status").in("id", part).rows().catch(() => []),
-            warmupCrm.from("contact_status_history").select("contact_id").eq("new_status", "booked_call").in("contact_id", part).rows().catch(() => [])
-          ]);
-          for (const row of rows) statuses.set(String(row.id), row.lead_status || "");
-          for (const row of history) booked.add(String(row.contact_id));
-        }
-        const rows = frameTable(state.frameLedger, {
-          productId,
-          statusOf: (id) => statuses.get(String(id)) || "",
-          bookedOf: (id) => booked.has(String(id)),
-          labels: Object.fromEntries([...FRAMES.map((frame) => [frame.id, frame.label])])
-        }).map((row) => (row.key.startsWith("tactic:") ? { ...row, label: `Тактика: ${tacticLabel(row.key.slice(7)) || row.key.slice(7)}` } : row));
-        sendJson(response, 200, { success: true, rows, sent: state.frameLedger.filter((row) => !productId || row.productId === productId).length });
+        sendJson(response, 200, await frameLedgerAnswer(cleanText(url.searchParams.get("productId") || "")));
         return;
       }
 
@@ -5079,12 +5065,20 @@ function workTap(request, url, sendJson) {
 }
 
 async function workFromRoute(profile, path, body, payload) {
-  if (path === "/api/warmup/first-messages/send" && !payload.duplicate) {
-    const [row] = await warmupAnty.from("wl_outreach").select("id,account_id,crm_contact_id,person_name").eq("id", String(body.outreachId)).limit(1).rows();
-    if (!row) return;
+  if (path === "/api/warmup/first-messages/send") {
+    let row;
+    try {
+      [row] = await warmupAnty.from("wl_outreach").select("id,account_id,crm_contact_id,person_name").eq("id", String(body.outreachId)).limit(1).rows();
+    } catch (error) { noteLedgerGap(`людину не прочитано: ${error.message}`); throw error; }
+    if (!row) return noteLedgerGap("людини немає серед запитів у друзі");
     const sentFrom = await accountName(row.account_id);
+    // Повтор теж іде в облік: він нічого не додасть, а якщо першого разу запис не вдався, то додасть.
+    await noteFrameSend({
+      contactId: row.crm_contact_id, name: row.person_name, channel: "linkedin", account: sentFrom, accountId: row.account_id,
+      outreachId: row.id, replyId: payload.reply?.id, text: String(body.text || ""), fromCard: body.source === "triage"
+    });
+    if (payload.duplicate) return;
     await logWork(profile, { action: "wrote", channel: "linkedin", contactId: row.crm_contact_id, name: row.person_name, accountId: row.account_id, accountName: sentFrom, detail: String(body.text || "").slice(0, 500), source: body.source });
-    if (body.source === "triage") noteFrameSend({ contactId: row.crm_contact_id, name: row.person_name, channel: "linkedin", account: sentFrom });
   } else if (path === "/api/warmup/invites") {
     await logWork(profile, { action: "invited", channel: "linkedin", contactId: String(body.crmContactId), accountId: String(body.accountId || ""), accountName: await accountName(body.accountId), detail: String(body.note || "").slice(0, 300) || null, source: body.source });
   } else if (path === "/api/warmup/inbox/reply" && !payload.duplicate) {
@@ -5097,8 +5091,8 @@ async function workFromRoute(profile, path, body, payload) {
   } else if (path === "/api/esp/send-one") {
     const email = String(payload.to || body.lead?.email || "").toLowerCase();
     const contactId = body.lead?.crmContactId || (await baseContactByEmail(email))?.id || null;
+    if (body.source === "triage") await noteFrameSend({ contactId, name: body.lead?.name, channel: "email", account: payload.mailbox || body.mailbox, fromCard: true });
     await logWork(profile, { action: "wrote", channel: "email", contactId, email, name: body.lead?.name, mailbox: payload.mailbox || body.mailbox, detail: String(body.subject || "").slice(0, 300), source: body.source });
-    if (body.source === "triage" && contactId) noteFrameSend({ contactId, name: body.lead?.name, channel: "email", account: payload.mailbox || body.mailbox });
   }
 }
 
@@ -5113,11 +5107,101 @@ function enrichSettingsAnswer(profile, { productId = "", n = 10 } = {}) {
   };
 }
 
-/** Надіслане з «Нових» у облік фреймів: з фреймом, сигналом і джерелом тієї чернетки, що лежала в картці (таск 95ef8e5d). */
-function noteFrameSend({ contactId, name = "", channel, account = "" }) {
+// Облік у пам'яті є, а на диск не ліг: наступний вдалий запис це знімає.
+let ledgerUnsaved = "";
+function saveLedger() {
+  void writePersistentWorkspaceState().then(() => { ledgerUnsaved = ""; }, (error) => { ledgerUnsaved = error?.message || "збій запису"; });
+}
+
+/** Повідомлення пішло, а облік його не записав (чи записав без кампанії): людина має це бачити над таблицею. */
+function noteLedgerGap(why) {
+  console.warn(`[frames] облік неповний: ${why}`);
+  state.frameLedgerGaps = { count: (state.frameLedgerGaps?.count || 0) + 1, at: new Date().toISOString(), why: cleanText(why).slice(0, 200) };
+  saveLedger();
+}
+
+/** Кампанія людини на мить надсилання: лідгенська за папкою CRM, і на паузі теж, а без неї та, що поставила запит у друзі. */
+async function campaignForLedger(contactId, outreachId) {
+  const own = (await campaignsByContact([contactId])).get(contactId) || await anyCampaignOf(contactId);
+  if (own) return { id: own.id, name: own.name, productId: own.productId || leadCampaigns().find((row) => row.id === own.id)?.productId || "" };
+  const fed = outreachId ? (await fedInvites([outreachId])).get(String(outreachId)) : null;
+  return fed?.campaignId ? { id: fed.campaignId, name: fed.campaignName || "", productId: "" } : null;
+}
+
+/**
+ * Перше повідомлення в облік (таски 95ef8e5d, 1c951bb2). З картки «Нових»: з фреймом, сигналом і
+ * джерелом тієї чернетки, що в ній лежала. Без картки варіант видно з тексту: чернетка «Нових»,
+ * чернетка «Сьогодні» чи свій текст. Викликається після відповіді людині, тож надсиланню не заважає.
+ */
+async function noteFrameSend({ contactId, name = "", channel, account = "", accountId = null, outreachId = null, replyId = null, text = "", fromCard = false }) {
   const id = String(contactId || "");
-  const entry = frameSendEntry({ contactId: id, name, company: triagePrep.get(id)?.contact?.company || "", channel, account, drafts: state.contactDrafts[id] || null });
-  if (recordFrameSend(state.frameLedger, entry)) void writePersistentWorkspaceState().catch(() => {});
+  if (!id) return noteLedgerGap("людини немає в CRM");
+  try {
+    let drafts = state.contactDrafts[id] || null;
+    let campaign = null;
+    let variant = null;
+    let productId = "";
+    try { campaign = await campaignForLedger(id, outreachId); }
+    catch (error) { noteLedgerGap(`кампанію не прочитано: ${error.message}`); }
+    if (!fromCard && !writtenFrom(text, drafts?.linkedin?.body)) {
+      drafts = null;
+      try {
+        const own = (await firstMarks([String(outreachId)])).drafts.get(String(outreachId));
+        variant = writtenFrom(text, own?.text) ? "scenario" : "own";
+        productId = own?.productId || "";
+      } catch (error) { noteLedgerGap(`варіант не прочитано: ${error.message}`); }
+    }
+    const entry = frameSendEntry({
+      contactId: id, name, company: triagePrep.get(id)?.contact?.company || "", channel, account, accountId, outreachId, replyId,
+      drafts, variant, campaign, productId: campaign?.productId || productId
+    });
+    if (recordFrameSend(state.frameLedger, entry)) saveLedger();
+  } catch (error) { noteLedgerGap(error.message); }
+}
+
+/** Таблиця обліку. Чого не вдалося прочитати, те названо в `warnings`, а не показано нулем мовчки. */
+async function frameLedgerAnswer(productId) {
+  const ledger = state.frameLedger.filter((row) => !productId || row.productId === productId);
+  const ids = [...new Set(ledger.map((row) => row.contactId))];
+  const warnings = new Set();
+  const read = (promise, fallback, warning) => promise.catch(() => { warnings.add(warning); return fallback; });
+  const statuses = new Map();
+  const booked = new Set();
+  const noStatus = "Статуси CRM не прочитались: відповідей, відмов і демо може бути більше.";
+  if (ids.length && !warmupCrm.configured()) warnings.add(noStatus);
+  for (let at = 0; at < ids.length && warmupCrm.configured(); at += 100) {
+    const part = ids.slice(at, at + 100);
+    const [rows, history] = await Promise.all([
+      read(warmupCrm.from("contacts").select("id,lead_status").in("id", part).rows(), [], noStatus),
+      read(warmupCrm.from("contact_status_history").select("contact_id").eq("new_status", "booked_call").in("contact_id", part).rows(), [], noStatus)
+    ]);
+    for (const row of rows) statuses.set(String(row.id), row.lead_status || "");
+    for (const row of history) booked.add(String(row.contact_id));
+  }
+  const inbound = new Map();
+  const queue = new Map();
+  if (ledger.some((row) => row.channel === "linkedin")) {
+    const accounts = [...new Set(ledger.map((row) => row.accountId).filter(Boolean))];
+    const [threads, replies] = await Promise.all([
+      read(listThreads(), [], "Розмови LinkedIn не прочитались: відповідей може бути більше."),
+      Promise.all(accounts.map((id) => read(repliesOf(id), [], "Черга LinkedIn не прочиталась: серед надісланих можуть бути ті, що ще чекають або не пішли.")))
+    ]);
+    for (const thread of threads) {
+      const id = String(thread.crmContactId || "");
+      if (id && String(thread.lastInboundStoredAt || "") > (inbound.get(id) || "")) inbound.set(id, String(thread.lastInboundStoredAt));
+    }
+    for (const reply of replies.flat()) queue.set(reply.id, reply.state);
+  }
+  const rows = frameTable(ledger, {
+    statusOf: (id) => statuses.get(String(id)) || "",
+    labelOf: (id) => state.replyLabels?.[id]?.label || null,
+    bookedOf: (id) => booked.has(String(id)),
+    answeredOf: (row) => row.channel === "linkedin" && Date.parse(inbound.get(row.contactId) || "") > Date.parse(row.at),
+    stateOf: (row) => (row.replyId ? queue.get(row.replyId) || "" : ""),
+    labels: Object.fromEntries([...FRAMES.map((frame) => [frame.id, frame.label])])
+  }).map((row) => (row.key.startsWith("tactic:") ? { ...row, label: `Тактика: ${tacticLabel(row.key.slice(7)) || row.key.slice(7)}` } : row));
+  if (ledgerUnsaved) warnings.add(`Останні записи обліку ще не збережено на диск: ${ledgerUnsaved}.`);
+  return { success: true, rows, sent: ledger.length, gaps: state.frameLedgerGaps, warnings: [...warnings] };
 }
 
 /** Імена людей для «Місяця»: ті самі, що у «Звіті команди». */
@@ -7202,6 +7286,7 @@ function applyPersistentWorkspaceState(saved = {}) {
   if (saved.enrichSettings && typeof saved.enrichSettings === "object") state.enrichSettings = normalizeEnrichSettings(saved.enrichSettings);
   if (saved.leadSpend && typeof saved.leadSpend === "object") state.leadSpend = normalizeSpend(saved.leadSpend);
   if (Array.isArray(saved.frameLedger)) state.frameLedger = normalizeLedger(saved.frameLedger);
+  if (Number(saved.frameLedgerGaps?.count) > 0) state.frameLedgerGaps = { count: Number(saved.frameLedgerGaps.count), at: String(saved.frameLedgerGaps.at || ""), why: String(saved.frameLedgerGaps.why || "") };
   if (Array.isArray(saved.apiTokens)) {
     state.apiTokens = saved.apiTokens.filter((row) => row && typeof row.hash === "string" && typeof row.userId === "string");
   }
@@ -7522,6 +7607,7 @@ async function writeWorkspaceStateNow() {
       enrichSettings: state.enrichSettings,
       leadSpend: state.leadSpend,
       frameLedger: state.frameLedger,
+      frameLedgerGaps: state.frameLedgerGaps,
       newContactPolicy: state.newContactPolicy,
       pingCapacity: state.pingCapacity,
       pingReplyHold: state.pingReplyHold,

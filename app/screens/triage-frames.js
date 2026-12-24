@@ -124,15 +124,26 @@ export function enrichPanelHtml(panel, { productId = "", productName = "" } = {}
   </div>`;
 }
 
-/** Облік фреймів: надіслано з «Нових», змістовні відповіді, демо, «ні». */
+/** Облік перших повідомлень: кампанія, варіант, скільки надіслано, відповіли, відмовились (таск 1c951bb2). */
 export function framesTableHtml(frames) {
   if (!frames) return '<p class="triage-muted">Читаю облік…</p>';
   if (frames.error) return `<p class="esp-notice is-bad">${escapeHtml(frames.error)}</p>`;
-  if (!frames.rows?.length) return '<p class="triage-muted">Ще нічого не надіслано з «Нових» з цим продуктом. Кожне надіслане тут ляже з фреймом, сигналом і компанією.</p>';
-  return `<div class="table-scroll"><table class="triage-spend-table">
-    <thead><tr><th>Фрейм</th><th class="num">Надіслано</th><th class="num">Змістовні відповіді</th><th class="num">Демо</th><th class="num">«Ні»</th></tr></thead>
-    <tbody>${frames.rows.map((row) => `<tr><td>${escapeHtml(row.label)}${row.signals?.length ? `<small class="triage-muted">${row.signals.map((item) => `${escapeHtml(item.text)} (${item.count})`).join("; ")}</small>` : ""}</td>
-      <td class="num">${row.sent}</td><td class="num">${row.meaningful}</td><td class="num">${row.demo}</td><td class="num">${row.no}</td></tr>`).join("")}</tbody>
+  const notes = [
+    frames.gaps ? `Облік неповний, випадків: ${frames.gaps.count}. Повідомлення пішло, а запис не вдався або ліг без кампанії чи варіанта. Останній ${shortDay(frames.gaps.at)}: ${frames.gaps.why}.` : "",
+    ...(frames.warnings || [])
+  ].filter(Boolean).map((note) => `<p class="esp-notice is-bad">${escapeHtml(note)}</p>`).join("");
+  if (!frames.rows?.length) return `${notes}<p class="triage-muted">Перших повідомлень з цим продуктом ще немає. Кожне надіслане тут ляже з кампанією і варіантом.</p>`;
+  const groups = new Map();
+  for (const row of frames.rows) groups.set(row.campaignId || "", [...(groups.get(row.campaignId || "") || []), row]);
+  const small = (row) => [
+    row.signals?.length ? row.signals.map((item) => `${escapeHtml(item.text)} (${item.count})`).join("; ") : "",
+    row.waiting ? `ще в черзі: ${row.waiting}` : "",
+    row.no > row.refused ? `не наш клієнт: ${row.no - row.refused}` : ""
+  ].filter(Boolean).map((text) => `<small class="triage-muted">${text}</small>`).join("");
+  return `${notes}<div class="table-scroll"><table class="triage-spend-table">
+    <thead><tr><th>Варіант</th><th class="num">Надіслано</th><th class="num">Відповіли</th><th class="num">Відмовились</th><th class="num">Змістовні</th><th class="num">Демо</th></tr></thead>
+    ${[...groups].map(([id, rows]) => `<tbody><tr><th colspan="6" scope="rowgroup">${id ? escapeHtml(rows[0].campaign) : "Без кампанії"}</th></tr>${rows.map((row) => `<tr><td>${escapeHtml(row.label)}${small(row)}</td>
+      <td class="num">${row.sent}</td><td class="num">${row.replied}</td><td class="num">${row.refused}</td><td class="num">${row.meaningful}</td><td class="num">${row.demo}</td></tr>`).join("")}</tbody>`).join("")}
   </table></div>
-  <p class="triage-muted">Людина рахується раз на фрейм. Відповідь і демо за статусом ліда в CRM. Поки на фрейм менше 20-30 надісланих, цифри підказують, але нічого не доводять.</p>`;
+  <p class="triage-muted">У кампанії людина рахується раз, за першим повідомленням. Відповіді й відмови беруться зі статусу ліда в CRM, міток відповідей і розмов LinkedIn. Поки на варіант менше 20-30 надісланих, цифри підказують, але нічого не доводять.</p>`;
 }

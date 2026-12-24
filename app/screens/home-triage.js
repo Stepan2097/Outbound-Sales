@@ -1180,7 +1180,7 @@ function panelsHtml() {
       ${triage.panels.enrich ? enrichPanelHtml(triage.enrichPanel, { productId: triage.productId || "", productName: product?.name || "" }) : ""}
     </details>
     <details class="triage-panel" data-triage-panel="frames" ${triage.panels.frames ? "open" : ""}>
-      <summary><i data-lucide="table-2"></i>Облік ${framedProductId(triage.productId) ? "фреймів" : "тактик"}${product ? ` · ${escapeHtml(product.name)}` : ""}</summary>
+      <summary><i data-lucide="table-2"></i>Перші повідомлення: що спрацювало${product ? ` · ${escapeHtml(product.name)}` : ""}</summary>
       ${triage.panels.frames ? framesTableHtml(triage.framesData) : ""}
     </details>
   </div>`;
