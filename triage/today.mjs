@@ -14,6 +14,7 @@ import { listThreads, readThread, tieThread } from "../warmup/inbox.mjs";
 import { adoptable } from "../warmup/people.mjs";
 import { loadAccount } from "../warmup/store.mjs";
 import { repliesOf, sameText } from "../warmup/outbox.mjs";
+import { placeInQueue } from "../warmup/queue-place.mjs";
 import { acceptedRows, firstMarks } from "../warmup/first-messages.mjs";
 import { INVITE_ACCEPTED, isRequestLine } from "../warmup/invites.mjs";
 
@@ -911,6 +912,7 @@ export async function todayItem({ pingId, viewer, now = new Date() }) {
   }
   let firstDraft = null;
   if (item.channel === "first" && item.outreachId) firstDraft = (await firstMarks([item.outreachId])).drafts.get(item.outreachId) || null;
+  const queued = item.accountId && state?.pending.some((reply) => reply.state === "waiting") ? await placeInQueue(item.accountId).catch(() => null) : null;
   const key = taskMarks(task).key;
   const saved = item.channel === "thread" && item.accountId && item.threadKey ? replyDraftOf(item.accountId, item.threadKey) : null;
   return {
@@ -924,7 +926,7 @@ export async function todayItem({ pingId, viewer, now = new Date() }) {
     campaigns: leadCampaigns().filter((campaign) => campaign.folderIds.length).map(({ id, name, state }) => ({ id, name, state })),
     campaignSkippedUntil: contactId ? campaignSkippedUntil(contactId) : null,
     aiLabel: item.accountId && item.threadKey ? inboxLabelOf(item.accountId, item.threadKey) || null : null,
-    pending: (state?.pending || []).map(({ id, state: status, body, queuedAt }) => ({ id, state: status, body, queuedAt })),
+    pending: (state?.pending || []).map(({ id, state: status, body, queuedAt }) => ({ id, state: status, body, queuedAt, queue: queued?.times.get(id) ?? null })),
     acceptedAt: state?.accepted?.acceptedAt || null,
     draft: (saved?.text ? { text: saved.text, kind: "mcp", by: saved.by || null, at: saved.at || null } : null)
       || drafts.get(`${pingId}|${key}`) || (firstDraft?.text ? { text: firstDraft.text, model: firstDraft.model, kind: "first" } : null)

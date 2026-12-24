@@ -393,7 +393,8 @@ export function leaseOf(accountId, nowMs = Date.now()) {
 // plan to the outbox). What still holds it back is what keeps the account
 // safe: a pause after a warning, a cool-off after a failed session, another
 // account already running, the day's message limit, and a few minutes since
-// its last send-only session.
+// its last send-only session. Where the queue is long (outbox.mjs, таск fdabe6af)
+// a session sends one message, at least five minutes after the one before.
 export const URGENT_POLL_SECONDS = 120;
 const URGENT_MIN_GAP_MS = 3 * 60_000;
 const urgentEnded = new Map();
@@ -612,6 +613,7 @@ export function resetScheduler() {
   lastSession.clear();
   refreshAsked.clear();
   refreshGranted.clear();
+  urgentEnded.clear();
   folderCheckFailing = false;
 }
 

@@ -49,7 +49,8 @@ import {
 import {
   REPLY_LIMIT, cancelReply, cleanReply, markReplyFailed, markReplySent, prepareReply, queueReply, repliesOf, repliesToSend, sameText, sendStop, statusStop, visibleReplies
 } from "./outbox.mjs";
-import { URGENT_POLL_SECONDS, activeLease, askInboxRefresh, decideNext, finishRun, leaseAccount, leaseMinutes, leaseOf, upkeepFor, viewsHeldBackFor } from "./scheduler.mjs";
+import { placeInQueue } from "./queue-place.mjs";
+import { URGENT_POLL_SECONDS, activeLease, askInboxRefresh, coolOffUntil, decideNext, finishRun, leaseAccount, leaseMinutes, leaseOf, upkeepFor, viewsHeldBackFor } from "./scheduler.mjs";
 import {
   DEFAULT_FROM_DAY, allowanceReason, claimCapacity, claimCutoff, defaultFilters, describeCampaign, feedingFor,
   folderRoom, fromDayLookup, isCampaignState, migrateCampaigns, moveTo, nextOrder, normalizeCampaign, parseFromDay,
@@ -1510,6 +1511,7 @@ async function personNow(accountId, target) {
     statuses,
     bookedSince,
     messages: found.messages,
+    ours: events.filter((event) => event.type !== MESSAGE_IN).map((event) => ({ body: event.meta?.body, storedAt: event.created_at })),
     stored: events.filter((event) => !isServiceCard(event.meta?.body, event.meta?.participant)).map((event) => ({
       direction: event.type === MESSAGE_IN ? "in" : "out", storedAt: event.created_at,
       sentAt: event.meta?.sentAt || event.created_at, sentAtReal: event.meta?.sentAtIso === true || event.meta?.sentAtGiven === true
@@ -1536,8 +1538,14 @@ async function outboxPlan(accountId) {
       id: reply.id, kind: reply.kind, threadKey: reply.threadKey, text: reply.body, name: reply.participantName,
       ...(reply.kind === "first" ? { linkedin: reply.linkedin, outreachId: reply.outreachId } : {})
     })),
-    waiting: work.waiting, sentToday: work.sentToday, perDay: work.perDay
+    // Черга йде по одному, і перевіряється кожне: перемикач могли вимкнути, а поставлене під ним ще чекає.
+    paced: work.paced, waiting: work.waiting, sentToday: work.sentToday, perDay: work.perDay
   };
+}
+
+/** Чи перевіряти людину перед цим повідомленням: перемикач акаунта або те, що воно стало в чергу під перевіркою. */
+async function checksReply(accountId, replyId) {
+  return await sendCheckOn(accountId) || Boolean((await repliesOf(accountId)).find((reply) => reply.id === replyId)?.checked);
 }
 
 /**
@@ -1922,12 +1930,13 @@ export async function handleWarmupApi({ request, response, url, sendJson, readJs
         }
         const queued = await queueReply({
           accountId: account.id, threadKey: firstThreadKey(row.id), text, participantName: row.person_name || null,
-          todayIso: today(), kind: "first", outreachId: String(row.id), linkedin: row.person_linkedin
+          todayIso: today(), kind: "first", outreachId: String(row.id), linkedin: row.person_linkedin, notBefore: coolOffUntil(account.id)
         });
         if (!queued.ok) return fail(response, sendJson, queued.status, queued.error);
         const goesOut = await replyGoesOut(account);
         sendJson(response, queued.duplicate ? 200 : 201, {
           success: true, reply: queued.reply, duplicate: queued.duplicate,
+          queue: (await placeInQueue(account.id, queued.reply.id).catch(() => null))?.own ?? null,
           goesOutAt: goesOut.at, goesOutToday: goesOut.today, goesOutSoon: goesOut.soon, goesOutNow: Boolean(goesOut.now), agentOff: Boolean(goesOut.agentOff),
           limitReached: Boolean(goesOut.limit), perDay: goesOut.perDay ?? null, window: windowLabel()
         });
@@ -3693,8 +3702,9 @@ export async function handleWarmupApi({ request, response, url, sendJson, readJs
       // reminder when they have not answered (власник 21.10: «такого бути не повинно»).
       // Only a conversation with nothing in it is a first message, through «Прогрів».
       const answerable = found.messages.some((message) => message.direction === "in" || message.direction === "out");
-      const [queue, goesOut] = await Promise.all([
+      const [queue, queued, goesOut] = await Promise.all([
         account ? repliesOf(account.id) : [],
+        account ? placeInQueue(account.id).catch(() => null) : null,
         door.open && account ? replyGoesOut(account) : null
       ]);
       // Перше повідомлення, яке не пішло, бо людина написала сама, видно тут: розмова вже є, а свого треду в нього не було.
@@ -3720,13 +3730,14 @@ export async function handleWarmupApi({ request, response, url, sendJson, readJs
           outreach
         })]))[0],
         messages: found.messages,
-        outbox: visibleReplies(own, found.messages),
+        outbox: visibleReplies(own, found.messages).map((reply) => ({ ...reply, queue: queued?.times.get(reply.id) ?? null })),
         // Чернетка з ChatGPT чи Claude (02.12): лише текст у полі відповіді, у черзі її немає.
         draft: replyDrafts?.get(accountId, threadKey) || null,
         reply: {
           canWrite: door.open && answerable,
           reason: !door.open ? door.reason : (answerable ? null : "Тут ще ніхто не відповів — це не відповідь, а перше повідомлення, і воно йде через «Прогрів»."),
           limit: REPLY_LIMIT,
+          queue: queued?.own ?? null,
           goesOutAt: goesOut?.at ?? null,
           goesOutToday: goesOut?.today ?? null,
           goesOutSoon: goesOut?.soon ?? false,
@@ -3776,7 +3787,7 @@ export async function handleWarmupApi({ request, response, url, sendJson, readJs
         const queued = await queueReply({
           accountId, threadKey, text: body.text,
           participantName: found.thread.participant?.name ?? null,
-          todayIso: today()
+          todayIso: today(), notBefore: coolOffUntil(account.id)
         });
         if (!queued.ok) return fail(response, sendJson, queued.status, queued.error);
         // Відповідь пішла в чергу: чернетка цієї розмови вже не потрібна.
@@ -3784,6 +3795,7 @@ export async function handleWarmupApi({ request, response, url, sendJson, readJs
         const goesOut = await replyGoesOut(account);
         sendJson(response, queued.duplicate ? 200 : 201, {
           success: true, reply: queued.reply, duplicate: queued.duplicate,
+          queue: (await placeInQueue(account.id, queued.reply.id).catch(() => null))?.own ?? null,
           goesOutAt: goesOut.at, goesOutToday: goesOut.today, goesOutSoon: goesOut.soon, goesOutNow: Boolean(goesOut.now), agentOff: Boolean(goesOut.agentOff),
           limitReached: Boolean(goesOut.limit), perDay: goesOut.perDay ?? null, window: windowLabel()
         });
@@ -4020,7 +4032,7 @@ export async function handleWarmupApi({ request, response, url, sendJson, readJs
         ? { toSend: [], waiting: 0, sentToday: 0, perDay: null }
         : await outboxPlan(account.id);
       // Перевірка ввімкнена і є що надсилати: сесія спершу читає скриньку.
-      const readFirst = outbox.toSend.length > 0 && await sendCheckOn(account.id);
+      const readFirst = outbox.toSend.length > 0 && Boolean(outbox.paced);
       // The folder's share, written down here and only here: the people the
       // poll counted become waiting invitations, and so does the place of a
       // person the agent could not reach earlier today. Idempotent: what is
@@ -4646,7 +4658,7 @@ export async function handleWarmupApi({ request, response, url, sendJson, readJs
         const run = await activeRun(account.id);
         // Not the warning pause: replies go out during it (власник 23.10).
         const stopAll = !run || account.health !== "ok" || account.status === "excluded";
-        const check = !stopAll && await sendCheckOn(account.id);
+        const check = !stopAll && await checksReply(account.id, replyId);
         const prepared = stopAll
           ? { allowed: false, reply: null, reason: "stopped" }
           : await prepareReply(account.id, replyId, {

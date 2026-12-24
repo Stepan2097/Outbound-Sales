@@ -317,6 +317,7 @@ function facebookView(lookup) {
 
 /** When a queued message goes out, in words — the same facts the Workspace screen shows. */
 function goesOut(answer) {
+  if (answer?.queue?.at) return `${answer.queue.place} у черзі акаунта, приблизно ${new Date(answer.queue.at).toLocaleString("uk-UA", { day: "numeric", month: "long", hour: "2-digit", minute: "2-digit", timeZone: "Europe/Kyiv" })}`;
   if (answer?.agentOff) return "чекає: для акаунта вимкнено синхронізацію повідомлень («Прогрів» → таблиця акаунтів)";
   if (answer?.limitReached) return `денний ліміт повідомлень акаунта вичерпано — піде ${answer.goesOutToday ? "сьогодні" : "завтра"}${answer.goesOutAt ? ` близько ${clock(answer.goesOutAt)}` : ""}`;
   if (answer?.goesOutNow) return `піде за кілька хвилин${answer.goesOutAt ? `, близько ${clock(answer.goesOutAt)}` : ""}`;

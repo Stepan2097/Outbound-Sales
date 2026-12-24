@@ -4,8 +4,9 @@ import test from "node:test";
 
 import { handleWarmupApi } from "../warmup/api.mjs";
 import { forgetAdoptionFolder } from "../warmup/people.mjs";
-import { HOLD_RETRY_MS, NOT_READ, asksToStop, prepareReply, sendStop } from "../warmup/outbox.mjs";
-import { grantLease, releaseLease } from "../warmup/scheduler.mjs";
+import { HOLD_RETRY_MS, NOT_READ, SEND_GAP_MS, asksToStop, prepareReply, queueTimes, repliesOf, sendStop } from "../warmup/outbox.mjs";
+import { finishRun, grantLease, leaseAccount, releaseLease, resetScheduler } from "../warmup/scheduler.mjs";
+import { SESSION_WINDOW } from "../warmup/schedule.mjs";
 import { DEFAULT_STRATEGY } from "../warmup/strategy.mjs";
 import { replyDraftStore } from "../warmup/reply-drafts.mjs";
 
@@ -359,6 +360,7 @@ test("нічого не змінилось: перше повідомлення 
   const first = await sendFirst();
   assert.equal(first.status, 201);
   assert.equal((await prepare(first.payload.reply.id)).reply.text, "Hi Ivan, thanks for connecting!");
+  rows.wl_events = rows.wl_events.filter((row) => !row.type.startsWith("outbox."));
   rows.wl_outreach = [];
   await store([OURS, THEIRS]);
   const made = await reply("Ось приклад");
@@ -619,4 +621,164 @@ test("37e029cb: перевірку перед відправкою вимкне�
   assert.equal(held.reason, NOT_READ);
   delete refuse.contacts;
   assert.equal((await askAgent(made.id)).allowed, true, "прочиталось: іде, скриньку для цього не читали");
+});
+
+// ── Довга черга (таск fdabe6af) ───────────────────────────────────────────
+
+const LINES = Array.from({ length: 12 }, (_, at) => `Повідомлення ${at + 1}`);
+const MIN = 60_000;
+/** Годинник у руках тесту: 28.12.2026, задана година за місцевим часом. База й сервер ходять за ним. */
+const clockAt = (context, hour) => {
+  resetScheduler();
+  context.mock.timers.enable({ apis: ["Date"], now: new Date(2026, 11, 28, hour, 0, 0).getTime() });
+  rows.wl_events = [];
+  switchCheck("acc-1", true);
+  return { pass: (ms) => context.mock.timers.setTime(Date.now() + ms), read: Date.now() };
+};
+/** Дванадцятеро вигаданих людей, кожен зі своєю розмовою. */
+async function twelve() {
+  const made = [];
+  for (const [at, text] of LINES.entries()) {
+    const thread = `t-${at}`;
+    await store([{ ...OURS, externalId: `o-${at}` }, { ...THEIRS, externalId: `i-${at}` }], { name: `Лід Номер${at}`, slug: `lead-${at}` }, thread);
+    const answer = await reply(text, { threadKey: thread });
+    assert.equal(answer.status, 201, answer.payload.error);
+    made.push(answer.payload);
+  }
+  return made;
+}
+/** Робітник і агент разом: взяв акаунт, прочитав скриньку, спитав дозвіл, надіслав, віддав акаунт. */
+async function session(sent, { crash = null, accountId = "acc-1" } = {}) {
+  const lease = await leaseAccount({ accountId, now: new Date() });
+  if (!lease.ok) return false;
+  const work = await plan(accountId);
+  if (work.inbox.due) inboxRead();
+  for (const item of work.outbox.toSend) {
+    const answer = (await post({ action: "outbox.prepare", accountId, replyId: item.id })).payload;
+    if (!answer.allowed) continue;
+    sent.push({ text: answer.reply.text, at: Date.now() });
+    if (crash) { resetScheduler(); return true; }
+    assert.equal((await post({ action: "outbox.sent", accountId, replyId: item.id })).payload.success, true);
+  }
+  await finishRun({ account: rows.wl_accounts.find((row) => row.id === accountId), run: null, leaseId: lease.lease.leaseId, ok: true });
+  return true;
+}
+
+test("fdabe6af: 12 повідомлень підряд приймаються, у кожного місце й час; ідуть по порядку, з паузою, за день не більше ліміту", async (context) => {
+  const clock = clockAt(context, 10);
+  const made = await twelve();
+  assert.deepEqual(made.map((row) => row.queue.place), LINES.map((_, at) => at + 1));
+  const times = made.map((row) => Date.parse(row.queue.at));
+  assert.ok(times.every((at, index) => !index || at - times[index - 1] >= SEND_GAP_MS), "час росте не менш як на паузу");
+  assert.equal(new Date(times[9]).getDate(), 28);
+  assert.equal(new Date(times[10]).getDate(), 29, "понад денний ліміт: завтра");
+  assert.equal(new Date(times[10]).getHours(), SESSION_WINDOW.startHour, "зранку, а не вночі");
+
+  const open = await openThread("t-4");
+  assert.equal(open.outbox[0].queue.place, 5, "місце видно в розмові");
+  assert.equal(open.reply.queue.place, 13, "і для того, що поставили б зараз");
+
+  const sent = [];
+  // Дві доби по дві хвилини, і сервер «перезапускають» після кожної сесії: пауза однак тримається.
+  for (let at = 0; at < 720; at += 1) {
+    if (await session(sent)) resetScheduler();
+    clock.pass(2 * MIN);
+  }
+  assert.deepEqual(sent.map((row) => row.text), LINES, "усі, по порядку, кожне раз");
+  assert.ok(sent.every((row, index) => !index || row.at - sent[index - 1].at >= SEND_GAP_MS));
+  assert.equal(sent.filter((row) => new Date(row.at).getDate() === 28).length, 10);
+  assert.equal(new Date(sent[10].at).getHours(), SESSION_WINDOW.startHour);
+  assert.ok(Math.abs(sent[9].at - times[9]) < 60 * MIN, "обіцяний час близький до справжнього");
+});
+
+test("fdabe6af: сесія впала після відправки: повідомлення не йде вдруге, решта йде; впала до неї: не зникає", async (context) => {
+  const clock = clockAt(context, 10);
+  await twelve();
+  const sent = [];
+  await session(sent, { crash: true });
+  assert.equal(sent.length, 1);
+  clock.pass(6 * MIN);
+  await session(sent);
+  assert.equal(sent.length, 1, "акаунт ще міг набирати: чекаємо");
+  // Наступна сесія спершу читає скриньку й бачить у розмові свої ж слова.
+  await store([{ externalId: "sent-0", direction: "out", body: LINES[0], sentAt: new Date(sent[0].at).toISOString() }], { name: "Лід Номер0", slug: "lead-0" }, "t-0");
+  clock.pass(6 * MIN);
+  await session(sent);
+  assert.equal((await repliesOf("acc-1"))[0].state, "sent", "знайдено в розмові");
+  clock.pass(6 * MIN);
+  await session(sent, { crash: true });
+  assert.deepEqual(sent.map((row) => row.text), LINES.slice(0, 2));
+  // Друга сесія впала, а слів у розмові немає: повідомлення лишилось у черзі й іде знову.
+  clock.pass(12 * MIN);
+  await session(sent);
+  assert.equal(sent.at(-1).text, LINES[1]);
+  assert.equal((await repliesOf("acc-1")).filter((row) => row.state === "waiting").length, 10);
+});
+
+test("fdabe6af: людина відповіла чи відмовилась, поки чекала: не йде, навіть коли перемикач потім вимкнули; наступні йдуть", async (context) => {
+  const clock = clockAt(context, 10);
+  await twelve();
+  clock.pass(MIN);
+  switchCheck("acc-1", false);
+  rows.wl_events.at(-1).created_at = new Date().toISOString();
+  await store([{ externalId: "late-0", direction: "in", body: "Дякую, поговорімо", sentAt: new Date().toISOString() }], { name: "Лід Номер0", slug: "lead-0" }, "t-0");
+  await store([{ externalId: "late-1", direction: "in", body: "Please stop messaging me", sentAt: new Date().toISOString() }], { name: "Лід Номер1", slug: "lead-1" }, "t-1");
+  const sent = [];
+  for (let at = 0; at < 10; at += 1) { await session(sent); clock.pass(4 * MIN); }
+  assert.equal(sent[0].text, LINES[2]);
+  const [first, second] = await repliesOf("acc-1");
+  assert.match(first.reason, /людина відповіла/);
+  assert.match(second.reason, /попросила більше їй не писати/);
+});
+
+test("fdabe6af: подвійне натискання не дає другого, скасоване звільняє місце, інший акаунт шле як раніше", async (context) => {
+  const clock = clockAt(context, 10);
+  const made = await twelve();
+  const again = await reply(LINES[3], { threadKey: "t-3" });
+  assert.equal(again.payload.duplicate, true);
+  assert.equal(again.payload.queue.place, 4);
+  assert.equal(events("outbox.queued").length, 12);
+  await ask("inbox/reply/cancel", { accountId: "acc-1", replyId: made[0].reply.id });
+  assert.equal((await openThread("t-3")).outbox[0].queue.place, 3);
+
+  // Другий акаунт без перевірки: п'ять у черзі, три за сесію, без місця в черзі.
+  await store([OURS, THEIRS], IVAN, "t-ivan", "acc-2");
+  for (let at = 0; at < 5; at += 1) {
+    const answer = await reply(`Інше ${at}`, { accountId: "acc-2" });
+    assert.equal(answer.status, 201);
+    assert.equal(answer.payload.queue, null);
+  }
+  const over = await reply("Інше 6", { accountId: "acc-2" });
+  assert.equal(over.status, 429);
+  assert.match(over.payload.error, /перевірку людини перед відправкою/);
+  const sent = [];
+  await session(sent, { accountId: "acc-2" });
+  assert.equal(sent.length, 3);
+  clock.pass(MIN);
+  await session(sent);
+  assert.equal(sent.at(-1).text, LINES[1], "черга першого акаунта не чекає на другий");
+});
+
+test("fdabe6af: черга не встигне за три доби: кажемо, коли ставлять", async (context) => {
+  clockAt(context, 10);
+  process.env.INBOX_REPLIES_PER_DAY = "2";
+  await store([OURS, THEIRS]);
+  let refused = null;
+  let taken = 0;
+  while (!refused && taken < 20) {
+    const answer = await reply(`Довга ${taken}`);
+    if (answer.status === 201) { taken += 1; assert.equal(answer.payload.queue.late, false); } else refused = answer;
+  }
+  assert.equal(taken, 8, "два на день: сьогодні й три наступні");
+  assert.equal(refused.status, 429);
+  assert.match(refused.payload.error, /понад три доби/);
+});
+
+test("fdabe6af: погоджене ввечері йде ввечері, а те, що перейшло на інший день, не йде вночі", () => {
+  const evening = new Date(2026, 11, 28, 21, 0, 0).getTime();
+  const row = (id, queuedMs) => ({ id, state: "waiting", queuedAt: new Date(queuedMs).toISOString() });
+  const today = queueTimes([row("a", evening)], { nowMs: evening }).get("a");
+  assert.ok(Date.parse(today.at) - evening < 10 * MIN);
+  const night = new Date(2026, 11, 29, 3, 0, 0).getTime();
+  assert.equal(new Date(queueTimes([row("a", evening)], { nowMs: night }).get("a").at).getHours(), SESSION_WINDOW.startHour);
 });

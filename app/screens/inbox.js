@@ -722,7 +722,22 @@ const clockOf = (iso) => {
   return Number.isFinite(at.getTime()) ? at.toLocaleTimeString("uk", { hour: "2-digit", minute: "2-digit" }) : "";
 };
 
+/** Місце в черзі акаунта й приблизний час (таск fdabe6af): «3-тє в черзі, приблизно сьогодні о 14:40». */
+export function warmupQueueText(queue) {
+  if (!queue) return "";
+  const place = `${queue.place}-${queue.place % 10 === 3 && queue.place % 100 !== 13 ? "тє" : "е"} в черзі`;
+  const at = new Date(queue.at || "");
+  if (!queue.at || !Number.isFinite(at.getTime())) return `${place}, час невідомий: акаунт зараз не відкрити`;
+  const days = Math.round((new Date(at).setHours(0, 0, 0, 0) - new Date().setHours(0, 0, 0, 0)) / 86_400_000);
+  const day = days <= 0 ? "сьогодні" : days === 1 ? "завтра" : at.toLocaleDateString("uk", { day: "numeric", month: "long" });
+  return `${place}, приблизно ${day} о ${clockOf(queue.at)}`;
+}
+
+/** Чому повідомлення, що чекає, може не піти: черга не встигає за три доби. */
+export const warmupQueueLate = (queue) => (queue?.late ? " Черга не встигає: за три доби воно вже не піде. Скасуйте зайві перед ним або напишіть пізніше." : "");
+
 export function warmupGoesOutText(reply) {
+  if (reply?.queue) return warmupQueueText(reply.queue);
   if (reply?.agentOff) return "коли для акаунта ввімкнуть синхронізацію повідомлень («Прогрів» → таблиця акаунтів)";
   if (reply?.goesOutNow) return reply.goesOutAt && clockOf(reply.goesOutAt) ? `за кілька хвилин — близько ${clockOf(reply.goesOutAt)}` : "за кілька хвилин";
   if (!reply?.goesOutAt) return "у наступну сесію акаунта";
@@ -756,7 +771,8 @@ function warmupOutboxHtml(accountName) {
   const items = replies.map((reply) => {
     const state = WARMUP_REPLY_STATE[reply.state] ? reply.state : "waiting";
     let line = "";
-    if (state === "waiting") line = `Піде з акаунта ${escapeHtml(accountName)} ${escapeHtml(warmupGoesOutText(open.reply))}. До того часу її можна скасувати.`;
+    if (state === "waiting" && reply.queue) line = `Піде з акаунта ${escapeHtml(accountName)} по черзі, між повідомленнями щонайменше 5 хвилин. До того часу його можна скасувати.${reply.reason ? ` ${escapeHtml(reply.reason)}` : ""}${warmupQueueLate(reply.queue)}`;
+    else if (state === "waiting") line = `Піде з акаунта ${escapeHtml(accountName)} ${escapeHtml(warmupGoesOutText(open.reply))}. До того часу її можна скасувати.`;
     else if (state === "sent") line = "Акаунт надіслав її; тут вона стане повідомленням після наступного читання листів.";
     else if (state === "failed") line = escapeHtml(reply.reason || "Агент не зміг надіслати.");
     else line = "Розмова за цей час пішла далі, тож акаунт її не надсилав. Напишіть знову, якщо ще актуально.";
@@ -769,7 +785,7 @@ function warmupOutboxHtml(accountName) {
     return `<li class="warmup-message is-out is-reply is-reply-${state}" data-warmup-reply="${escapeAttr(reply.id)}">
       <div class="warmup-message-head">
         <strong>${escapeHtml(accountName)}</strong>
-        <span class="warmup-reply-state">${escapeHtml(WARMUP_REPLY_STATE[state])}${state === "waiting" && open.reply?.goesOutAt && clockOf(open.reply.goesOutAt) ? ` · піде близько ${escapeHtml(clockOf(open.reply.goesOutAt))}` : state === "sent" && reply.at ? ` · ${escapeHtml(clockOf(reply.at))}` : ""}</span>
+        <span class="warmup-reply-state">${escapeHtml(WARMUP_REPLY_STATE[state])}${state === "waiting" && reply.queue ? ` · ${escapeHtml(warmupQueueText(reply.queue))}` : state === "waiting" && open.reply?.goesOutAt && clockOf(open.reply.goesOutAt) ? ` · піде близько ${escapeHtml(clockOf(open.reply.goesOutAt))}` : state === "sent" && reply.at ? ` · ${escapeHtml(clockOf(reply.at))}` : ""}</span>
       </div>
       <div class="warmup-message-body">${escapeHtml(reply.body || "")}</div>
       <p class="warmup-reply-note">${line}</p>

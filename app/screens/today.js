@@ -17,7 +17,7 @@
 import { api, escapeAttr, escapeHtml, onScreen, patchHtml, refreshIcons, uaPlural } from "../core.js";
 import { getCacheScope, onCacheReset, recallRead, recallScreen, rememberRead, rememberScreen } from "../cache.js";
 import { segmentedHtml } from "../controls.js";
-import { connectInboxWork, renderWarmupInbox, warmupAccountsNeedingPerson, warmupThreadAiLabel, warmupThreadTotal, showWarmupInboxThread, warmupGoesOutText, warmupMessageHtml, warmupProfileUrl } from "./inbox.js";
+import { connectInboxWork, renderWarmupInbox, warmupAccountsNeedingPerson, warmupThreadAiLabel, warmupThreadTotal, showWarmupInboxThread, warmupGoesOutText, warmupMessageHtml, warmupQueueLate, warmupQueueText, warmupProfileUrl } from "./inbox.js";
 import { showContactCard } from "./contacts.js";
 import { warmupState } from "./warmup-accounts.js";
 import { createCampaignFor } from "./lead-campaigns.js";
@@ -1376,9 +1376,9 @@ function pendingHtml(detail) {
   if (!waiting.length) return "";
   const who = detail.item.accountName || "акаунт";
   return `<ol class="warmup-messages warmup-outbox">${waiting.map((entry) => `<li class="warmup-message is-out is-reply is-reply-waiting">
-      <div class="warmup-message-head"><strong>${escapeHtml(who)}</strong><span class="warmup-reply-state">чекає відправки</span></div>
+      <div class="warmup-message-head"><strong>${escapeHtml(who)}</strong><span class="warmup-reply-state">чекає відправки${entry.queue ? ` · ${escapeHtml(warmupQueueText(entry.queue))}` : ""}</span></div>
       <div class="warmup-message-body">${escapeHtml(entry.body || "")}</div>
-      <p class="warmup-reply-note">Піде з акаунта ${escapeHtml(who)} у найближчу сесію. До того її можна скасувати.</p>
+      <p class="warmup-reply-note">Піде з акаунта ${escapeHtml(who)} ${entry.queue ? "по черзі" : "у найближчу сесію"}. До того її можна скасувати.${warmupQueueLate(entry.queue)}</p>
       <div class="warmup-reply-actions"><button class="text-button" type="button" data-today="cancel-reply" data-reply="${escapeAttr(entry.id)}"><i data-lucide="x"></i><span>Скасувати</span></button></div>
     </li>`).join("")}</ol>`;
 }

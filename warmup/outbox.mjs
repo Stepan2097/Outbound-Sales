@@ -1,5 +1,7 @@
 import { stopText } from "../triage/stops.mjs";
 import { anty } from "./db.mjs";
+import { SESSION_WINDOW, insideWindow } from "./schedule.mjs";
+import { sendCheckOn } from "./store.mjs";
 
 /**
  * Replies written in the portal, waiting for the account to send them.
@@ -24,8 +26,10 @@ import { anty } from "./db.mjs";
  * - Nothing that is not an answer. A thread in which nobody has written to the
  *   account is a cold message, which has its own allowance, its own copy rules
  *   and its own place in «Прогрів»; this is for replying to somebody who wrote.
- * - More than a few at a time, and more than a day's worth. A page that can put
- *   forty messages into one account's morning is a page that gets it banned.
+ * - More than a few at a time, and more than a day's worth, on an account whose
+ *   person check before sending is off. Where it is on, the queue is long (таск
+ *   fdabe6af): what is careful is the sending, one message at a time and never
+ *   past the day's limit, not the approving.
  * - A reply that waited so long that the conversation has moved on. It is shown
  *   as not sent, and nothing sends it.
  */
@@ -36,7 +40,9 @@ export const FAILED = "outbox.failed";
 export const CANCELLED = "outbox.cancelled";
 /** Не зараз: стан людини не прочитався. Відповідь і далі чекає, рядок лише каже чому (таск cb090f7b). */
 export const HELD = "outbox.held";
-export const OUTBOX_TYPES = [QUEUED, SENT, FAILED, CANCELLED, HELD];
+/** Агент дістав текст і набирає: з цієї миті повідомлення могло піти, навіть коли сесія впала й нічого не сказала (таск fdabe6af). */
+export const STARTED = "outbox.started";
+export const OUTBOX_TYPES = [QUEUED, SENT, FAILED, CANCELLED, HELD, STARTED];
 
 /** Скільки притримана відповідь не йде в план: інакше кожен збій CRM відкривав би браузер акаунта знов і знов. */
 export const HOLD_RETRY_MS = 30 * 60 * 1000;
@@ -59,6 +65,21 @@ export const REPLIES_PER_SESSION = 3;
 
 /** How long a reply keeps waiting before it is let go: after this the conversation has moved on. */
 export const EXPIRES_AFTER_MS = 72 * 60 * 60 * 1000;
+
+// ── Довга черга (таск fdabe6af) ───────────────────────────────────────────
+//
+// Діє на акаунті, де ввімкнено перевірку людини перед відправкою: лише вона помічає, що людина
+// відповіла, поки її повідомлення чекало. На решті все як було: до п'яти в черзі, кілька за сесію.
+
+/** Найменший проміжок між двома відправками акаунта. Рахується з бази, тож діє й після перезапуску. */
+export const SEND_GAP_MS = 5 * 60_000;
+/** Агент почав набирати й замовк: стільки чекаємо, перш ніж акаунт узагалі щось надсилатиме. */
+export const STARTED_WAIT_MS = 10 * 60_000;
+/** Повтор того самого питання в цей час: це той самий агент, до якого не дійшла відповідь. */
+const ASKED_AGAIN_MS = 60_000;
+/** Для приблизного часу: до першої відправки, і між сусідніми разом із сесією браузера й паузою після неї. */
+const FIRST_SLOT_MS = 4 * 60_000;
+const SLOT_MS = 10 * 60_000;
 
 /** How long a reply that is done stays on the conversation before it goes. */
 const DONE_STAYS_MS = 48 * 60 * 60 * 1000;
@@ -92,8 +113,14 @@ export function deriveReplies(events, { nowMs = Date.now() } = {}) {
   const queued = events.filter((row) => row.type === QUEUED);
   const verdicts = new Map();
   const holds = new Map();
+  const starts = new Map();
   for (const row of events) {
     if (row.type === QUEUED || !row.meta?.replyId) continue;
+    if (row.type === STARTED) {
+      const id = String(row.meta.replyId);
+      if (!starts.has(id) || String(row.created_at) > starts.get(id)) starts.set(id, String(row.created_at));
+      continue;
+    }
     if (row.type === HELD) {
       const last = holds.get(String(row.meta.replyId));
       if (!last || String(row.created_at) > String(last.created_at)) holds.set(String(row.meta.replyId), row);
@@ -128,6 +155,11 @@ export function deriveReplies(events, { nowMs = Date.now() } = {}) {
       queuedAt,
       state,
       at: verdict?.created_at ?? null,
+      startedAt: starts.get(String(row.id)) ?? null,
+      // Не пішла, бо не можна: агент її навіть не набирав.
+      stopped: verdict?.meta?.stopped === true,
+      // Стала в чергу під перевіркою: перевіряється, навіть коли перемикач потім вимкнули.
+      checked: row.meta?.checked === true,
       // Чому не пішла; для тієї, що чекає, чому її притримано.
       reason: state === "failed" ? String(verdict?.meta?.reason ?? "") : (state === "waiting" && hold ? String(hold.meta?.reason ?? "") : null),
       heldAt: state === "waiting" && hold ? hold.created_at : null
@@ -147,9 +179,66 @@ export async function repliesOf(accountId, options = {}) {
   return deriveReplies(await eventsFor(accountId), options);
 }
 
+const LONGER = "Довша черга працює на акаунті, де ввімкнено перевірку людини перед відправкою («Прогрів»).";
+
 /** Whether the account already sent a reply today — the one number the daily limit is counted by. */
 function sentToday(replies, todayIso) {
   return replies.filter((reply) => reply.state === "sent" && String(reply.at || "").startsWith(todayIso)).length;
+}
+
+/** Коли акаунт може надсилати далі: п'ять хвилин від останньої спроби, а після обірваної десять. */
+export function sendsAgainAt(replies) {
+  return Math.max(0, ...replies.map((reply) => {
+    if ((reply.state === "sent" || reply.state === "failed") && !reply.stopped) return Date.parse(reply.at) + SEND_GAP_MS;
+    return reply.startedAt ? Date.parse(reply.startedAt) + STARTED_WAIT_MS : 0;
+  }));
+}
+
+const isoDay = (ms) => new Date(ms).toISOString().slice(0, 10);
+
+/** Найближча мить, коли вікно роботи акаунтів відкрите. */
+function windowFrom(ms) {
+  const at = new Date(ms);
+  if (insideWindow(at)) return ms;
+  const opens = new Date(ms);
+  opens.setHours(SESSION_WINDOW.startHour, 0, 0, 0);
+  if (opens.getTime() <= ms) opens.setDate(opens.getDate() + 1);
+  return opens.getTime();
+}
+
+/** Погоджене сьогодні йде й увечері; те, що перейшло на інший день, чекає ранку, а не йде вночі. */
+const opensFor = (reply, ms) => (isoDay(ms) === String(reply.queuedAt).slice(0, 10) ? ms : windowFrom(ms));
+
+/**
+ * Черга акаунта, як вона піде: `id → { place, at, late }`. Час приблизний: проміжок, денний ліміт і
+ * години роботи враховано, черги інших акаунтів ні. `late`: до того часу мине три доби, і повідомлення не піде.
+ */
+export function queueTimes(replies, { nowMs = Date.now(), notBefore = 0 } = {}) {
+  const limit = repliesPerDay();
+  let cursor = Math.max(nowMs + FIRST_SLOT_MS, sendsAgainAt(replies), notBefore);
+  let day = isoDay(nowMs);
+  let used = sentToday(replies, day);
+  const times = new Map();
+  for (const [index, reply] of replies.filter((row) => row.state === "waiting").entries()) {
+    let at = opensFor(reply, Math.max(cursor, reply.heldAt ? Date.parse(reply.heldAt) + HOLD_RETRY_MS : 0));
+    if (isoDay(at) !== day) { day = isoDay(at); used = 0; }
+    if (used >= limit) {
+      at = windowFrom(Date.parse(`${day}T00:00:00.000Z`) + 24 * 60 * 60 * 1000);
+      day = isoDay(at);
+      used = 0;
+    }
+    const late = at > Date.parse(reply.queuedAt) + EXPIRES_AFTER_MS;
+    times.set(reply.id, { place: index + 1, at: new Date(at).toISOString(), late });
+    if (late) continue;
+    used += 1;
+    cursor = at + SLOT_MS;
+  }
+  return times;
+}
+
+/** Чи йде черга акаунта по одному, з перевіркою кожного. Перемикач вимкнули, а такі ще чекають: так само, доки не підуть. */
+async function isPaced(accountId, waiting) {
+  return waiting.some((reply) => reply.checked) || sendCheckOn(accountId);
 }
 
 /**
@@ -161,7 +250,7 @@ function sentToday(replies, todayIso) {
  * account twice.
  */
 export async function queueReply({
-  accountId, threadKey, text, participantName = null, todayIso, nowMs = Date.now(), kind = "reply", outreachId = null, linkedin = null
+  accountId, threadKey, text, participantName = null, todayIso, nowMs = Date.now(), kind = "reply", outreachId = null, linkedin = null, notBefore = 0
 }) {
   const body = cleanReply(text);
   if (!body) return { ok: false, status: 400, error: "Напишіть, що відповісти." };
@@ -175,17 +264,29 @@ export async function queueReply({
   const same = waiting.find((reply) => reply.threadKey === threadKey && sameText(reply.body, body));
   if (same) return { ok: true, reply: same, duplicate: true };
 
-  if (waiting.length >= WAITING_PER_ACCOUNT) {
+  const checked = await sendCheckOn(accountId);
+  if (checked) {
+    // Не встигне за три доби: кажемо тепер, а не мовчки не надсилаємо потім.
+    const mine = { id: "next", state: "waiting", queuedAt: new Date(nowMs).toISOString(), body };
+    const own = queueTimes([...replies, mine], { nowMs, notBefore }).get("next");
+    if (own.late) {
+      return {
+        ok: false, status: 429,
+        error: `Черга цього акаунта вже задовга: попереду ${waiting.length}, за добу йде до ${repliesPerDay()}. Повідомлення чекало б понад три доби, а таке вже не надсилаємо. Поставте його завтра або скасуйте зайві.`
+      };
+    }
+  }
+  if (!checked && waiting.length >= WAITING_PER_ACCOUNT) {
     return {
       ok: false, status: 429,
-      error: `З цього акаунта вже чекає ${waiting.length} відповідей — вони йдуть по кілька за сесію. Дочекайтесь, поки підуть, або скасуйте зайві.`
+      error: `З цього акаунта вже чекає ${waiting.length} відповідей — вони йдуть по кілька за сесію. Дочекайтесь, поки підуть, або скасуйте зайві. ${LONGER}`
     };
   }
   const limit = repliesPerDay();
-  if (sentToday(replies, todayIso) + waiting.length >= limit) {
+  if (!checked && sentToday(replies, todayIso) + waiting.length >= limit) {
     return {
       ok: false, status: 429,
-      error: `Ліміт на добу — ${limit} відповідей з одного акаунта, і його вже вибрано (надіслані й ті, що чекають). Далі — завтра.`
+      error: `Ліміт на добу — ${limit} відповідей з одного акаунта, і його вже вибрано (надіслані й ті, що чекають). Далі завтра. ${LONGER}`
     };
   }
 
@@ -195,7 +296,7 @@ export async function queueReply({
     type: QUEUED,
     message: "Reply queued",
     meta: {
-      threadKey, body, participantName, length: body.length,
+      threadKey, body, participantName, length: body.length, ...(checked ? { checked: true } : {}),
       ...(kind === "first" ? { kind: "first", outreachId: String(outreachId), linkedin } : {})
     }
   }).select("id,created_at").rows();
@@ -252,8 +353,13 @@ export async function repliesToSend(accountId, { todayIso, nowMs = Date.now() } 
   const waiting = replies.filter((reply) => reply.state === "waiting");
   const room = Math.max(0, repliesPerDay() - sentToday(replies, todayIso));
   const ready = waiting.filter((reply) => !reply.heldAt || nowMs - Date.parse(reply.heldAt) >= HOLD_RETRY_MS);
+  const paced = waiting.length > 0 && await isPaced(accountId, waiting);
+  const next = !paced ? ready.slice(0, Math.min(REPLIES_PER_SESSION, room))
+    : sendsAgainAt(replies) > nowMs ? []
+      : ready.filter((reply) => opensFor(reply, nowMs) <= nowMs).slice(0, Math.min(1, room));
   return {
-    toSend: ready.slice(0, Math.min(REPLIES_PER_SESSION, room)),
+    toSend: next,
+    paced,
     waiting: waiting.length,
     sentToday: sentToday(replies, todayIso),
     perDay: repliesPerDay()
@@ -354,10 +460,18 @@ export async function prepareReply(accountId, replyId, { todayIso, nowMs = Date.
   if (!reply || reply.state !== "waiting") return { allowed: false, reply, reason: reply ? reply.state : "unknown" };
   if (sentToday(replies, todayIso) >= repliesPerDay()) return { allowed: false, reply, reason: "limit" };
 
+  const again = reply.startedAt && nowMs - Date.parse(reply.startedAt) < ASKED_AGAIN_MS;
+  if (check && !again && sendsAgainAt(replies) > nowMs) return { allowed: false, reply, reason: "pace" };
+
   let stop = null;
   try {
     if (!readPerson) throw new Error("nobody to ask about the person");
     const person = await readPerson(reply);
+    // Минула сесія впала вже після «Надіслати»: ті самі слова стоять у розмові, тож удруге не йде.
+    if (check && reply.startedAt && !again && (person.ours || []).some((row) => row.storedAt > reply.startedAt && sameText(row.body, reply.body))) {
+      await note(accountId, SENT, replyId, "Reply found in the conversation after a broken session", { found: true });
+      return { allowed: false, reply: { ...reply, state: "sent" }, reason: "sent" };
+    }
     stop = check ? sendStop(reply, person) : statusStop(reply, person);
   } catch (error) {
     console.error(`[outbox] ${accountId}: the person could not be checked — ${error.message}`);
@@ -368,6 +482,7 @@ export async function prepareReply(accountId, replyId, { todayIso, nowMs = Date.
     await note(accountId, FAILED, replyId, forJournal(reply, stop), { reason: stop, stopped: true });
     return { allowed: false, reply, reason: stop };
   }
+  if (check && !again) await note(accountId, STARTED, replyId, "Reply is being typed");
   return { allowed: true, reply, reason: null };
 }
 

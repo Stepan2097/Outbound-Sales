@@ -15,6 +15,7 @@ import { loadPitchProducts, pitchProducts } from "../pitch-products.js";
 import { pitchProductChoices } from "../pitch-options.js";
 import { dropdownHtml } from "../dropdown.js";
 import { segmentedHtml, switchHtml } from "../controls.js";
+import { warmupQueueText } from "./inbox.js";
 // Stelemind (таск 95ef8e5d): фрейми, «Ця компанія», налаштування збагачення, облік фреймів.
 import { companyBlockHtml, enrichPanelHtml, framePickerHtml, framedProductId, framesTableHtml } from "./triage-frames.js";
 
@@ -1501,7 +1502,9 @@ async function sendLinkedin(outreachId) {
     tookNewContact();
     void loadRecent();
     const when = (iso) => new Date(iso).toLocaleString("uk-UA", { weekday: "short", hour: "2-digit", minute: "2-digit" });
-    say(about(contact, answer.goesOutNow
+    say(about(contact, answer.queue
+      ? `Повідомлення стало в чергу ${friend?.accountName || "акаунта"}: ${warmupQueueText(answer.queue)}.`
+      : answer.goesOutNow
       ? `Повідомлення піде з ${friend?.accountName || "акаунта"} за кілька хвилин — окремою короткою сесією.`
       : answer.limitReached
         ? `Денний ліміт повідомлень ${friend?.accountName || "акаунта"}${answer.perDay ? ` (${answer.perDay})` : ""} вичерпано — повідомлення піде ${answer.goesOutAt ? when(answer.goesOutAt) : "у наступну сесію"}.`
