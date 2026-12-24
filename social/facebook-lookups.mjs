@@ -117,6 +117,16 @@ export function failedState(row) {
   return search ? "paid" : null;
 }
 
+const settled = (run) => Boolean(run?.id && !run.ended);
+
+/** Людина просить повторити непрочитане: забути кроки без результату, а оплачені й прочитані лишити. */
+function forgetUnread(runs) {
+  for (const step of Object.keys(runs)) {
+    if (settled(runs[step]) || (step === "pages" && settled(runs["pages-2"]))) continue;
+    delete runs[step];
+  }
+}
+
 /**
  * Поставити пошук. Той самий контакт повторно не ставимо: активний (у черзі чи в роботі) віддається як є,
  * свіжий готовий (до тижня) теж, якщо не `force`.
@@ -133,7 +143,10 @@ export function queueLookup(store, { contactId, person, by = "", force = false }
   const last = store.items.find((row) => row.contactId === id);
   const failed = failedState(last);
   if (failed === "held" && !force) return { item: last, reused: true };
-  if (failed === "paid") {
+  // Готовий, але неповний (`partial`): кнопка повторює лише те, що не прочиталось, решта вже оплачена.
+  const again = Boolean(force && last?.runs && (failed === "held" || (last.state === "done" && last.partial)));
+  if (again) forgetUnread(last.runs);
+  if (again || failed === "paid") {
     Object.assign(last, { state: "queued", attempts: 0, claimedAt: null, finishedAt: null, error: "" });
     return { item: last, reused: false };
   }

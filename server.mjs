@@ -4087,6 +4087,16 @@ async function runFacebookLookupViaApify(item) {
     const items = addCost(await pay("search", actorId, facebookSearchInput(queries)));
     let candidates = facebookCandidatesFromResults(items);
     const notes = [];
+    item.partial = false;
+    // Крок не вдався. Оплачено, але не прочиталось: пошук чекає повтору, який візьме все оплачене. Інакше
+    // результат віддаємо без цього кроку, і кнопка повторить лише його.
+    const missed = (what, error) => {
+      if (error?.code === "paid_unread") throw error;
+      item.partial = true;
+      const why = { paid_unknown: "чи цей запуск оплачено, невідомо", paid_ended: "платний запуск скінчився без результату" }[error?.code]
+        || String(error?.message || error).replace(/token=[^&\s]+/gi, "token=***").slice(0, 100);
+      notes.push(`${what} не прочитано: ${why}. «Шукати ще раз» повторить лише цей крок.`);
+    };
 
     // Крок 2а: LinkedIn людини: місто, школи, всі місця роботи, фото. Без нього звіряємо лише з даними з бази.
     let linkedin = null;
@@ -4098,7 +4108,7 @@ async function runFacebookLookupViaApify(item) {
         linkedin = row && facebookNameMatches(item.person.name, row.name) ? row : null;
         if (!linkedin) notes.push("LinkedIn повернув профіль з іншим іменем: його не враховано.");
       } catch (error) {
-        notes.push(`LinkedIn не прочитано: ${String(error?.message || error).replace(/token=[^&\s]+/gi, "token=***").slice(0, 100)}.`);
+        missed("LinkedIn", error);
       }
     }
 
@@ -4124,7 +4134,7 @@ async function runFacebookLookupViaApify(item) {
           return found ? facebookEnrichCandidate(row, found) : row;
         });
       } catch (error) {
-        notes.push(`Сторінки кандидатів не прочитано: ${String(error?.message || error).replace(/token=[^&\s]+/gi, "token=***").slice(0, 100)}.`);
+        missed("Сторінки кандидатів", error);
       }
     }
 

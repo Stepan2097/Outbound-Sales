@@ -24,12 +24,20 @@ globalThis.fetch = async (input, init) => {
   const start = /api\\.apify\\.com\\/v2\\/acts\\/.*\\/runs/.test(url);
   if (start && trouble() === "refused") return new Response("no credit", { status: 402 });
   if (start && trouble() === "cut") { await stubbed(input, init); throw Object.assign(new TypeError("fetch failed"), { cause: { code: "ECONNRESET" } }); }
+  // «linkedin:…» і «pages:…»: збій лише в цього актора, решта працює.
+  const [step, kind] = trouble().split(":");
+  if (kind && url.includes({ linkedin: "harvestapi", pages: "memo23" }[step])) {
+    if (kind === "datasets" && url.includes("/v2/datasets/")) throw new TypeError("fetch failed");
+    if (kind === "refused" && start) return new Response("no credit", { status: 402 });
+    if (kind === "cut" && start) { await stubbed(input, init); throw Object.assign(new TypeError("fetch failed"), { cause: { code: "ECONNRESET" } }); }
+    if (kind === "ended" && url.includes("/v2/actor-runs/")) return Response.json({ data: { id: "x", status: "FAILED" } });
+  }
   if (url.includes("/v2/datasets/") && trouble() === "datasets") throw new TypeError("fetch failed");
   return stubbed(input, init);
 };
 `;
 
-async function withServer(saved, run) {
+async function withServer(saved, run, items = { [ACTOR]: [{ organicResults: [] }] }) {
   const directory = await mkdtemp(join(tmpdir(), "outbound-fb-pay-"));
   const file = (name) => join(directory, name);
   await writeFile(file("state.json"), JSON.stringify({ version: 1, ...saved }), "utf8");
@@ -40,7 +48,7 @@ async function withServer(saved, run) {
       ...process.env, PORT: "0", STATE_FILE_PATH: file("state.json"), MCP_LOG_PATH: file("mcp-log.jsonl"), AUTH_DEV_BYPASS: "1",
       WARMUP_SCHEDULER_DISABLED: "1", ANTHROPIC_API_KEY: "", OPENROUTER_API_KEY: "", APIFY_API_TOKEN: "test-apify-token-xyz",
       NODE_OPTIONS: `--import ${STUB} --import ${pathToFileURL(file("trouble.mjs"))}`, TROUBLE_FILE: file("trouble"),
-      STUB_NETWORK_LOG: file("net.log"), STUB_APIFY_ITEMS: JSON.stringify({ [ACTOR]: [{ organicResults: [] }] })
+      STUB_NETWORK_LOG: file("net.log"), STUB_APIFY_ITEMS: JSON.stringify(items)
     },
     stdio: ["ignore", "pipe", "ignore"]
   });
@@ -61,6 +69,11 @@ async function withServer(saved, run) {
         throw new Error("пошук не закінчився");
       },
       starts: async () => (await readFile(file("net.log"), "utf8").catch(() => "")).split("\n").filter((line) => line.startsWith(`apify ${ACTOR}`)).length,
+      // Усі платні запуски, за кроками.
+      paid: async () => (await readFile(file("net.log"), "utf8")).split("\n").reduce((count, line) => {
+        const step = line.startsWith("apify ") && ["google", "harvestapi", "memo23"].find((name) => line.includes(name));
+        return step ? { ...count, [step]: count[step] + 1 } : count;
+      }, { google: 0, harvestapi: 0, memo23: 0 }),
       state: async () => JSON.parse(await readFile(file("state.json"), "utf8"))
     });
   } finally {
@@ -144,4 +157,55 @@ test("Apify відмовив до запуску: повтор звичайни�
     assert.equal(await starts(), 2);
     assert.ok((await state()).facebookLookups.items[0].runs.search.id, "номер запуску на диску");
   });
+});
+
+// Один кандидат з тим самим іменем: пошук доходить до платних LinkedIn і сторінок кандидатів (суддя, коло 1).
+const FULL = {
+  [ACTOR]: [{ organicResults: [{ url: "https://www.facebook.com/ivan.petrenko.stand", title: "Ivan Petrenko | Facebook", description: "Lives in Kyiv" }] }],
+  "harvestapi/linkedin-profile-scraper": [{ firstName: "Ivan", lastName: "Petrenko", experience: [{ companyName: "Stand Co" }] }],
+  "memo23/facebook-profile-scraper": [{ username: "ivan.petrenko.stand", workHistory: [{ organization: "Stand Co" }] }]
+};
+const ONCE = { google: 1, harvestapi: 1, memo23: 1 };
+
+test("оплачено LinkedIn чи сторінки, а результат не прочитався: повтор і кнопка дочитують, нових запусків 0", async () => {
+  for (const step of ["linkedin", "pages"]) for (const force of [false, true]) {
+    await withServer({}, async ({ trouble, ask, settled, paid }) => {
+      await trouble(`${step}:datasets`);
+      await ask("ivan");
+      const failed = await settled("ivan");
+      assert.equal(failed.state, "failed");
+      assert.match(failed.error, /без нової оплати/);
+      await trouble("");
+      await ask("ivan", force);
+      const done = await settled("ivan");
+      assert.equal(done.found?.url, "https://www.facebook.com/ivan.petrenko.stand", "результат повний");
+      assert.deepEqual(await paid(), ONCE, `${step}, ${force ? "кнопка" : "сам"}`);
+
+      await ask("ivan", true);
+      await settled("ivan");
+      assert.deepEqual(await paid(), { google: 2, harvestapi: 2, memo23: 2 }, "після повного пошуку «шукати знову» працює, як раніше");
+    }, FULL);
+  }
+});
+
+test("LinkedIn чи сторінки не вдались зовсім: сам не платить, кнопка повторює лише цей крок", async () => {
+  // Скільки запусків цього кроку до кнопки; сторінки після запуску без результату одразу беруться вдруге, як раніше.
+  for (const [step, kind, before] of [["linkedin", "cut", 1], ["linkedin", "ended", 1], ["linkedin", "refused", 0], ["pages", "cut", 1], ["pages", "ended", 2], ["pages", "refused", 0]]) {
+    await withServer({}, async ({ trouble, ask, settled, paid }) => {
+      const actor = step === "linkedin" ? "harvestapi" : "memo23";
+      await trouble(`${step}:${kind}`);
+      await ask("ivan");
+      const partial = await settled("ivan");
+      assert.equal(partial.state, "done", `${step} ${kind}`);
+      assert.match(partial.note, /«Шукати ще раз» повторить лише цей крок/);
+      await trouble("");
+      assert.equal((await ask("ivan")).reused, true);
+      assert.deepEqual(await paid(), { ...ONCE, [actor]: before }, `${step} ${kind}: сам не платить`);
+      await ask("ivan", true);
+      const done = await settled("ivan");
+      assert.equal(done.found?.url, "https://www.facebook.com/ivan.petrenko.stand");
+      assert.doesNotMatch(done.note, /не прочитано/);
+      assert.deepEqual(await paid(), { ...ONCE, [actor]: before + 1 }, `${step} ${kind}: кнопка`);
+    }, FULL);
+  }
 });
