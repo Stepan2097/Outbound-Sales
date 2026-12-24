@@ -49,6 +49,74 @@ export function knownFacebook(contact = {}) {
   return /facebook\.com\//i.test(url) ? url : "";
 }
 
+// ── За пошук платимо раз (таск e5796674) ───────────────────────────────────
+// Кожен платний запуск лишає слід у `item.runs[крок]` і на диску: `{ at }` перед запуском, `{ at, id }`, щойно
+// Apify назвав номер, `ended`, коли запуск скінчився без результату. Слід із номером: повтор читає оплачене.
+// Слід без номера: чи списано гроші, невідомо, тож сам пошук не повторюється, вирішує людина.
+
+const PAY_AGAIN = "Сам не повторюється; «Спробувати ще раз» запустить новий платний пошук.";
+const UNKNOWN = `Пошук урвався під час запуску: чи його оплачено, невідомо. ${PAY_AGAIN}`;
+const endedText = (status) => `Платний запуск скінчився без результату (${status}). ${PAY_AGAIN}`;
+const heldError = (message, code) => Object.assign(new Error(message), { code });
+
+/** Відмова, за якої Apify запуску не починав: код 4xx (крім 408) або до адреси не дійшли. */
+function neverStarted(error) {
+  return /returned HTTP 4(?!08)\d\d/.test(error?.message || "") || ["ECONNREFUSED", "ENOTFOUND", "EAI_AGAIN"].includes(error?.cause?.code);
+}
+
+/**
+ * Один платний крок пошуку. `run(note)` запускає актор і кличе `note.starting()` перед запуском та
+ * `note.started(id)` після; `read(id)` безплатно читає вже запущений: `{ rows }` або `{ ended: статус }`;
+ * `save()` пише стан на диск.
+ */
+export async function payOnce(item, step, { run, read, save }) {
+  const runs = item.runs ||= {};
+  const paid = async () => {
+    const answer = await read(runs[step].id).catch((error) => {
+      throw heldError(`Пошук оплачено, але результат не прочитався (${clean(error?.message).slice(0, 100)}). Повтор візьме його без нової оплати.`, "paid_unread");
+    });
+    if (!answer.ended) return answer.rows;
+    runs[step].ended = answer.ended;
+    throw heldError(endedText(answer.ended), "paid_ended");
+  };
+  if (runs[step]) {
+    if (!runs[step].id) throw heldError(UNKNOWN, "paid_unknown");
+    if (runs[step].ended) throw heldError(endedText(runs[step].ended), "paid_ended");
+    return paid();
+  }
+  try {
+    return await run({
+      async starting() {
+        runs[step] = { at: new Date().toISOString() };
+        // Слід не записався: запуску не буде, платити ще ні за що.
+        try { await save(); } catch (error) { delete runs[step]; throw error; }
+      },
+      async started(id) {
+        if (!id) return;
+        runs[step].id = id;
+        await save().catch((error) => console.warn(`[facebook] номер запуску не записано: ${error.message}`));
+      }
+    });
+  } catch (error) {
+    if (!runs[step]) throw error;
+    if (runs[step].id) return paid();
+    if (!neverStarted(error)) throw heldError(UNKNOWN, "paid_unknown");
+    delete runs[step];
+    throw error;
+  }
+}
+
+/** Пошуки, що впали до 24.12, сліду не мають: через Apify вони могли бути оплачені. */
+const oldPaid = (row) => !row.runs && row.profile === "apify" && !/^(Apify не налаштовано|Немає імені)/.test(row.error || "");
+
+/** Пошук, що впав: `held` (сам не повторюється), `paid` (повтор візьме оплачене) або null (звичайний повтор). */
+export function failedState(row) {
+  if (row?.state !== "failed") return null;
+  const search = row.runs?.search;
+  if (search ? !search.id || search.ended : oldPaid(row)) return "held";
+  return search ? "paid" : null;
+}
+
 /**
  * Поставити пошук. Той самий контакт повторно не ставимо: активний (у черзі чи в роботі) віддається як є,
  * свіжий готовий (до тижня) теж, якщо не `force`.
@@ -61,10 +129,18 @@ export function queueLookup(store, { contactId, person, by = "", force = false }
   // заблокував, а їхні «збігів нема» не перевірені. Свіжий лише той, що шукав Apify (таск c25283f7).
   const fresh = store.items.find((row) => row.contactId === id && row.state === "done" && row.result?.searched?.via === "apify" && now - new Date(row.finishedAt) < REUSE_MS);
   if (fresh && !force) return { item: fresh, reused: true };
+  // Останній пошук упав після оплати: оплачене беремо і на вимогу людини, а непевне повторює лише вона.
+  const last = store.items.find((row) => row.contactId === id);
+  const failed = failedState(last);
+  if (failed === "held" && !force) return { item: last, reused: true };
+  if (failed === "paid") {
+    Object.assign(last, { state: "queued", attempts: 0, claimedAt: null, finishedAt: null, error: "" });
+    return { item: last, reused: false };
+  }
   const item = {
     id: `fb_${now.getTime().toString(36)}${Math.random().toString(36).slice(2, 7)}`,
     contactId: id, state: "queued", by, person, attempts: 0,
-    createdAt: now.toISOString(), claimedAt: null, finishedAt: null, profile: "", result: null, error: ""
+    createdAt: now.toISOString(), claimedAt: null, finishedAt: null, profile: "", result: null, error: "", runs: {}
   };
   store.items.unshift(item);
   store.items.length = Math.min(store.items.length, LIMIT);
@@ -75,7 +151,7 @@ export function queueLookup(store, { contactId, person, by = "", force = false }
 export function claimNext(store, now = new Date()) {
   for (const row of store.items) {
     if (row.state === "running" && now - new Date(row.claimedAt) > STALE_RUNNING_MS) {
-      if (row.attempts >= MAX_ATTEMPTS) { row.state = "failed"; row.finishedAt = now.toISOString(); row.error = "Агент не повернув результат."; }
+      if (row.attempts >= MAX_ATTEMPTS) { row.state = "failed"; row.finishedAt = now.toISOString(); row.error = failedState(row) === "held" ? UNKNOWN : "Агент не повернув результат."; }
       else row.state = "queued";
     }
   }
