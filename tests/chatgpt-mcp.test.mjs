@@ -99,6 +99,16 @@ test("сервер: постійна адреса MCP пускає в /mcp як 
       const response = await fetch(`${origin}${path}`, { ...init, headers: { "content-type": "application/json", ...(init.headers || {}) } });
       return { status: response.status, body: response.status === 202 ? null : await response.json() };
     };
+    // Журнал пишеться після відповіді: чекаємо сам запис, а не 50 мс, на завантаженому сервері їх мало.
+    const logWith = async (tool) => {
+      let log;
+      for (let left = 100; left > 0; left -= 1) {
+        log = await json("/api/account/mcp-log");
+        if (log.body.entries?.[0]?.tool === tool) break;
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      }
+      return log;
+    };
     // Власник 30.11: адреса вже створена й завжди видна — своя для ChatGPT і своя для Claude.
     const first = await json("/api/account/tokens");
     assert.equal(first.status, 200);
@@ -120,8 +130,7 @@ test("сервер: постійна адреса MCP пускає в /mcp як 
 
     // Кожен виклик інструмента — у журналі: хто, що й з чим (30.11: «по логах глянути, хто накосячив»).
     await json(`/mcp?key=${key}`, { method: "POST", body: JSON.stringify(rpc(3, "tools/call", { name: "send_message", arguments: { account_id: "nobody", thread_key: "t", text: "Привіт" } })) });
-    await new Promise((resolve) => setTimeout(resolve, 100));
-    const log = await json("/api/account/mcp-log");
+    const log = await logWith("send_message");
     assert.equal(log.status, 200);
     assert.equal(log.body.entries[0].tool, "send_message");
     assert.equal(log.body.entries[0].email, "developer@localhost");
@@ -132,8 +141,7 @@ test("сервер: постійна адреса MCP пускає в /mcp як 
     const taken = await json("/api/account/tokens?user=dev-user");
     assert.equal(taken.body.links[0].key, key);
     assert.equal((await json("/api/account/tokens?user=nobody")).status, 404);
-    await new Promise((resolve) => setTimeout(resolve, 50));
-    assert.equal((await json("/api/account/mcp-log")).body.entries[0].tool, "copied_key");
+    assert.equal((await logWith("copied_key")).body.entries[0].tool, "copied_key");
 
     // Ключем адрес не побачити й не змінити.
     assert.equal((await json("/api/account/tokens", { headers: { authorization: `Bearer ${key}` } })).status, 403);
@@ -167,8 +175,7 @@ test("сервер: постійна адреса MCP пускає в /mcp як 
     assert.ok(revoked.body.revoked >= 1);
     assert.equal((await json(`/mcp?key=${fresh}`, { method: "POST", body: JSON.stringify(rpc(7, "tools/list")) })).status, 401, "відкликана адреса не працює");
     assert.equal((await json("/api/account/tokens?user=nobody", { method: "DELETE" })).status, 404);
-    await new Promise((resolve) => setTimeout(resolve, 50));
-    const revokedLog = (await json("/api/account/mcp-log")).body.entries[0];
+    const revokedLog = (await logWith("revoked_key")).body.entries[0];
     assert.equal(revokedLog.tool, "revoked_key");
     assert.equal(JSON.stringify(revokedLog).includes(fresh), false);
   } finally {
