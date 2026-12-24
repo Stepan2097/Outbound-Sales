@@ -4236,13 +4236,17 @@ async function researchTriageCompany(contact, { force = false, productId = "" } 
   const prospect = taken.prospect;
   const note = await researchCompanyForProspect(prospect, { force, product: productId ? signalProductText(productId) : "" });
   const dossier = state.accountDossiers[accountKeyForProspect(prospect)];
+  let stop = "";
   if (dossier && (force || !dossier.brief)) {
     try { dossier.brief = await writeCompanyBrief(prospect) || dossier.brief || null; }
-    catch (error) { console.warn(`[triage] company brief: ${error.message}`); }
+    catch (error) {
+      if (error?.code === "spend_limit") stop = error.message;
+      console.warn(`[triage] company brief: ${error.message}`);
+    }
   }
   try { await saveCompanyToCrm(dossier); }
   catch (error) { console.warn(`[triage] company → CRM: ${error.message}`); }
-  return { note, company: companyView(dossier) };
+  return { note: stop ? `${note} Опису немає: ${stop}.` : note, stop, company: companyView(dossier) };
 }
 
 /**
@@ -4860,9 +4864,10 @@ function prepareTriageContact(contactId, options = {}, { redraft = false, cacheS
           let note;
           if (fresh?.brief) { job.company = companyView(fresh); note = "уже в досьє"; }
           else {
-            const { company } = await withStep("company", () => researchTriageCompany(contact, { productId: wanted.productId }));
+            const { company, stop } = await withStep("company", () => researchTriageCompany(contact, { productId: wanted.productId }));
             job.company = company;
             note = company?.summary ? "досьє зібрано" : "у відкритих джерелах майже нічого";
+            if (stop) note += `; опису немає: ${stop}`;
           }
           // «Перед розмовою» — з тим самим досьє; не вийшло — картка лишається як була.
           // Перемикач «Сигнали компанії і «Перед розмовою»» (таск 95ef8e5d).
@@ -4870,7 +4875,10 @@ function prepareTriageContact(contactId, options = {}, { redraft = false, cacheS
             try {
               job.beforeCall = await withStep("signals", () => buildBeforeCall(contact, { productId: wanted.productId }));
               job.company = companyView(companyDossierForContact(contact)) || job.company;
-            } catch (error) { console.warn(`[triage] before-call ${contactId}: ${error.message}`); }
+            } catch (error) {
+              if (error?.code === "spend_limit") note += `; «Перед розмовою» немає: ${error.message}`;
+              console.warn(`[triage] before-call ${contactId}: ${error.message}`);
+            }
           }
           return { note: `${note}${job.beforeCall ? (job.beforeCall.empty ? "; сигналів за 90 днів не знайдено" : `; фактів перед розмовою: ${job.beforeCall.facts.length}`) : ""}` };
         })
