@@ -87,14 +87,17 @@ export function leadCampaignById(id) {
 /**
  * Кампанія кожної людини: перша жива кампанія за порядком, у чиїй папці вона є.
  * Чиста частина — `pickCampaign`, щоб правило перевірялось без бази.
+ *
+ * `withPaused` лише для звіту (таск fb4eaec9): пауза спиняє нові повідомлення, а зроблене
+ * лишається за своєю кампанією. Усі інші питають без нього, і кампанії на паузі для них немає.
  */
-export function pickCampaign(folderIds, campaigns) {
+export function pickCampaign(folderIds, campaigns, { withPaused = false } = {}) {
   const mine = new Set(folderIds);
-  return campaigns.find((campaign) => campaign.state === "active" && campaign.folderIds.some((id) => mine.has(id))) || null;
+  return campaigns.find((campaign) => (withPaused || campaign.state === "active") && campaign.folderIds.some((id) => mine.has(id))) || null;
 }
 
-export async function campaignsByContact(contactIds) {
-  const campaigns = leadCampaigns().filter((campaign) => campaign.state === "active" && campaign.folderIds.length);
+export async function campaignsByContact(contactIds, { withPaused = false } = {}) {
+  const campaigns = leadCampaigns().filter((campaign) => (withPaused || campaign.state === "active") && campaign.folderIds.length);
   const found = new Map();
   const ids = [...new Set((contactIds || []).map(String).filter(Boolean))];
   if (!campaigns.length || !ids.length) return found;
@@ -105,7 +108,7 @@ export async function campaignsByContact(contactIds) {
     for (const row of rows) foldersOf.set(String(row.contact_id), [...(foldersOf.get(String(row.contact_id)) || []), String(row.folder_id)]);
   }
   for (const [contactId, folderIds] of foldersOf) {
-    const campaign = pickCampaign(folderIds, campaigns);
+    const campaign = pickCampaign(folderIds, campaigns, { withPaused });
     if (campaign) found.set(contactId, campaign);
   }
   return found;
