@@ -1869,7 +1869,10 @@ export async function handleWarmupApi({ request, response, url, sendJson, readJs
     // a person → who answered. And, beside it, what needs a person now: people to
     // write to, replies to read, accounts that are stuck.
     if (method === "GET" && path === "/home") {
-      sendJson(response, 200, { success: true, ...await cachedAnswer("warmup/home", () => homeView(readCampaigns(), writer)) });
+      const view = await cachedAnswer("warmup/home", () => homeView(readCampaigns(), writer));
+      // Відповідь у пам'яті одна на всіх, тож чужі чернетки прибираються з копії для того, хто просить.
+      const toWrite = view.toWrite.map((person) => (mayWriteAs && !mayWriteAs(person.accountId) ? { ...person, draft: null } : person));
+      sendJson(response, 200, { success: true, ...view, toWrite });
       return true;
     }
 
@@ -1879,6 +1882,8 @@ export async function handleWarmupApi({ request, response, url, sendJson, readJs
       if (!body) return fail(response, sendJson, 400, "Некоректне тіло JSON");
       const row = await acceptedRow(String(body.outreachId || ""));
       if (!row) return fail(response, sendJson, 404, "Ця людина вже не серед тих, хто прийняв і мовчить.");
+      // Чернетка належить тому, хто веде акаунт: чужу не прочитати й не переписати (таск cb2f8332).
+      if (mayWriteAs && !mayWriteAs(row.account_id)) return fail(response, sendJson, 403, FOREIGN_ACCOUNT_WRITE);
       if (!writer?.write) return fail(response, sendJson, 503, "На цьому сервері немає кому писати повідомлення.");
       if (!body.force) {
         const { drafts } = await firstMarks([String(row.id)]);
@@ -1950,6 +1955,7 @@ export async function handleWarmupApi({ request, response, url, sendJson, readJs
       if (!body) return fail(response, sendJson, 400, "Некоректне тіло JSON");
       const row = await acceptedRow(String(body.outreachId || ""));
       if (!row) return fail(response, sendJson, 404, "Ця людина вже не серед тих, хто прийняв і мовчить.");
+      if (mayWriteAs && !mayWriteAs(row.account_id)) return fail(response, sendJson, 403, FOREIGN_ACCOUNT_WRITE);
       await dismissFirst(row);
       sendJson(response, 200, { success: true });
       return true;

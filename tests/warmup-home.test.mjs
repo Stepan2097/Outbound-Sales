@@ -5,7 +5,7 @@ import { createServer } from "node:http";
 import test from "node:test";
 
 import { handleWarmupApi } from "../warmup/api.mjs";
-import { FOREIGN_ACCOUNT_WRITE } from "../warmup/account-owner.mjs";
+import { FOREIGN_ACCOUNT_WRITE, leadsAccount } from "../warmup/account-owner.mjs";
 import { forgetAdoptionFolder } from "../warmup/people.mjs";
 import { TO_WRITE_LIMIT } from "../warmup/first-messages.mjs";
 import { DEFAULT_STRATEGY } from "../warmup/strategy.mjs";
@@ -452,6 +452,55 @@ test("дві одночасні вимоги однієї чернетки — �
   assert.equal(a.status, 200);
   assert.equal(b.status, 200);
   assert.equal(asked.length, 1);
+});
+
+// Чужа чернетка (таск cb2f8332): o-1 запрошував acc-1, o-3 запрошував acc-2.
+const LEADGENS = { "acc-1": "u-1", "acc-2": "u-2" };
+const asPerson = (profile, leadgens = LEADGENS) => { mayWriteAs = (accountId) => leadsAccount(profile, leadgens, accountId); };
+const draftOf = async (outreachId) => (await home()).toWrite.find((row) => row.outreachId === outreachId).draft;
+
+test("чужа чернетка першого повідомлення: не прочитати, не написати, не переписати, не прибрати", async () => {
+  await ask("first-messages/draft", { outreachId: "o-1" });
+  const text = (await draftOf("o-1")).text;
+  const before = JSON.stringify(rows.wl_events);
+  const calls = asked.length;
+
+  const refused = async (label, route, body) => {
+    const answer = await ask(route, body);
+    assert.equal(answer.status, 403, label);
+    assert.deepEqual(answer.payload, { success: false, error: FOREIGN_ACCOUNT_WRITE }, label);
+  };
+  asPerson({ id: "u-2", role: "user" });
+  await refused("прочитати готову", "first-messages/draft", { outreachId: "o-1" });
+  await refused("переписати", "first-messages/draft", { outreachId: "o-1", force: true, instruction: "коротше" });
+  await refused("прибрати зі списку", "first-messages/dismiss", { outreachId: "o-1" });
+  assert.equal(await draftOf("o-1"), null, "Головна не показує чужої чернетки");
+  asPerson({ id: "u-1", role: "user" });
+  await refused("написати нову", "first-messages/draft", { outreachId: "o-3" });
+
+  // Права не прочитались: відмова, а не дозвіл.
+  asPerson({ id: "u-1", role: "user" }, null);
+  await refused("немає списку, хто що веде", "first-messages/draft", { outreachId: "o-1" });
+  asPerson(null);
+  await refused("немає профілю", "first-messages/draft", { outreachId: "o-1" });
+
+  assert.equal(asked.length, calls, "модель не викликано");
+  assert.equal(JSON.stringify(rows.wl_events), before, "у базі нічого не змінилось");
+
+  asPerson({ id: "u-1", role: "user" });
+  assert.equal((await draftOf("o-1")).text, text, "своя чернетка та сама");
+});
+
+test("своя чернетка й адміністратор: читають, переписують і прибирають, як раніше", async () => {
+  for (const profile of [{ id: "u-1", role: "user" }, { id: "u-9", role: "admin" }]) {
+    asPerson(profile);
+    const start = asked.length;
+    assert.equal((await ask("first-messages/draft", { outreachId: "o-1", force: true })).status, 200);
+    assert.equal((await ask("first-messages/draft", { outreachId: "o-1" })).payload.reused, true);
+    assert.equal(asked.length, start + 1);
+    assert.match((await draftOf("o-1")).text, /Hi Person o-1/);
+  }
+  assert.equal((await ask("first-messages/dismiss", { outreachId: "o-1" })).status, 200);
 });
 
 // ── Надіслати ─────────────────────────────────────────────────────────────
