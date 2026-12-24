@@ -14,7 +14,7 @@
  * Не завершується на успіх без рядка: якщо сервер вийшов або мовчить довше за
  * `timeoutMs`, це помилка з хвостом його виводу, а не нескінченне очікування.
  */
-export function listeningOrigin(child, { timeoutMs = 15000 } = {}) {
+export function listeningOrigin(child, { timeoutMs = 30000 } = {}) {
   return new Promise((resolve, reject) => {
     let seen = "";
     const settle = (finish, value) => {

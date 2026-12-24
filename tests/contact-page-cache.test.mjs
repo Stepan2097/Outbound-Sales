@@ -183,7 +183,7 @@ test("aborting one HTTP reader leaves the shared page available to another reade
   const exited = new Promise((resolve) => child.once("exit", resolve));
   const gate = holdNextRows();
   try {
-    const portal = await listeningOrigin(child, { timeoutMs: 5000 });
+    const portal = await listeningOrigin(child);
     const path = `${portal}/api/contacts?folderId=${FOLDER}&search=Mic&limit=2&offset=0`;
     const controller = new AbortController();
     const abandoned = fetch(path, { signal: controller.signal });

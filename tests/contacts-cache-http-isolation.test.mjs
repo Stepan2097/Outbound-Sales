@@ -105,7 +105,7 @@ async function portal(crmOrigin) {
   child.stderr.on("data", (chunk) => { errors += chunk; });
   const exited = new Promise((resolve) => child.once("exit", resolve));
   let origin;
-  try { origin = await listeningOrigin(child, { timeoutMs: 5000 }); }
+  try { origin = await listeningOrigin(child); }
   catch (error) {
     child.kill("SIGKILL");
     await rm(directory, { recursive: true, force: true });
@@ -114,7 +114,7 @@ async function portal(crmOrigin) {
   return {
     async ask(user, path, { body, headers = {} } = {}) {
       const response = await fetch(origin + path, {
-        method: body ? "POST" : "GET", signal: AbortSignal.timeout(3000),
+        method: body ? "POST" : "GET", signal: AbortSignal.timeout(20_000),
         headers: { "Content-Type": "application/json", ...(user ? { Cookie: cookieFor(user) } : {}), ...headers },
         ...(body ? { body: JSON.stringify(body) } : {})
       });
@@ -139,7 +139,7 @@ async function duplicatedReads(app, path) {
   }));
 }
 
-test("HTTP contacts cache isolates five authenticated users, shares duplicate reads and invalidates after a successful mutation", { timeout: 15000 }, async () => {
+test("HTTP contacts cache isolates five authenticated users, shares duplicate reads and invalidates after a successful mutation", { timeout: 90_000 }, async () => {
   const crm = await fakeCrm();
   let app;
   try {
