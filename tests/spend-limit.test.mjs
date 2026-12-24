@@ -6,6 +6,7 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
+import { readSavedState } from "./saved-state.mjs";
 import { listeningOrigin } from "./server-origin.mjs";
 
 const { emptySpend, neverStop, normalizeEnrichSettings, normalizeSpend, reserveSpend, spendView } = await import("../triage/lead-spend.mjs");
@@ -128,7 +129,7 @@ test("витрачене й зайняте переживають перезап
   await withServer({ limits: { apifyUsdPerDay: 1 }, env: APIFY, leads: 2 }, async ({ call, statePath }) => {
     await enrichAll(call, 1);
     await new Promise((resolve) => setTimeout(resolve, 500));
-    const { leadSpend } = JSON.parse(await readFile(statePath, "utf8"));
+    const { leadSpend } = await readSavedState(statePath);
     assert.ok(leadSpend.paid[today()].apify >= 0.36);
   });
   const back = normalizeSpend({ leads: {}, days: {}, paid: { [today()]: { ai: 0, apify: 0.5 } }, held: { x: { day: today(), kind: "apify", usd: 0.3 } } });
