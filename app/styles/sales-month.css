@@ -1,0 +1,579 @@
+/* «Звіт команди → Місяць» (таск 078df3ae): ціль, оплати, дзвінки. */
+
+.sales-card {
+  display: grid;
+  align-content: start;
+  gap: var(--sp-3);
+  min-width: 0;
+  padding: var(--sp-4);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--surface);
+}
+
+.sales-card p,
+.sales-card h3,
+.sales-card h4 {
+  margin: 0;
+}
+
+.sales-card > header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-2);
+}
+
+.sales-when {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.sales-when input {
+  width: 170px;
+  min-width: 0;
+}
+
+.sales-card > header select {
+  width: auto;
+}
+
+.sales-people {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr));
+  gap: 14px;
+}
+
+.sales-two {
+  display: grid;
+  grid-template-columns: minmax(0, 5fr) minmax(0, 6fr);
+  gap: 14px;
+  align-items: start;
+}
+
+.sales-person h3 small,
+.sales-person p small {
+  display: block;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 400;
+}
+
+.sales-dot,
+.sales-legend i {
+  display: inline-block;
+  width: 10px;
+  height: 10px;
+  margin-right: var(--sp-2);
+  border-radius: 50%;
+}
+
+.sales-sum {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--sp-2);
+  color: var(--muted);
+}
+
+.sales-sum b {
+  color: var(--ink);
+  font-size: 32px;
+  line-height: 1.1;
+}
+
+.sales-state {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: 600;
+}
+
+.sales-state svg {
+  flex: none;
+  width: 16px;
+  height: 16px;
+}
+
+.sales-state.is-hit { color: var(--accent-ink); }
+.sales-state.is-min { color: var(--amber-ink); }
+.sales-state.is-below { color: var(--red-ink); }
+
+.sales-track {
+  position: relative;
+  height: 20px;
+  border-radius: 4px;
+  background: var(--control);
+}
+
+.sales-track i {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  border-radius: 4px;
+}
+
+.sales-progress.is-hit .sales-fill { background: var(--green); }
+.sales-progress.is-min .sales-fill { background: var(--amber); }
+.sales-progress.is-below .sales-fill { background: var(--red); }
+
+.sales-pending,
+.sales-hatch {
+  background: repeating-linear-gradient(45deg, var(--faint) 0 4px, var(--control-hover) 4px 8px);
+}
+
+.sales-hatch {
+  display: inline-block;
+  width: 12px;
+  height: 12px;
+  margin-right: 6px;
+  border-radius: 3px;
+}
+
+.sales-track b {
+  position: absolute;
+  top: -4px;
+  bottom: -4px;
+  width: 2px;
+  background: var(--ink);
+}
+
+.sales-marks {
+  position: relative;
+  height: 20px;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.sales-marks span {
+  position: absolute;
+  top: 5px;
+  transform: translateX(-50%);
+  white-space: nowrap;
+}
+
+.sales-note {
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.sales-mini {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: var(--sp-2);
+  margin: 0;
+  padding-top: var(--sp-3);
+  border-top: 1px solid var(--line);
+}
+
+.sales-mini > div {
+  display: flex;
+  flex-direction: column-reverse;
+  justify-content: flex-end;
+  gap: 2px;
+}
+
+.sales-mini dt {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.sales-mini dd {
+  margin: 0;
+  font-size: 18px;
+  font-weight: 600;
+}
+
+/* Число, що відкриває список людей. */
+.sales-mini button,
+.sales-funnel button {
+  justify-self: end;
+  min-height: 0;
+  padding: 0 2px;
+  border: 0;
+  background: none;
+  color: var(--accent-ink);
+  font: inherit;
+  font-weight: 600;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.sales-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sp-1) var(--sp-4);
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.sales-plot {
+  position: relative;
+  height: 220px;
+  margin: 22px 0 0 64px;
+}
+
+.sales-grid,
+.sales-line {
+  position: absolute;
+  left: 0;
+  right: 0;
+  border-top: 1px solid var(--line);
+}
+
+.sales-grid span {
+  position: absolute;
+  right: 100%;
+  margin-right: var(--sp-2);
+  transform: translateY(-50%);
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.sales-line {
+  border-top: 2px dashed var(--muted);
+  pointer-events: none;
+}
+
+.sales-line span {
+  position: absolute;
+  left: 100%;
+  margin-left: 6px;
+  transform: translateY(-50%);
+  color: var(--ink);
+  font-size: 12px;
+  line-height: 1.2;
+}
+
+/* Підписи мінімуму й цілі стоять праворуч від графіка, щоб не лягати на стовпчики. */
+.sales-chart.has-lines .sales-plot,
+.sales-chart.has-lines .sales-axis {
+  margin-right: 58px;
+}
+
+.sales-columns {
+  position: absolute;
+  inset: 0;
+  display: flex;
+}
+
+.sales-month {
+  display: flex;
+  flex: 1;
+  align-items: flex-end;
+  justify-content: center;
+  gap: 2px;
+  min-width: 0;
+}
+
+.sales-month i {
+  position: relative;
+  flex: 0 1 24px;
+  min-width: 0;
+  border-radius: 4px 4px 0 0;
+}
+
+.sales-month b {
+  position: absolute;
+  bottom: calc(100% + 3px);
+  left: 50%;
+  z-index: 1;
+  padding: 0 2px;
+  transform: translateX(-50%);
+  background: var(--surface);
+  color: var(--ink);
+  font-size: 12px;
+  font-style: normal;
+}
+
+.sales-axis {
+  display: flex;
+  margin-left: 64px;
+  color: var(--muted);
+  font-size: 12px;
+  text-align: center;
+}
+
+.sales-axis span {
+  flex: 1;
+}
+
+.sales-chart details {
+  overflow-x: auto;
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.sales-table {
+  width: 100%;
+  margin-top: var(--sp-2);
+  border-collapse: collapse;
+}
+
+.sales-table caption {
+  text-align: left;
+}
+
+.sales-table th,
+.sales-table td {
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--line);
+  text-align: right;
+}
+
+.sales-table th:first-child,
+.sales-table td:first-child {
+  text-align: left;
+}
+
+.sales-funnel {
+  display: grid;
+  gap: 10px;
+}
+
+.sales-funnel > div {
+  display: grid;
+  grid-template-columns: 140px minmax(0, 1fr) minmax(44px, auto) 40px;
+  gap: 10px;
+  align-items: center;
+}
+
+.sales-funnel i {
+  display: block;
+  height: 16px;
+  border-radius: 0 4px 4px 0;
+  background: var(--chart-1);
+}
+
+.sales-funnel b {
+  text-align: right;
+}
+
+.sales-funnel em {
+  color: var(--muted);
+  font-style: normal;
+  text-align: right;
+}
+
+.sales-card .work-delta {
+  color: var(--muted);
+  font-size: 13px;
+  font-style: normal;
+}
+
+.sales-trends {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 170px), 1fr));
+  gap: var(--sp-4);
+}
+
+.sales-weeks {
+  display: flex;
+  align-items: flex-end;
+  gap: var(--sp-2);
+  margin-top: var(--sp-2);
+}
+
+.sales-weeks > div {
+  display: grid;
+  flex: 1;
+  justify-items: center;
+  gap: 4px;
+}
+
+.sales-weeks i {
+  width: min(24px, 100%);
+  min-height: 1px;
+  border-radius: 4px 4px 0 0;
+  background: var(--chart-1);
+}
+
+.sales-weeks small {
+  color: var(--muted);
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.sales-list {
+  display: grid;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.sales-payment,
+.sales-call {
+  display: grid;
+  grid-template-columns: 44px minmax(0, 1fr) auto auto;
+  gap: var(--sp-1) var(--sp-3);
+  align-items: center;
+  padding: var(--sp-3) 0;
+  border-top: 1px solid var(--line);
+}
+
+.sales-call {
+  grid-template-columns: 44px minmax(0, 1fr) auto;
+}
+
+.sales-list > li:first-child {
+  border-top: 0;
+}
+
+.sales-list time,
+.sales-list small {
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.sales-list small {
+  display: block;
+  overflow-wrap: anywhere;
+}
+
+.sales-list .sales-review {
+  color: var(--amber-ink);
+}
+
+.sales-amount {
+  text-align: right;
+}
+
+.sales-tag {
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.sales-tag.is-ok { color: var(--accent-ink); }
+.sales-tag.is-wait { color: var(--amber-ink); }
+
+.sales-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.sales-payment .sales-actions,
+.sales-history {
+  grid-column: 2 / -1;
+}
+
+.sales-history {
+  margin: 0;
+  padding-left: 18px;
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.sales-panel .sales-list {
+  max-height: 420px;
+  overflow-y: auto;
+}
+
+.sales-form {
+  border-color: var(--accent);
+  scroll-margin-top: var(--sp-4);
+}
+
+.sales-form h3:focus {
+  outline: none;
+}
+
+.sales-form > button[type="submit"] {
+  justify-self: start;
+}
+
+.sales-fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 230px), 1fr));
+  gap: var(--sp-3) var(--sp-4);
+  align-items: start;
+}
+
+.sales-field {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+}
+
+.sales-field > span {
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.sales-field > small {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.sales-field input,
+.sales-field select {
+  width: 100%;
+}
+
+.sales-lead,
+.sales-found,
+.sales-fields > p {
+  grid-column: 1 / -1;
+}
+
+.sales-found {
+  display: grid;
+  gap: 4px;
+  max-height: 240px;
+  margin: 0;
+  padding: 0;
+  overflow-y: auto;
+  list-style: none;
+}
+
+.sales-found button {
+  justify-content: flex-start;
+  width: 100%;
+  text-align: left;
+  white-space: normal;
+}
+
+.sales-check {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+}
+
+.sales-check input {
+  width: 18px;
+  height: 18px;
+}
+
+.sales-notice {
+  border-color: var(--line-strong);
+}
+
+@media (max-width: 900px) {
+  .sales-two {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (max-width: 560px) {
+  .sales-payment {
+    grid-template-columns: 44px minmax(0, 1fr) auto;
+  }
+
+  .sales-payment .sales-tag {
+    grid-column: 2 / -1;
+  }
+
+  .sales-funnel > div {
+    grid-template-columns: 128px minmax(0, 1fr) minmax(32px, auto) 36px;
+    gap: 8px;
+  }
+
+  .sales-plot,
+  .sales-axis {
+    margin-left: 54px;
+  }
+}

@@ -29,6 +29,7 @@ import { emptyLedger, frameSendEntry, frameTable, normalizeLedger, recordFrameSe
 import { LINKEDIN_POSTS_ACTOR, SIGNAL_MODEL, SIGNAL_WINDOW_DAYS, collectSignals, postsToSignals, productKind } from "./triage/account-signals.mjs";
 import { GOOD_REPLY_LABELS, coldReplyTelegram, coldReplyText, digestDue, digestText, freshReplies, leadgenTelegram, replyText, troubleText } from "./triage/leadgen-notify.mjs";
 import { readWindow, reportRange, REPORT_PERIODS, teamReport } from "./triage/team-report.mjs";
+import { runSalesNotices, salesRequest } from "./triage/sales-api.mjs";
 import { accountAlerts, dismissAlert, requestRecheck } from "./triage/account-alerts.mjs";
 import { leadsAccount } from "./warmup/account-owner.mjs";
 import { addSendsToDays, contactKeyOf, contactWork, dayActivity, dayOf, daysAround, leadgenDay, linkedinSends, logWork, useWorkLog, withLeadgenDay, withLinkedinSends, workEntries, workUsers } from "./triage/work-log.mjs";
@@ -1153,6 +1154,13 @@ server.listen(port, listenHost, () => {
     setTimeout(tick, 60_000).unref();
     setInterval(tick, 5 * 60_000).unref();
   }
+  // Вівторкове нагадування продавцям у самому застосунку (таск 078df3ae). Вимкнено, доки
+  // власник не погодить запуск: SALES_NOTICES=on вмикає. Подвоєння не дає база.
+  if (process.env.SALES_NOTICES === "on" && warmupCrm.configured()) {
+    const tick = async () => runSalesNotices({ crm: warmupCrm, names: await salesNames() }).catch((error) => console.error("[sales] вівторок:", error.message));
+    setTimeout(tick, 90_000).unref();
+    setInterval(tick, 10 * 60_000).unref();
+  }
   // Пошуки Facebook через Apify: черга, яку урвав перезапуск, доробляється; нові беруться одразу при постановці.
   setTimeout(() => void facebookApifyTick(), 20_000).unref();
   setInterval(() => void facebookApifyTick(), 60_000).unref();
@@ -2223,6 +2231,19 @@ async function handleApi(request, response, url) {
       sendJson(response, 502, { error: `CRM не відповіла: ${error.message}` });
     }
     return;
+  }
+
+  // «Звіт команди → Місяць» (таск 078df3ae): оплати, дзвінки, цілі. Права — у triage/sales-api.mjs.
+  if (url.pathname.startsWith("/api/sales/")) {
+    if (!warmupCrm.configured()) return sendJson(response, 503, { error: "CRM не підключено." });
+    const email = String(request.auth?.profile?.email || "").toLowerCase();
+    const answer = await salesRequest({
+      crm: warmupCrm, method: request.method, path: url.pathname.slice("/api/sales/".length), query: url.searchParams,
+      body: request.method === "POST" ? await readJson(request) : {},
+      viewer: { id: String((await crmProfileOf(email))?.id || ""), email, admin: request.auth?.profile?.role === "admin" },
+      names: await salesNames()
+    });
+    return sendJson(response, answer.status, answer.body);
   }
 
   if (url.pathname.startsWith("/api/work/")) {
@@ -5097,6 +5118,9 @@ function noteFrameSend({ contactId, name = "", channel, account = "" }) {
   const entry = frameSendEntry({ contactId: id, name, company: triagePrep.get(id)?.contact?.company || "", channel, account, drafts: state.contactDrafts[id] || null });
   if (recordFrameSend(state.frameLedger, entry)) void writePersistentWorkspaceState().catch(() => {});
 }
+
+/** Імена людей для «Місяця»: ті самі, що у «Звіті команди». */
+const salesNames = async () => new Map(workUsers(await workEntries()).filter((row) => row.name).map((row) => [row.user, row.name]));
 
 /**
  * Факти для «Звіту команди» (triage/team-report.mjs): повідомлення LinkedIn, хто веде

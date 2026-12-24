@@ -15,6 +15,7 @@ import { answerTurn, api, authState, escapeAttr, escapeHtml, onScreen, patchHtml
 import { pathTracks } from "./work-path.js";
 // «Статистика» (23.10) — сусідній звіт; вантажиться разом зі «Звітом команди».
 import "./stats.js";
+import { loadSales, salesHtml, salesToolbarHtml } from "./sales-month.js";
 
 // `fresh` — збережена відповідь змінилась на свіжу: міняються цифри й рядки, вибір і прокрутка лишаються.
 onScreen("work", { open: () => openWork(), fresh: () => void load({ quiet: true }), warm: () => ["/api/work/report?period=day", "/api/work/day?"] });
@@ -31,7 +32,8 @@ const WORK_LABEL = {
 const FILTERS = [["all", "Усі"], ["fresh", "Нові відповіді"], ["answered", "Відповіли"], ["silent", "Без відповіді"]];
 
 const PERIOD_KEY = "outbound.work.period";
-const readPeriod = () => { try { return localStorage.getItem(PERIOD_KEY) === "week" ? "week" : "day"; } catch { return "day"; } };
+const PERIODS = [["day", "День"], ["week", "Тиждень"], ["month", "Місяць"]];
+const readPeriod = () => { try { const kept = localStorage.getItem(PERIOD_KEY); return PERIODS.some(([key]) => key === kept) ? kept : "day"; } catch { return "day"; } };
 // `date` — день на екрані; `picked` — день, який людина вибрала сама («» — завжди сьогодні);
 // `user` — чий журнал вибрано («» — як відкрилось: в адміна вся команда, у лідгена свій).
 // `data` — журнал дня, `report` — зведення; `team`, `strip`, `rows` — імена й числа для каркаса, доки відповіді нема.
@@ -62,6 +64,7 @@ function openWork() {
   // New answers show up while the page is open: today's list is read again every minute.
   work.timer = setInterval(() => {
     if (!visible()) return clearInterval(work.timer);
+    if (work.period === "month") return void load({ quiet: true });
     const live = work.period === "week" ? weekOf(viewDate()).includes(workToday()) : viewDate() === workToday();
     if (live || !work.picked) void load({ quiet: true });
   }, 60000);
@@ -114,6 +117,7 @@ function showSeen() {
 
 /** Зведення й журнал дня приходять і малюються окремо: один не чекає другого, збій одного не ховає другий (таск de89bd49). */
 async function load({ quiet = false } = {}) {
+  if (work.period === "month") return loadSales(render, { quiet });
   const mine = loadTurn.next();
   const paths = workPaths();
   if (!quiet) { work.loading = true; render(); }
@@ -147,17 +151,16 @@ function toolbarHtml() {
   const days = week ? weekOf(date) : [date];
   const last = days.at(-1) >= today;
   const word = week ? "тиждень" : "день";
-  const periods = segmentedHtml([["day", "День"], ["week", "Тиждень"]], work.period, "data-work-period", { tabs: true, label: "Період" });
+  const periods = segmentedHtml(PERIODS, work.period, "data-work-period", { tabs: true, label: "Період" });
   return `<div class="work-toolbar">
-    ${periods}
-    <div class="work-dates">
+    ${periods}${work.period === "month" ? salesToolbarHtml() : `<div class="work-dates">
       <button type="button" class="icon-button" data-work="prev" title="Попередній ${word}" aria-label="Попередній ${word}"><i data-lucide="chevron-left"></i></button>
       <button type="button" class="${days.includes(today) ? "is-on" : ""}" data-work="today">${week ? "Цей тиждень" : "Сьогодні"}</button>
       <button type="button" class="${days.includes(shiftDay(today, week ? -7 : -1)) ? "is-on" : ""}" data-work="yesterday">${week ? "Минулий" : "Вчора"}</button>
       ${week ? "" : `<input type="date" data-work="date" value="${escapeAttr(date)}" max="${escapeAttr(today)}" aria-label="День" />`}
       <button type="button" class="icon-button" data-work="next" title="Наступний ${word}" aria-label="Наступний ${word}" ${last ? "disabled" : ""}><i data-lucide="chevron-right"></i></button>
     </div>
-    <button type="button" data-work="reload" ${work.loading ? "disabled" : ""}><i data-lucide="refresh-cw"></i><span>${work.loading ? "Оновлюю…" : "Оновити"}</span></button>
+    <button type="button" data-work="reload" ${work.loading ? "disabled" : ""}><i data-lucide="refresh-cw"></i><span>${work.loading ? "Оновлюю…" : "Оновити"}</span></button>`}
   </div>`;
 }
 
@@ -497,6 +500,10 @@ function onView() {
 function render() {
   const root = rootEl();
   if (!root) return;
+  if (work.period === "month") {
+    patchHtml(root, `${toolbarHtml()}${salesHtml()}`);
+    return refreshIcons(root);
+  }
   const { report, data } = onView();
   if (data) {
     work.team = { viewer: data.viewer, users: data.users || [] };
@@ -521,9 +528,9 @@ function render() {
   refreshIcons(root);
 }
 
-/** День чи тиждень — запам'ятовується в цьому браузері. */
+/** День, тиждень чи місяць — запам'ятовується в цьому браузері. */
 function setPeriod(period, { quiet = false } = {}) {
-  if (period === work.period || !["day", "week"].includes(period)) return;
+  if (period === work.period || !PERIODS.some(([key]) => key === period)) return;
   work.period = period;
   try { localStorage.setItem(PERIOD_KEY, period); } catch { /* приватне вікно: просто не запам'ятається */ }
   if (!quiet) { work.switching = true; showSeen(); void load(); }
