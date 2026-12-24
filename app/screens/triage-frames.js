@@ -118,7 +118,8 @@ export function enrichPanelHtml(panel, { productId = "", productName = "" } = {}
     <div class="triage-spend-limits">
       <label class="triage-field is-narrow"><span>Ліміт AI на день, $</span><input type="number" min="0" step="0.5" data-enrich-limit="aiUsdPerDay" value="${escapeAttr(String(settings.limits?.aiUsdPerDay || ""))}" placeholder="без ліміту" ${canEdit ? "" : "disabled"} /></label>
       <label class="triage-field is-narrow"><span>Ліміт Apify на день, $</span><input type="number" min="0" step="0.5" data-enrich-limit="apifyUsdPerDay" value="${escapeAttr(String(settings.limits?.apifyUsdPerDay || ""))}" placeholder="без ліміту" ${canEdit ? "" : "disabled"} /></label>
-      <p class="triage-muted">Ліміт діє лише на збагачення лідів: коли за день витрачено стільки, платні кроки чекають завтра. 0 чи порожньо: без ліміту.</p>
+      <p class="triage-muted">Ліміт діє на всі виклики AI й Apify, і поза лідами теж: коли за день витрачено стільки, вони чекають завтра. Мітки відповідей лідів рахуються, але не спиняються. 0 чи порожньо: без ліміту.</p>
+      ${(view.stopped || []).map((stop) => `<p class="esp-notice is-bad">Зупинено о ${escapeHtml(new Date(stop.at).toLocaleTimeString("uk", { hour: "2-digit", minute: "2-digit" }))}: ${escapeHtml(stop.reason)}.</p>`).join("")}
     </div>
     ${canEdit ? "" : '<p class="triage-muted">Змінює адмін.</p>'}
   </div>`;

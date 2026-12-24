@@ -18,6 +18,8 @@
  *                           (без нього — STUB_OPENROUTER_JSON);
  *   STUB_ANTHROPIC_STATUS — код відповіді Anthropic (напр. 401), щоб
  *                           перевірити запасний шлях;
+ *   STUB_DELAY_MS         — скільки мілісекунд платний сервіс «думає» (одночасні виклики);
+ *   STUB_ANTHROPIC_OUTPUT_TOKENS — скільки токенів відповіді порахує Anthropic (за замовчуванням 30);
  *   (вебпошук сигналів пише ще рядок «anthropic web_search brief=…» — що просили шукати).
  *
  * Будь-яка адреса, якої тут немає, кидає помилку: тест, що непомітно пішов у
@@ -32,6 +34,8 @@ const ANTHROPIC_JSON = process.env.STUB_ANTHROPIC_JSON ?? OPENROUTER_JSON;
 const ANTHROPIC_STATUS = Number(process.env.STUB_ANTHROPIC_STATUS || 200);
 /** Скільки «коштує» кожен запуск актора в заглушці. */
 const APIFY_RUN_USD = Number(process.env.STUB_APIFY_RUN_USD || 0.012);
+const DELAY_MS = Number(process.env.STUB_DELAY_MS || 0);
+const ANTHROPIC_OUTPUT_TOKENS = Number(process.env.STUB_ANTHROPIC_OUTPUT_TOKENS || 30);
 const OPENROUTER_BASE = (process.env.OPENROUTER_BASE_URL || "https://openrouter.ai/api/v1").replace(/\/+$/, "");
 
 function note(line) {
@@ -64,6 +68,7 @@ globalThis.fetch = async (input, init = {}) => {
       const actor = decodeURIComponent(started[1]).replace("~", "/");
       // Стеля витрат — те, заради чого цей виклик і рахують; токен не пишемо.
       note(`apify ${actor} charge=${url.searchParams.get("maxTotalChargeUsd")}`);
+      if (DELAY_MS) await new Promise((resolve) => setTimeout(resolve, DELAY_MS));
       return json({ data: run(started[1]) }, 201);
     }
     const dataset = url.pathname.match(/^\/v2\/datasets\/ds-([^/]+)\/items$/);
@@ -84,6 +89,7 @@ globalThis.fetch = async (input, init = {}) => {
     if ((body.tools || []).some((tool) => tool?.name === "web_search")) {
       note(`anthropic web_search brief=${String(body.messages?.[0]?.content || "").replace(/\s+/g, " ").slice(0, 600)}`);
     }
+    if (DELAY_MS) await new Promise((resolve) => setTimeout(resolve, DELAY_MS));
     if (ANTHROPIC_STATUS !== 200) {
       return json({ type: "error", error: { type: "authentication_error", message: "invalid x-api-key" } }, ANTHROPIC_STATUS);
     }
@@ -94,7 +100,7 @@ globalThis.fetch = async (input, init = {}) => {
       model: body.model,
       content: [{ type: "thinking", thinking: "", signature: "stub" }, { type: "text", text: ANTHROPIC_JSON }],
       stop_reason: "end_turn",
-      usage: { input_tokens: 120, output_tokens: 30 }
+      usage: { input_tokens: 120, output_tokens: ANTHROPIC_OUTPUT_TOKENS }
     });
   }
 

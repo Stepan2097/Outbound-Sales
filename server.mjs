@@ -23,7 +23,7 @@ import { channelsFor as triageChannels, nextContact as nextTriageContact } from 
 import { walkAhead } from "./triage/ahead.mjs";
 import { AUTO_TACTIC, tacticData, tacticForPrompt, tacticLabel, tacticOptions } from "./triage/tactics.mjs";
 import { FRAMES, checkedFrame, frameData, frameForPrompt, frameLabel, frameOptions, sourceMismatch, usesFrames } from "./triage/frames.mjs";
-import { ENRICH_STEPS, FIXED_STEPS, currentLead, emptySpend, normalizeEnrichSettings, normalizeSpend, overLimit, recordSpend, spendView, stepOn, withLead, withStep } from "./triage/lead-spend.mjs";
+import { ENRICH_STEPS, FIXED_STEPS, capOf, currentLead, emptySpend, neverStop, normalizeEnrichSettings, normalizeSpend, recordSpend, reserveSpend, spendView, stepOn, withLead, withStep } from "./triage/lead-spend.mjs";
 import { companyProof, currentRoles, linkedinSlug, ownCompanyResearch, ownCompanySignals, ownPersonPosts, savedRoles } from "./triage/company-proof.mjs";
 import { emptyLedger, frameSendEntry, frameTable, normalizeLedger, recordFrameSend } from "./triage/frame-ledger.mjs";
 import { LINKEDIN_POSTS_ACTOR, SIGNAL_MODEL, SIGNAL_WINDOW_DAYS, collectSignals, postsToSignals, productKind } from "./triage/account-signals.mjs";
@@ -3958,12 +3958,14 @@ async function processFacebookReport(item, report) {
   })).filter((row) => row.name && /facebook\.com\//i.test(row.url));
   // Фото порівнюємо лише там, де вже збіглося ім'я, і не більше чотирьох разів.
   let compared = 0;
+  let photoStop = "";
   for (const candidate of candidates) {
     if (compared >= 4 || !li?.photo || !candidate.avatar || !facebookNameMatches(person.name, candidate.name)) continue;
     compared += 1;
     // Apify дає адреси фото, агент колись давав готовий base64: адреси завантажуємо, base64 лишаємо як є.
     const [linkedinImage, facebookImage] = await Promise.all([facebookImageData(li.photo), facebookImageData(candidate.avatar)]);
     candidate.photoSame = linkedinImage && facebookImage ? await comparePhotos({ linkedin: linkedinImage, facebook: facebookImage }, {
+      fetchImpl: (url, init) => paidAiFetch(url, init).catch((error) => { if (error?.code === "spend_limit") photoStop = error.message; throw error; }),
       onUsage: (usage, model) => {
         const [inPrice, outPrice] = anthropicPrices[model] || anthropicPrices["claude-sonnet-5-5"];
         recordSpend(state.leadSpend, { kind: "ai", usd: (Number(usage.input_tokens || 0) * inPrice + Number(usage.output_tokens || 0) * outPrice) / 1e6, tokens: Number(usage.input_tokens || 0) + Number(usage.output_tokens || 0) });
@@ -3975,6 +3977,7 @@ async function processFacebookReport(item, report) {
   const notes = [];
   if (!li && report.profile !== "apify") notes.push("Сторінку LinkedIn не вдалося прочитати без входу, тому звіряли лише з даними з бази.");
   if (report.profile === "apify") notes.push(li ? "Шукали через Google (Apify), публічні сторінки кандидатів і LinkedIn людини читали окремими акторами." : "Шукали через Google (Apify) за іменем і компанією з бази.");
+  if (photoStop) notes.push(`Фото не порівняли: ${photoStop}.`);
   if (!candidates.length) notes.push("Facebook нічого не показав за цим іменем.");
   else if (!verdict.found && verdict.ambiguous) notes.push("Є кілька однаково схожих профілів, тому жодного не обрано.");
   else if (!verdict.found && !verdict.possible.length) notes.push("Збігів за іменем нема.");
@@ -4501,12 +4504,10 @@ const BEFORE_CALL_FRESH_DAYS = 7;
 
 /** One Messages API request as is (tools included) — for the signal search and the before-call brief. */
 async function postAnthropicRaw(body, timeoutMs = 120000) {
-  const stop = overLimit(state.leadSpend, state.enrichSettings, "ai");
-  if (stop) throw new Error(stop);
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    const response = await fetch("https://api.anthropic.com/v1/messages", {
+    const response = await paidAiFetch("https://api.anthropic.com/v1/messages", {
       method: "POST",
       headers: { "x-api-key": anthropicEnrichKey(), "anthropic-version": "2023-06-01", "content-type": "application/json" },
       body: JSON.stringify(body),
@@ -7175,7 +7176,8 @@ function applyPersistentWorkspaceState(saved = {}) {
   }
   if (saved.facebookLookups && typeof saved.facebookLookups === "object") state.facebookLookups = normalizeLookups(saved.facebookLookups);
   if (saved.enrichSettings && typeof saved.enrichSettings === "object") state.enrichSettings = normalizeEnrichSettings(saved.enrichSettings);
-  if (saved.leadSpend && typeof saved.leadSpend === "object") state.leadSpend = normalizeSpend(saved.leadSpend);
+  // Немає чи зіпсований лічильник: normalizeSpend це позначить, і за ввімкненого ліміту платне стоїть.
+  state.leadSpend = normalizeSpend(saved.leadSpend);
   if (Array.isArray(saved.frameLedger)) state.frameLedger = normalizeLedger(saved.frameLedger);
   if (Array.isArray(saved.apiTokens)) {
     state.apiTokens = saved.apiTokens.filter((row) => row && typeof row.hash === "string" && typeof row.userId === "string");
@@ -11711,11 +11713,51 @@ function isEmptyApifyValue(value) {
  * ({ id, status, costUsd }) — callers that only want the items read them as before.
  * A run still going at the timeout is aborted, so it stops costing money.
  */
-async function runApifyActor(actorId, input, maxChargeUsd, { timeoutMs: ownTimeoutMs = 0 } = {}) {
-  // Денний ліміт на Apify (таск 95ef8e5d): лише для збагачення ліда.
-  const stop = overLimit(state.leadSpend, state.enrichSettings, "apify");
-  if (stop) throw new Error(stop);
-  const paid = (view) => { recordSpend(state.leadSpend, { kind: "apify", usd: Number(view?.costUsd || 0) }); return view; };
+async function runApifyActor(actorId, input, maxChargeUsd, options = {}) {
+  // Денний ліміт на Apify (таск 62174804): стеля запуску займається до старту. Стеля більша за весь
+  // ліміт: актор отримує те, що вільно, і на цьому сам зупиниться.
+  const ticket = reserveSpend(state.leadSpend, state.enrichSettings, { kind: "apify", usd: maxChargeUsd, atLeast: 0.05 });
+  saveSpendSoon();
+  const bill = { run: null, view: null };
+  try {
+    const items = await startApifyActor(actorId, input, ticket.usd, options, bill);
+    settleApifyRun(ticket, bill);
+    return items;
+  } catch (error) {
+    if (bill.run) settleApifyRun(ticket, bill);
+    else ticket.settle(mayHaveCharged(error) ? null : 0);
+    throw error;
+  } finally {
+    saveSpendSoon();
+  }
+}
+
+/**
+ * Рахунок запуску осідає не одразу. Поки ліміту немає, вистачає першої ціни; за ввімкненого ліміту
+ * нуль чи «невідомо» перечитується ще тричі, а гроші доти лишаються зайнятими.
+ */
+function settleApifyRun(ticket, { run, view }) {
+  const cost = view?.costUsd ?? null;
+  // Зупинений нами запуск ще дораховується, тож його ціну теж перечитуємо.
+  if (cost > 0 && APIFY_DONE.has(view.status)) { ticket.settle(cost); return; }
+  if (!capOf(state.enrichSettings, "apify")) { ticket.settle(cost ?? 0); return; }
+  if (!run.id) { ticket.settle(null); return; }
+  void (async () => {
+    let known = cost;
+    for (const wait of [2000, 8000, 30000]) {
+      await new Promise((resolve) => { setTimeout(resolve, wait).unref?.(); });
+      const fresh = await fetch(`https://api.apify.com/v2/actor-runs/${encodeURIComponent(run.id)}?token=${encodeURIComponent(decryptSecret(state.apifyVault))}`, { signal: AbortSignal.timeout(15000) })
+        .then((response) => (response.ok ? response.json() : null)).catch(() => null);
+      known = fresh?.data ? apifyRunView(fresh.data).costUsd ?? known : known;
+      if (known > 0) break;
+    }
+    ticket.settle(known);
+    saveSpendSoon();
+  })().catch(() => ticket.settle(null));
+}
+
+async function startApifyActor(actorId, input, maxChargeUsd, { timeoutMs: ownTimeoutMs = 0 }, bill) {
+  const paid = (view) => { bill.view = view; recordSpend(state.leadSpend, { kind: "apify", usd: Number(view?.costUsd || 0) }); return view; };
   const token = decryptSecret(state.apifyVault);
   const auth = `token=${encodeURIComponent(token)}`;
   const safeActorId = encodeURIComponent(String(actorId || "").replace("/", "~"));
@@ -11732,7 +11774,7 @@ async function runApifyActor(actorId, input, maxChargeUsd, { timeoutMs: ownTimeo
       }
       return await response.json();
     } catch (error) {
-      if (error?.name === "AbortError") throw new Error(`Apify actor ${actorId} timed out after ${Math.round(timeoutMs / 1000)}s`);
+      if (error?.name === "AbortError") throw new Error(`Apify actor ${actorId} timed out after ${Math.round(timeoutMs / 1000)}s`, { cause: error });
       throw error;
     } finally {
       clearTimeout(timeout);
@@ -11746,6 +11788,7 @@ async function runApifyActor(actorId, input, maxChargeUsd, { timeoutMs: ownTimeo
     body: JSON.stringify(input)
   });
   let run = started?.data || {};
+  bill.run = run;
   if (ownTimeoutMs) {
     const deadline = Date.now() + ownTimeoutMs;
     while (!APIFY_DONE.has(run.status) && Date.now() < deadline) {
@@ -17447,7 +17490,8 @@ async function classifyOpenDialog(candidate) {
 async function classifyReply({ person, messages = [] }) {
   if (!liveAiReady()) return null;
   const conversation = messages.slice(-12).map((message) => ({ from: message.direction === "in" ? "them" : "us", text: String(message.body || "").slice(0, 1200) }));
-  const { data } = await callOpenRouterJson({
+  // Мітка «відмова» не дає писати тому, хто просив не писати, тож денний ліміт її лише рахує.
+  const { data } = await neverStop(() => callOpenRouterJson({
     model: outreachModelForProfile("balanced"),
     taskType: "SEQUENCE_GENERATION",
     profile: "balanced",
@@ -17459,7 +17503,7 @@ async function classifyReply({ person, messages = [] }) {
       },
       { role: "user", content: JSON.stringify({ contact: { name: person?.name || "", position: person?.position || "", company: person?.company || "" }, conversation }) }
     ]
-  });
+  }));
   return data && typeof data === "object" ? data : null;
 }
 
@@ -18327,11 +18371,75 @@ function anthropicText(content) {
   return JSON.stringify(content ?? "");
 }
 
+/** Чи міг постачальник списати гроші, хоча відповіді ми не дочекались. Відмова HTTP і недосяжна адреса: ні. */
+function mayHaveCharged(error) {
+  for (let at = error; at; at = at.cause) {
+    if (["AbortError", "TimeoutError", "SyntaxError"].includes(at.name)) return true;
+    if (["ECONNRESET", "UND_ERR_SOCKET", "UND_ERR_HEADERS_TIMEOUT", "UND_ERR_BODY_TIMEOUT"].includes(at.code)) return true;
+  }
+  return false;
+}
+
+let spendSave = null;
+/** Лічильник ліміту на диск, щоб перезапуск сервера не повертав витрачене. Без ліміту зайвих записів немає. */
+function saveSpendSoon() {
+  if (spendSave || !(capOf(state.enrichSettings, "ai") || capOf(state.enrichSettings, "apify"))) return;
+  spendSave = setTimeout(() => { spendSave = null; void writePersistentWorkspaceState().catch(() => {}); }, 200);
+}
+
+/** $ за мільйон токенів [вхід, вихід]; невідома модель рахується за найдорожчою, а не безкоштовною. */
+function aiPrice(modelId) {
+  if (anthropicPrices[modelId]) return anthropicPrices[modelId];
+  const model = state.models.find((item) => item.id === modelId);
+  if (model && (Number(model.inputPrice) > 0 || Number(model.outputPrice) > 0 || /:free$/.test(modelId))) return [Number(model.inputPrice) || 0, Number(model.outputPrice) || 0];
+  return anthropicPrices["claude-opus-5-5"];
+}
+
+/** Найбільша ціна запиту: на токен щонайменше два байти тексту; картинка до 5 тис., вебпошук до 50 тис. і $0.01. */
+function aiCeiling(body) {
+  let images = 0;
+  const text = JSON.stringify(body, (key, value) => {
+    if (typeof value !== "string" || !(key === "data" || (key === "url" && value.startsWith("data:")))) return value;
+    images += 1;
+    return "";
+  });
+  const searches = (body.tools || []).reduce((total, tool) => total + (/^web_search/.test(tool?.type || "") ? Number(tool.max_uses) || 10 : 0), 0);
+  const [inPrice, outPrice] = aiPrice(body.model);
+  return ((Buffer.byteLength(text) / 2 + images * 5000 + searches * 50000) * inPrice + Number(body.max_tokens || 0) * outPrice) / 1e6 + searches * 0.01;
+}
+
+function aiCost(body, usage) {
+  if (!usage) return null;
+  if (Number(usage.cost) > 0) return Number(usage.cost);
+  const [inPrice, outPrice] = aiPrice(body.model);
+  const input = Number(usage.input_tokens ?? usage.prompt_tokens ?? NaN);
+  const output = Number(usage.output_tokens ?? usage.completion_tokens ?? NaN);
+  return (input * inPrice + output * outPrice) / 1e6 + Number(usage.server_tool_use?.web_search_requests || 0) * 0.01;
+}
+
+/** Єдині двері до платної моделі: гроші під запит займаються до нього, різниця повертається після (таск 62174804). */
+async function paidAiFetch(url, init) {
+  const body = JSON.parse(init.body);
+  const ticket = reserveSpend(state.leadSpend, state.enrichSettings, { kind: "ai", usd: aiCeiling(body) });
+  saveSpendSoon();
+  try {
+    const response = await fetch(url, init);
+    const text = await response.text();
+    ticket.settle(response.ok ? aiCost(body, JSON.parse(text).usage) : 0);
+    return new Response(text, { status: response.status, headers: response.headers });
+  } catch (error) {
+    ticket.settle(mayHaveCharged(error) ? null : 0);
+    throw error;
+  } finally {
+    saveSpendSoon();
+  }
+}
+
 async function postAnthropicMessages({ model, system, messages, maxTokens, timeoutMs }) {
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    const response = await fetch("https://api.anthropic.com/v1/messages", {
+    const response = await paidAiFetch("https://api.anthropic.com/v1/messages", {
       method: "POST",
       headers: {
         "x-api-key": anthropicEnrichKey(),
@@ -18402,13 +18510,12 @@ async function callAnthropicJson({ taskType, profile, messages, maxTokens }) {
 }
 
 async function callOpenRouterJson({ model, taskType, profile, messages, maxTokens = 1200 }) {
-  // Денний ліміт на AI (таск 95ef8e5d): діє лише на виклики в межах ліда, решту системи не зупиняє.
-  const stop = overLimit(state.leadSpend, state.enrichSettings, "ai");
-  if (stop) throw new Error(stop);
   if (usesAnthropicForTask(taskType)) {
     try {
       return await callAnthropicJson({ taskType, profile, messages, maxTokens });
     } catch (error) {
+      // Денний ліміт спільний для обох постачальників: іншим шляхом його не обходимо.
+      if (error?.code === "spend_limit") throw error;
       // У логах — повністю (без ключа: він лише в заголовку запиту).
       console.warn(`[anthropic] ${taskType}: ${error?.message || error}`);
       if (!state.vault) throw error;
@@ -18543,7 +18650,7 @@ async function postOpenRouterChat(body, { timeoutMs = 12000 } = {}) {
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    const response = await fetch(`${openRouterBaseUrl()}/chat/completions`, {
+    const response = await paidAiFetch(`${openRouterBaseUrl()}/chat/completions`, {
       method: "POST",
       headers: openRouterHeaders(),
       body: JSON.stringify(body),
