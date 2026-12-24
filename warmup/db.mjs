@@ -71,7 +71,7 @@ export function today() {
  */
 export const CONTACT_ID_BATCH = 120;
 
-const LEAD_COLUMNS = "id,name,company,position,linkedin,country,email,phone,created_at,description";
+const LEAD_COLUMNS = "id,name,company,position,linkedin,country,email,phone,created_at,description,custom_fields";
 
 /**
  * What a contact's LinkedIn column has to hold for anybody to be sent a
@@ -81,6 +81,20 @@ const LEAD_COLUMNS = "id,name,company,position,linkedin,country,email,phone,crea
  * rather than in it and then held forever as `profile_gone`.
  */
 export const PROFILE_LINK_PATTERN = "*linkedin.com/in/*";
+
+/** Профіль людини: у полі linkedin або знайдений окремо, як у базі агенцій (таск 8956a223). */
+const HAS_PROFILE = `linkedin.ilike.${PROFILE_LINK_PATTERN},custom_fields->>linkedin_person.ilike.https://${PROFILE_LINK_PATTERN}`;
+
+/**
+ * У базі агенцій поле linkedin тримає сторінку компанії, а писати можна лише людині (таск f61f7f8b).
+ * Знайдений профіль людини лежить у custom_fields.linkedin_person, бо наявні поля контакта не чіпаємо:
+ * тут він стає linkedin, а сторінка компанії йде в companyLinkedin.
+ */
+export function withPersonLinkedin(row) {
+  const person = String(row?.custom_fields?.linkedin_person || "").trim();
+  if (!row || !/^https:\/\/(www\.)?linkedin\.com\/in\//i.test(person) || /linkedin\.com\/in\//i.test(row.linkedin || "")) return row;
+  return { ...row, linkedin: person, companyLinkedin: row.linkedin || "" };
+}
 
 /**
  * A contact is in a folder through `contact_folder_memberships`, and may be in
@@ -115,7 +129,7 @@ export function withoutFolder(row) {
 export function queueQuery(columns, targeting) {
   const { country, position, leadStatus, ownerId } = targeting.filters;
   let query = crm.from("contacts").select(withFolder(columns)).eq(IN_FOLDER, targeting.folderId)
-    .ilike("linkedin", PROFILE_LINK_PATTERN);
+    .or(HAS_PROFILE);
   if (leadStatus) query = query.eq("lead_status", leadStatus);
   if (ownerId) query = query.eq("owner_id", ownerId);
   if (country) query = query.ilike("country", country);
@@ -139,18 +153,18 @@ export async function queueTotal(targeting) {
  * profile, and the walk steps over the second by the profile.
  */
 export async function queuePage({ targeting, offset = 0, limit }) {
-  return (await queueQuery("id,linkedin", targeting)
+  return (await queueQuery("id,linkedin,custom_fields", targeting)
     .order("created_at", { ascending: false })
     .order("id", { ascending: false })
     .offset(offset)
     .limit(limit)
-    .rows()).map(withoutFolder);
+    .rows()).map(withoutFolder).map(withPersonLinkedin);
 }
 
 /** These contacts in full, in the order asked for, if they are still in the queue. */
 export async function queueLeads(targeting, ids) {
   if (!ids.length) return [];
-  const rows = (await queueQuery(LEAD_COLUMNS, targeting).in("id", ids).rows()).map(withoutFolder);
+  const rows = (await queueQuery(LEAD_COLUMNS, targeting).in("id", ids).rows()).map(withoutFolder).map(withPersonLinkedin);
   const byId = new Map(rows.map((row) => [row.id, row]));
   return ids.map((id) => byId.get(id)).filter(Boolean);
 }
@@ -161,7 +175,7 @@ export async function queueLeads(targeting, ids) {
  * panel was open should still produce an honest snapshot of who was approached.
  */
 export async function leadById(id) {
-  return crm.from("contacts").select(LEAD_COLUMNS).eq("id", id).maybeSingle();
+  return withPersonLinkedin(await crm.from("contacts").select(LEAD_COLUMNS).eq("id", id).maybeSingle());
 }
 
 /** How many candidates one profile slug may bring back before the exact check. */

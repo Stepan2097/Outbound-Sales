@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 
-import { anty, crm, CONTACT_ID_BATCH, leadsByLinkedin } from "./db.mjs";
+import { anty, crm, CONTACT_ID_BATCH, leadsByLinkedin, slugLikeForms } from "./db.mjs";
 import { withLinkedinTimes } from "./linkedin-time.mjs";
 import { isMemberId, linkedinSlug, memberId } from "./outreach.mjs";
 import { nameFromSeenLine, withoutSeenLines } from "./receipts.mjs";
@@ -635,6 +635,9 @@ export async function contactBySlug(slug, { folderIds = [] } = {}) {
   const same = (rows) => rows.filter((row) => linkedinSlug(row.linkedin) === wanted);
   let found = same(await leadsByLinkedin(wanted));
   if (!found.length) found = same(await leadsByLinkedin(wanted, { prefix: true }));
+  // Профіль, знайдений окремо від поля linkedin (база агенцій, таск 8956a223): хто він, каже сам запит у
+  // друзі. Без цього людина, яка прийняла запит, ставала другим контактом у CRM.
+  if (!found.length) return approachedContact(wanted);
   if (found.length < 2) return found[0]?.id ?? null;
 
   const approached = new Set((await anty.from("wl_outreach").select("crm_contact_id")
@@ -645,6 +648,12 @@ export async function contactBySlug(slug, { folderIds = [] } = {}) {
   return (found.find((row) => approached.has(String(row.id)))
     ?? found.find((row) => row.folder_id && working.has(String(row.folder_id)))
     ?? found[0]).id;
+}
+
+async function approachedContact(slug) {
+  const rows = await anty.from("wl_outreach").select("crm_contact_id,person_linkedin")
+    .ilike("person_linkedin", `*/in/${slugLikeForms(slug)[0]}*`).rows();
+  return rows.find((row) => row.crm_contact_id && linkedinSlug(row.person_linkedin) === slug)?.crm_contact_id ?? null;
 }
 
 /**

@@ -1,4 +1,4 @@
-import { IN_FOLDER, crm, withFolder, withoutFolder } from "../warmup/db.mjs";
+import { IN_FOLDER, crm, withFolder, withPersonLinkedin, withoutFolder } from "../warmup/db.mjs";
 import { listFolders } from "../warmup/targeting.mjs";
 import { createHash } from "node:crypto";
 import { createReadCache } from "./read-cache.mjs";
@@ -27,6 +27,8 @@ const LIST_COLUMNS = "id,name,company,position,country,email,phone,linkedin,tele
 export const MAX_PAGE = 100;
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+export { withPersonLinkedin };
+
 const reads = createReadCache();
 // Temporary compatibility path for installations without CRM migration rights.
 // It is not the indexed implementation and must stay disabled after migration.
@@ -196,17 +198,6 @@ export async function readContact(id, { cacheScope, fresh = false } = {}) {
   const row = await reads.read(cacheKey(cacheScope, "contact", id), { ttl: 30000, fresh, tags: [`contact:${id}`] },
     () => crm.from("contacts").select(CONTACT_COLUMNS).eq("id", id).maybeSingle());
   return withPersonLinkedin(row);
-}
-
-/**
- * У базі агенцій поле linkedin тримає сторінку компанії, а писати можна лише людині (таск f61f7f8b).
- * Знайдений профіль людини лежить у custom_fields.linkedin_person, бо наявні поля контакта не чіпаємо:
- * тут він стає linkedin, а сторінка компанії йде в companyLinkedin.
- */
-export function withPersonLinkedin(row) {
-  const person = String(row?.custom_fields?.linkedin_person || "").trim();
-  if (!row || !/^https:\/\/(www\.)?linkedin\.com\/in\//i.test(person) || /linkedin\.com\/in\//i.test(row.linkedin || "")) return row;
-  return { ...row, linkedin: person, companyLinkedin: row.linkedin || "" };
 }
 
 /**

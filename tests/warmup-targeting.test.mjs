@@ -146,7 +146,8 @@ test("a blank filter narrows nothing and a position filter is a contains", () =>
   // The profile link is always there: it is not one of the four boxes, it is
   // what a LinkedIn queue is made of — a contact with none is nowhere the agent
   // can click Connect.
-  const profileLink = "linkedin=ilike.*linkedin.com%2Fin%2F*";
+  // У полі linkedin або знайдений окремо, як у базі агенцій (таск 8956a223).
+  const profileLink = new URLSearchParams({ or: "(linkedin.ilike.*linkedin.com/in/*,custom_fields->>linkedin_person.ilike.https://*linkedin.com/in/*)" }).toString();
   // In the folder by membership — a contact may be in several (16.10).
   const inFolder = `${new URLSearchParams({ select: "id,fm:contact_folder_memberships!inner(folder_id)" })}&fm.folder_id=eq.folder-1`;
   assert.equal(params({}), `${inFolder}&${profileLink}`, "an empty box must not become a filter for the empty string");

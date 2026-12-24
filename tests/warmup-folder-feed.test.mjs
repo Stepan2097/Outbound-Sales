@@ -9,6 +9,7 @@ import {
 import { resetFeedHints } from "../warmup/feed.mjs";
 import { MAX_INVITES_PER_RUN, skippedAmong } from "../warmup/invites.mjs";
 import { anty } from "../warmup/db.mjs";
+import { contactBySlug } from "../warmup/inbox.mjs";
 import { dueFrom, resetScheduler, sameDayGapMinutes } from "../warmup/scheduler.mjs";
 import { DEFAULT_STRATEGY, MIN_WARNING_PAUSE_DAYS, dailyQuota } from "../warmup/strategy.mjs";
 
@@ -1826,4 +1827,36 @@ test("«Заблоковано» без іншого справного акау
   assert.equal(answer.payload.reassigned.moved, 0);
   assert.match(answer.payload.reassigned.reason, /немає іншого справного акаунта/);
   assert.equal(rows.wl_outreach[0].account_id, "acc-1");
+});
+
+// Таск 8956a223: у базі агенцій linkedin = сторінка компанії, профіль людини знайдено окремо.
+const agencyPerson = (index) => contact(index, {
+  linkedin: `https://www.linkedin.com/company/agency-${index}`,
+  custom_fields: { linkedin_person: `https://www.linkedin.com/in/owner-${index}` }
+});
+
+test("папка агенцій: запит іде на профіль людини, а не на сторінку компанії; двоє акаунтів ділять людей без повторів", async () => {
+  const quota = onDay(8);
+  rows.wl_accounts.push({ ...rows.wl_accounts[0], id: "acc-2", label: "Second", login: "second@example.com", profile_remote_id: "profile-2" });
+  rows.anty_browser_profiles.push({ id: "profile-2", status: "stopped", is_deleted: false });
+  rows.wl_runs.push({ ...rows.wl_runs[0], id: "run-2", account_id: "acc-2" });
+  rows.contacts = [...Array.from({ length: 12 }, (_, index) => agencyPerson(index)), contact(50, { linkedin: "https://www.linkedin.com/company/no-person" })];
+  campaigns = [normalizeCampaign({ ...campaigns[0], accountIds: ["acc-1", "acc-2"], maxPeople: 12 })];
+
+  for (const id of ["acc-1", "acc-2"]) await call({ method: "GET", path: `/api/warmup/agent?accountId=${id}` });
+  const held = waitingRows();
+  assert.equal(held.filter((row) => row.account_id === "acc-1").length, quota);
+  assert.ok(held.some((row) => row.account_id === "acc-2"));
+  assert.ok(held.every((row) => /linkedin\.com\/in\/owner-/.test(row.person_linkedin)), "посилання на людину");
+  assert.equal(new Set(held.map((row) => row.crm_contact_id)).size, held.length, "жодна людина не стоїть в обох");
+  assert.ok(!held.some((row) => row.crm_contact_id === "c-0050"), "без профілю людини запит не ставиться");
+});
+
+test("людина з папки агенцій прийняла запит: це той самий контакт, а не новий", async () => {
+  onDay(8);
+  rows.contacts = [agencyPerson(1)];
+  assert.equal(await contactBySlug("owner-1"), null, "запиту не було: зв'язку ще немає");
+  await takeAndAsk();
+  assert.equal(await contactBySlug("owner-1"), "c-0001");
+  assert.equal(await contactBySlug("owner"), null, "схожий профіль не рахується");
 });
