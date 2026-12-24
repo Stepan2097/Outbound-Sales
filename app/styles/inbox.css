@@ -658,6 +658,16 @@
   white-space: nowrap;
 }
 
+/* Місце в черзі й час довші за один рядок картки. */
+.warmup-message.is-reply-waiting .warmup-message-head {
+  flex-wrap: wrap;
+  gap: 2px 12px;
+}
+
+.warmup-message.is-reply-waiting .warmup-reply-state {
+  white-space: normal;
+}
+
 .warmup-message.is-reply-failed .warmup-reply-state,
 .warmup-message.is-reply-expired .warmup-reply-state {
   color: var(--red);
