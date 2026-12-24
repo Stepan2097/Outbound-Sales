@@ -20,6 +20,8 @@ function worker({ kept = null, network }) {
   return { open, store };
 }
 const after = (ms, value) => new Promise((resolve) => setTimeout(resolve, ms, value));
+// Мережа мовчить, доки тест не дозволить: годинник на завантаженій машині тут ні до чого.
+const heldLine = () => { let release; const line = new Promise((resolve) => { release = resolve; }); return { line, release }; };
 
 test("a page that comes in time is the fresh one, and is kept", async () => {
   const app = worker({ kept: html("old"), network: async () => html("new") });
@@ -30,11 +32,11 @@ test("a page that comes in time is the fresh one, and is kept", async () => {
 });
 
 test("a slow line opens the kept page at once, and the fresh one is there for the next time", async () => {
-  const app = worker({ kept: html("old"), network: () => after(700, html("new")) });
-  const started = Date.now();
+  const { line, release } = heldLine();
+  const app = worker({ kept: html("old"), network: () => line.then(() => html("new")) });
   const event = app.open("/");
-  assert.equal(await (await event.answer).text(), "old");
-  assert.ok(Date.now() - started < 650, "не чекає на мережу");
+  assert.equal(await (await event.answer).text(), "old", "мережа ще мовчить, а сторінка вже є");
+  release();
   await Promise.all(event.waits);
   assert.equal(await app.store.get("/").text(), "new");
 });
@@ -62,10 +64,12 @@ test("the API, files, forms and addresses with parameters go to the server untou
 });
 
 test("a page whose head came but whose body is still on the way counts as slow", async () => {
-  const body = () => new ReadableStream({ async start(stream) { await after(700); stream.enqueue(new TextEncoder().encode("new")); stream.close(); } });
+  const { line, release } = heldLine();
+  const body = () => new ReadableStream({ async start(stream) { await line; stream.enqueue(new TextEncoder().encode("new")); stream.close(); } });
   const app = worker({ kept: html("old"), network: async () => html(body()) });
   const event = app.open("/");
   assert.equal(await (await event.answer).text(), "old");
+  release();
   await Promise.all(event.waits);
   assert.equal(await app.store.get("/").text(), "new");
 });
