@@ -5,8 +5,11 @@
 // Кожен платний виклик збагачення (Apify, Claude, модель листа) іде в межах «ліда»: AsyncLocalStorage
 // несе id контакту і крок, тож ціна пишеться саме там, де її заплатили, а не оцінюється з коду.
 // З цього рахуються: витрати на останніх N лідів, середня ціна кроку на ліда, прогноз на N лідів
-// за поточних перемикачів і денний ліміт на AI й Apify. Ліміт діє лише на виклики в межах ліда:
-// звіти, класифікатор відповідей і решта системи ним не зупиняються.
+// за поточних перемикачів.
+//
+// Денний ліміт на AI й Apify (таск 62174804) окремий від цього обліку: він бачить кожен платний виклик,
+// і в межах ліда, і поза ним. Гроші займаються ДО запиту за найбільшою можливою ціною, а після
+// відповіді різниця повертається, тож виклики, що йдуть одночасно, разом не проходять межу.
 
 import { AsyncLocalStorage } from "node:async_hooks";
 
@@ -92,11 +95,23 @@ export function currentLead() {
 
 const dayOf = (at = new Date()) => new Date(at).toISOString().slice(0, 10);
 
+/** leads і days: ціна збагачення. paid: усе заплачене за день. held: зайняте викликами, що ще йдуть. unread: день, чий лічильник не прочитався. */
 export function emptySpend() {
-  return { leads: {}, days: {} };
+  return { leads: {}, days: {}, paid: {}, held: {}, unread: "" };
 }
 
-export function normalizeSpend(raw) {
+const amount = (value) => value === undefined || (typeof value === "number" && Number.isFinite(value) && value >= 0);
+const isRecord = (value) => Boolean(value) && typeof value === "object" && !Array.isArray(value);
+
+/**
+ * Збережене → чисте. Зіпсований лічильник дня не стає нулем мовчки: день позначається `unread`,
+ * і за ввімкненого ліміту платні виклики до кінця цього дня стоять. Що тримали виклики попереднього
+ * процесу, рахується витраченим: чим вони закінчились, уже не дізнатись.
+ */
+export function normalizeSpend(raw, now = new Date()) {
+  const today = dayOf(now);
+  // Ключа ще немає зовсім: це перший запуск, а не збій.
+  let unread = isRecord(raw) ? String(raw.unread || "") : raw === undefined ? "" : today;
   const source = raw && typeof raw === "object" ? raw : {};
   const leads = {};
   for (const [id, lead] of Object.entries(source.leads || {})) {
@@ -107,7 +122,20 @@ export function normalizeSpend(raw) {
   for (const [day, row] of Object.entries(source.days || {})) {
     if (/^\d{4}-\d{2}-\d{2}$/.test(day) && row && typeof row === "object") days[day] = { ai: Number(row.ai || 0), apify: Number(row.apify || 0), tokens: Number(row.tokens || 0) };
   }
-  return { leads, days };
+  const paid = {};
+  for (const book of [source.days, source.paid]) {
+    if (book !== undefined && !isRecord(book)) { unread = today; continue; }
+    const row = book?.[today];
+    if (row !== undefined && !(isRecord(row) && amount(row.ai) && amount(row.apify))) unread = today;
+  }
+  for (const [day, row] of Object.entries(isRecord(source.paid) ? source.paid : {})) {
+    if (isRecord(row) && amount(row.ai) && amount(row.apify)) paid[day] = { ai: row.ai || 0, apify: row.apify || 0 };
+  }
+  for (const hold of Object.values(isRecord(source.held) ? source.held : {})) {
+    if (hold?.day && amount(hold.usd)) addPaid({ paid }, hold.day, hold.kind, hold.usd || 0);
+  }
+  if (days[today] && !(Number.isFinite(days[today].ai) && Number.isFinite(days[today].apify))) delete days[today];
+  return { leads, days, paid, held: {}, unread };
 }
 
 /**
@@ -146,18 +174,90 @@ function trimSpend(spend) {
   for (const day of days.slice(0, Math.max(0, days.length - 120))) delete spend.days[day];
 }
 
-/**
- * Денний ліміт: виклик у межах ліда не йде, коли сьогодні вже витрачено стільки на цей вид.
- * Повертає текст причини або "" (можна).
- */
-export function overLimit(spend, settings, kind, now = new Date()) {
-  if (!scope.getStore()?.contactId) return "";
-  const limits = normalizeEnrichSettings(settings).limits;
-  const cap = kind === "apify" ? limits.apifyUsdPerDay : limits.aiUsdPerDay;
+// ── Денний ліміт ────────────────────────────────────────────────────────────────
+
+const pot = (kind) => (kind === "apify" ? "apify" : "ai");
+const vital = new AsyncLocalStorage();
+
+/** Виклики в `work` ліміт рахує, але не спиняє: лише там, де відмова небезпечніша за ціну. */
+export function neverStop(work) {
+  return vital.run(true, work);
+}
+
+function addPaid(spend, day, kind, usd) {
+  const row = (spend.paid ||= {})[day] ||= { ai: 0, apify: 0 };
+  row[pot(kind)] = Number((row[pot(kind)] + usd).toFixed(6));
+  const old = Object.keys(spend.paid).sort();
+  for (const past of old.slice(0, Math.max(0, old.length - 120))) delete spend.paid[past];
+}
+
+/** Денна межа в доларах; 0: ліміту немає. */
+export function capOf(settings, kind) {
+  const { limits } = normalizeEnrichSettings(settings);
+  return kind === "apify" ? limits.apifyUsdPerDay : limits.aiUsdPerDay;
+}
+
+/** Витрачено за день (усе, і поза лідом) і зайнято викликами, що ще йдуть. */
+export function dayUse(spend, kind, now = new Date()) {
+  const day = dayOf(now);
+  // У день оновлення paid ще неповний: витрачене до нього знає лише days.
+  const spent = Math.max(Number(spend.paid?.[day]?.[pot(kind)] || 0), Number(spend.days?.[day]?.[pot(kind)] || 0));
+  const held = Object.values(spend.held || {}).reduce((total, hold) => (hold.day === day && pot(hold.kind) === pot(kind) ? total + hold.usd : total), 0);
+  return { spent, held };
+}
+
+// Дрібні суми з чотирма знаками: «до $0.01, а вільно $0.01» нічого не пояснює.
+const dollars = (value) => `$${value.toFixed(value && value < 0.1 ? 4 : 2)}`;
+
+/** Чому виклик, що може коштувати до `usd`, зараз не піде; "" (можна). */
+export function overLimit(spend, settings, kind, { usd = 0, now = new Date() } = {}) {
+  const cap = capOf(settings, kind);
   if (!cap) return "";
-  const today = spend.days[dayOf(now)] || { ai: 0, apify: 0 };
-  const spent = kind === "apify" ? today.apify : today.ai;
-  return spent >= cap ? `денний ліміт на ${kind === "apify" ? "Apify" : "AI"} ($${cap.toFixed(2)}) вичерпано: сьогодні вже $${spent.toFixed(2)}` : "";
+  const name = `денний ліміт на ${kind === "apify" ? "Apify" : "AI"} ($${cap.toFixed(2)})`;
+  const { spent, held } = dayUse(spend, kind, now);
+  if (spend.unread === dayOf(now) || !Number.isFinite(spent + held)) return `${name}: лічильник витрат за сьогодні не прочитався, тож платні виклики стоять до завтра або доки адмін не прибере ліміт`;
+  if (spent >= cap) return `${name} вичерпано: сьогодні вже $${spent.toFixed(2)}`;
+  const free = cap - spent - held;
+  if (free > 1e-9 && usd <= free + 1e-9) return "";
+  return `${name} не дає почати: виклик може коштувати до ${dollars(usd)}, а вільно ${dollars(Math.max(0, free))} (витрачено ${dollars(spent)}${held ? `, ще ${dollars(held)} тримають виклики, що зараз ідуть: за хвилину спробуйте знову` : ""})`;
+}
+
+let holds = 0;
+/**
+ * Зайняти гроші під виклик ДО запиту. Без жодного await між перевіркою і записом, тож двоє
+ * одночасних не займуть той самий долар. `usd`: найбільша ціна виклику; `atLeast`: згоден на менше,
+ * коли ця ціна більша за весь денний ліміт (актор Apify сам зупиниться на переданій стелі). Немає місця: кидає помилку з кодом spend_limit.
+ * Квиток закривається один раз: settle(ціна), settle(0) нічого не коштувало, settle(null) ціна невідома
+ * і рахується вся зайнята сума.
+ */
+export function reserveSpend(spend, settings, { kind, usd, atLeast = usd, now = new Date() }) {
+  const cap = capOf(settings, kind);
+  let hold = Math.max(0, Number(usd) || 0);
+  if (cap && !vital.getStore()) {
+    const { spent, held } = dayUse(spend, kind, now);
+    const free = Math.floor((cap - spent - held) * 1e4) / 1e4;
+    // Стеля більша за весь ліміт: інакше такий актор не пішов би ніколи.
+    if (hold > cap && free >= atLeast) hold = free;
+    const reason = overLimit(spend, settings, kind, { usd: hold, now });
+    if (reason) {
+      (spend.stopped ||= {})[pot(kind)] = { at: new Date(now).toISOString(), reason };
+      throw Object.assign(new Error(reason), { code: "spend_limit" });
+    }
+  }
+  const id = `${Date.now().toString(36)}-${(holds += 1)}`;
+  const day = dayOf(now);
+  (spend.held ||= {})[id] = { day, kind: pot(kind), usd: hold };
+  let open = true;
+  return {
+    usd: hold,
+    settle(cost) {
+      if (!open) return;
+      open = false;
+      delete spend.held[id];
+      const paid = cost === null || cost === undefined || !Number.isFinite(Number(cost)) ? hold : Math.max(0, Number(cost));
+      if (paid) addPaid(spend, day, kind, paid);
+    }
+  };
 }
 
 const sum = (steps, pick) => Object.values(steps || {}).reduce((total, cell) => total + Number(pick(cell) || 0), 0);
@@ -199,7 +299,15 @@ export function spendView(spend, settings, { n = 10, productId = ALL_PRODUCTS, n
   const totalAi = rows.reduce((value, row) => value + row.ai, 0);
   const totalApify = rows.reduce((value, row) => value + row.apify, 0);
   const perLeadNow = measured ? rows.filter((row) => row.on).reduce((value, row) => value + Number(row.perLead || 0), 0) : null;
-  const today = spend.days[dayOf(now)] || { ai: 0, apify: 0, tokens: 0 };
+  const today = { ...(spend.days[dayOf(now)] || { ai: 0, apify: 0, tokens: 0 }) };
+  // Де стоїть ліміт, «сьогодні» показує те саме число, з яким він звіряється.
+  const stopped = [];
+  for (const kind of ["ai", "apify"]) {
+    if (!capOf(settings, kind)) continue;
+    today[kind] = dayUse(spend, kind, now).spent;
+    const last = spend.stopped?.[kind];
+    if (last && dayOf(last.at) === dayOf(now)) stopped.push({ kind, ...last });
+  }
   return {
     n: count,
     measured,
@@ -207,6 +315,7 @@ export function spendView(spend, settings, { n = 10, productId = ALL_PRODUCTS, n
     forecast: { perLead: perLeadNow == null ? null : round(perLeadNow), total: perLeadNow == null ? null : round(perLeadNow * count) },
     steps: rows,
     today: { ai: round(today.ai), apify: round(today.apify), tokens: today.tokens },
+    stopped,
     leads: leads.map(([contactId, lead]) => ({ contactId, name: lead.name, at: lead.lastAt, ai: round(sum(lead.steps, (cell) => cell.ai)), apify: round(sum(lead.steps, (cell) => cell.apify)) }))
   };
 }

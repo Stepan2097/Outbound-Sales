@@ -135,7 +135,7 @@ test("денний ліміт зупиняє лише платні виклик�
     assert.match(overLimit(spend, settings, "apify"), /денний ліміт на Apify \(\$1\.00\) вичерпано/);
     assert.equal(overLimit(spend, settings, "ai"), "", "на AI ліміту немає");
   });
-  assert.equal(overLimit(spend, settings, "apify"), "", "поза лідом (звіти, класифікатор) не зупиняє");
+  assert.match(overLimit(spend, settings, "apify"), /вичерпано/, "поза лідом ліміт той самий (таск 62174804)");
 });
 
 test("облік: надіслане з «Нових» лягає з фреймом, сигналом і компанією; таблиця по фреймах рахує людей раз", () => {
