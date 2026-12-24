@@ -993,6 +993,7 @@
 .triage-spend-table .num { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
 .triage-spend-table td small { display: block; margin-top: 2px; }
 .triage-spend-table tfoot th { font-weight: 600; }
+.triage-frames-table tbody th { text-transform: none; letter-spacing: 0; font-weight: 600; }
 .triage-spend-forecast, .triage-spend-limits { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 8px 16px; }
 .triage-spend-forecast p, .triage-spend-limits p { margin: 0; flex: 1 1 260px; min-width: 0; }
 .triage-spend-forecast input, .triage-spend-limits input { width: 110px; }
@@ -1012,4 +1013,6 @@
   .triage-spend-table td small { overflow-wrap: anywhere; }
   .triage-spend-table th, .triage-spend-table td { padding: 6px 4px; }
   .triage-spend-table thead th.num { white-space: normal; overflow-wrap: anywhere; font-size: 10px; letter-spacing: 0; }
+  /* П'ять чисел поруч: заголовок стоїть, інакше слова налазять одне на одне (таск 1c951bb2). */
+  .tri-drawer .triage-frames-table thead th.num { writing-mode: vertical-rl; transform: rotate(180deg); text-align: left; vertical-align: bottom; white-space: nowrap; font-size: 11px; letter-spacing: 0; }
 }

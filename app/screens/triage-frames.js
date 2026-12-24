@@ -140,7 +140,7 @@ export function framesTableHtml(frames) {
     row.waiting ? `ще в черзі: ${row.waiting}` : "",
     row.no > row.refused ? `не наш клієнт: ${row.no - row.refused}` : ""
   ].filter(Boolean).map((text) => `<small class="triage-muted">${text}</small>`).join("");
-  return `${notes}<div class="table-scroll"><table class="triage-spend-table">
+  return `${notes}<div class="table-scroll"><table class="triage-spend-table triage-frames-table">
     <thead><tr><th>Варіант</th><th class="num">Надіслано</th><th class="num">Відповіли</th><th class="num">Відмовились</th><th class="num">Змістовні</th><th class="num">Демо</th></tr></thead>
     ${[...groups].map(([id, rows]) => `<tbody><tr><th colspan="6" scope="rowgroup">${id ? escapeHtml(rows[0].campaign) : "Без кампанії"}</th></tr>${rows.map((row) => `<tr><td>${escapeHtml(row.label)}${small(row)}</td>
       <td class="num">${row.sent}</td><td class="num">${row.replied}</td><td class="num">${row.refused}</td><td class="num">${row.meaningful}</td><td class="num">${row.demo}</td></tr>`).join("")}</tbody>`).join("")}
