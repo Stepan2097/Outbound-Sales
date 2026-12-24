@@ -633,3 +633,26 @@ test("чернетка: порожня прибирає, задовга, без 
   assert.equal(cleared.payload.draft, null);
   assert.equal((await openThread()).draft, null);
 });
+
+test("e5796674: чужу чернетку не створити, не змінити й не прочитати; хто веде акаунт, працює як раніше", async () => {
+  await store([OURS, THEIRS]);
+  const draft = (text) => ask("inbox/draft", { accountId: "acc-1", threadKey: "t-ivan", text });
+  mayWriteAs = (accountId) => accountId === "acc-1";
+  assert.equal((await draft("Моя")).status, 200);
+  assert.equal((await openThread()).draft.text, "Моя");
+
+  mayWriteAs = (accountId) => accountId !== "acc-1";
+  for (const key of Object.keys(hits)) delete hits[key];
+  for (const text of ["Чужа", ""]) {
+    const refused = await draft(text);
+    assert.equal(refused.status, 403, text ? "змінити" : "прибрати");
+    assert.equal(refused.payload.error, FOREIGN_ACCOUNT_WRITE);
+  }
+  assert.deepEqual(hits, {}, "відмова до будь-якого читання бази");
+  const seen = await openThread();
+  assert.equal(seen.draft, null, "тексту чернетки в розмові немає");
+  assert.equal(seen.messages.length, 2, "саму розмову видно, як раніше");
+
+  mayWriteAs = (accountId) => accountId === "acc-1";
+  assert.equal((await openThread()).draft.text, "Моя", "чернетка ціла");
+});

@@ -3564,7 +3564,8 @@ export async function handleWarmupApi({ request, response, url, sendJson, readJs
         messages: found.messages,
         outbox: visibleReplies(own, found.messages),
         // Чернетка з ChatGPT чи Claude (02.12): лише текст у полі відповіді, у черзі її немає.
-        draft: replyDrafts?.get(accountId, threadKey) || null,
+        // Чужу чернетку не віддаємо, саму розмову видно, як і раніше (таск e5796674).
+        draft: mayWriteAs && !mayWriteAs(accountId) ? null : replyDrafts?.get(accountId, threadKey) || null,
         reply: {
           canWrite: door.open && answerable,
           reason: !door.open ? door.reason : (answerable ? null : "Тут ще ніхто не відповів — це не відповідь, а перше повідомлення, і воно йде через «Прогрів»."),
@@ -3666,6 +3667,7 @@ export async function handleWarmupApi({ request, response, url, sendJson, readJs
       const accountId = String(body.accountId || "");
       const threadKey = String(body.threadKey || "");
       if (!accountId || !threadKey) return fail(response, sendJson, 400, "Чернетці потрібні accountId і threadKey");
+      if (mayWriteAs && !mayWriteAs(accountId)) return fail(response, sendJson, 403, FOREIGN_ACCOUNT_WRITE);
       const text = cleanReply(body.text);
       if (text.length > REPLY_LIMIT) return fail(response, sendJson, 400, `Чернетка задовга: ${text.length} знаків, можна до ${REPLY_LIMIT}`);
       if (!await loadAccount(accountId)) return fail(response, sendJson, 404, "Акаунт не знайдено");

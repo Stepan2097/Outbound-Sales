@@ -82,7 +82,7 @@ import { cachedAnswer, reviseAnswers, forgetAnswers, noteWrite } from "./state/a
 import { CLIENTS, TOKEN_PREFIX, ensureClientTokens, issueToken, publicToken, revokeToken, rotateClientToken, tokenRow } from "./state/access-tokens.mjs";
 import { logMcp, readMcpLog, useMcpLog } from "./state/mcp-log.mjs";
 import { CHANNELS as RULE_CHANNELS, effectiveRules, emptyRules, saveRules } from "./state/writing-rules.mjs";
-import { claimNext as claimFacebookLookup, emptyLookups, findLookup as findFacebookLookup, finishLookup as finishFacebookLookup, knownFacebook, lookupView as facebookLookupView, normalizeLookups, personFromContact, queueLookup as queueFacebookLookup } from "./social/facebook-lookups.mjs";
+import { claimNext as claimFacebookLookup, emptyLookups, findLookup as findFacebookLookup, finishLookup as finishFacebookLookup, knownFacebook, lookupView as facebookLookupView, normalizeLookups, payOnce, personFromContact, queueLookup as queueFacebookLookup } from "./social/facebook-lookups.mjs";
 import { facebookNick, judgeCandidates as judgeFacebook, nameMatches as facebookNameMatches } from "./social/facebook-match.mjs";
 import { comparePhotos } from "./social/facebook-photos.mjs";
 import { DEFAULT_FACEBOOK_PROFILE_ACTOR, DEFAULT_FACEBOOK_SEARCH_ACTOR, DEFAULT_LINKEDIN_PROFILE_ACTOR, candidatesFromResults as facebookCandidatesFromResults, enrichCandidate as facebookEnrichCandidate, linkedinFromRow, linkedinReadInput, profileReadInput, searchInput as facebookSearchInput, searchQueries as facebookSearchQueries } from "./social/facebook-apify.mjs";
@@ -1069,7 +1069,8 @@ server.listen(port, listenHost, () => {
   setActivityAuthor(async (accountId) => (accountId && state.accountLeadgens?.[accountId]) || (await invitedOwnerId().catch(() => null)) || null);
   setContactOwnerOf(async (accountId) => (accountId && state.accountLeadgens?.[accountId]) || null);
   setInboxLabelReader((accountId, threadKey) => inboxLabels.labelOf(accountId, threadKey));
-  setReplyDraftReader((accountId, threadKey) => replyDrafts.get(accountId, threadKey));
+  // Чернетку бачить той, хто веде акаунт, або адмін, як і в розмові (таск e5796674).
+  setReplyDraftReader((accountId, threadKey) => (leadsAccount(actingUserProfile(), state.accountLeadgens, accountId) ? replyDrafts.get(accountId, threadKey) : null));
   setPingStepsStore({
     read: () => state.pingSteps,
     async write(value) {
@@ -4003,6 +4004,31 @@ async function saveFacebookToCrm(contactId, found) {
 // Під який продукт шукали Facebook людини з «Нових»: щоб ціна пошуку лягла в облік цього продукту.
 const facebookProductOf = new Map();
 
+// Хто хоче знати про платний запуск до і після його початку (таск e5796674): пошук Facebook лишає слід.
+const apifyRunNote = new AsyncLocalStorage();
+
+/** Вже запущений (оплачений) запуск Apify: дочекатись і прочитати. Нового запуску тут немає. */
+async function readApifyRun(id) {
+  const auth = `token=${encodeURIComponent(decryptSecret(state.apifyVault))}`;
+  const get = async (path) => {
+    const response = await fetch(`https://api.apify.com/v2/${path}${auth}`, { signal: AbortSignal.timeout(30_000) });
+    if (response.status === 404) return null;
+    if (!response.ok) throw new Error(`Apify HTTP ${response.status}`);
+    return response.json();
+  };
+  const path = `actor-runs/${encodeURIComponent(id)}?`;
+  let run = (await get(path))?.data;
+  for (const deadline = Date.now() + 150_000; run && !APIFY_DONE.has(run.status); run = (await get(path))?.data) {
+    if (Date.now() > deadline) throw new Error("запуск ще працює");
+    await new Promise((resolve) => setTimeout(resolve, 3000));
+  }
+  if (run?.status !== "SUCCEEDED") return { ended: run ? String(run.status).toLowerCase() : "запуск уже стерто" };
+  const rows = await get(`datasets/${encodeURIComponent(run.defaultDatasetId)}/items?clean=true&`);
+  if (!Array.isArray(rows)) return { ended: "результат уже стерто" };
+  Object.defineProperty(rows, "run", { value: apifyRunView(run), enumerable: false });
+  return { rows };
+}
+
 /** Поставити пошук Facebook для контакту (збагачення й MCP). Без LinkedIn чи з уже відомим Facebook не шукаємо. */
 async function requestFacebookLookup(contact, { by = "", force = false } = {}) {
   const known = knownFacebook(contact);
@@ -4051,7 +4077,14 @@ async function runFacebookLookupViaApify(item) {
     const cap = Math.max(0.5, Number(state.integrations.apify.maxChargeUsd) || 0.5);
     let cost = 0;
     const addCost = (rows) => { cost += Number(rows?.run?.costUsd) || 0; return rows; };
-    const items = addCost(await runApifyActor(actorId, facebookSearchInput(queries), cap, { timeoutMs: 150_000 }));
+    // Кожен крок платимо раз, хоч би де він урвався (таск e5796674).
+    if (!item.runs && item.attempts > 1) return failed("Пошук урвав перезапуск: чи його оплачено, невідомо. Сам не повторюється; «Спробувати ще раз» запустить новий платний пошук.");
+    const pay = (step, actor, input) => payOnce(item, step, {
+      run: (note) => apifyRunNote.run(note, () => runApifyActor(actor, input, cap, { timeoutMs: 150_000 })),
+      read: readApifyRun,
+      save: writePersistentWorkspaceState
+    });
+    const items = addCost(await pay("search", actorId, facebookSearchInput(queries)));
     let candidates = facebookCandidatesFromResults(items);
     const notes = [];
 
@@ -4059,7 +4092,7 @@ async function runFacebookLookupViaApify(item) {
     let linkedin = null;
     if (item.person?.linkedin && candidates.some((row) => facebookNameMatches(item.person.name, row.name))) {
       try {
-        const rows = addCost(await runApifyActor(normalizeApifyActorId(process.env.APIFY_LINKEDIN_PROFILE_ACTOR_ID || state.integrations.apify.actorIds.linkedinProfile || DEFAULT_LINKEDIN_PROFILE_ACTOR), linkedinReadInput(item.person.linkedin), cap, { timeoutMs: 150_000 }));
+        const rows = addCost(await pay("linkedin", normalizeApifyActorId(process.env.APIFY_LINKEDIN_PROFILE_ACTOR_ID || state.integrations.apify.actorIds.linkedinProfile || DEFAULT_LINKEDIN_PROFILE_ACTOR), linkedinReadInput(item.person.linkedin)));
         // Чужий профіль (інше ім'я) не звіряємо: краще без LinkedIn, ніж із даними не тієї людини.
         const row = linkedinFromRow(rows[0]);
         linkedin = row && facebookNameMatches(item.person.name, row.name) ? row : null;
@@ -4077,9 +4110,11 @@ async function runFacebookLookupViaApify(item) {
         const readActor = normalizeApifyActorId(process.env.APIFY_FACEBOOK_PROFILE_ACTOR_ID || DEFAULT_FACEBOOK_PROFILE_ACTOR);
         let rows;
         try {
-          rows = addCost(await runApifyActor(readActor, profileReadInput(toRead.map((row) => row.url)), cap, { timeoutMs: 150_000 }));
-        } catch {
-          rows = addCost(await runApifyActor(readActor, profileReadInput(toRead.map((row) => row.url)), cap, { timeoutMs: 150_000 }));
+          rows = addCost(await pay("pages", readActor, profileReadInput(toRead.map((row) => row.url))));
+        } catch (error) {
+          // Вдруге лише тоді, коли перший запуск не почався або скінчився без результату.
+          if (["paid_unread", "paid_unknown"].includes(error?.code)) throw error;
+          rows = addCost(await pay("pages-2", readActor, profileReadInput(toRead.map((row) => row.url))));
         }
         const byNick = new Map(rows.map((row) => [String(row?.username || "").toLowerCase(), row]));
         const byId = new Map(rows.map((row) => [String(row?.profileId || ""), row]));
@@ -11740,7 +11775,10 @@ async function runApifyActor(actorId, input, maxChargeUsd, { timeoutMs: ownTimeo
   };
   // Власний ліміт часу (пошук Facebook): актор працює до нього, а не до хвилини; чекаємо опитуванням.
   const runSeconds = ownTimeoutMs ? Math.max(5, Math.ceil(ownTimeoutMs / 1000)) : waitSeconds;
-  const started = await call(`https://api.apify.com/v2/acts/${safeActorId}/runs?${auth}&maxTotalChargeUsd=${encodeURIComponent(maxChargeUsd)}&timeout=${runSeconds}&waitForFinish=${waitSeconds}`, {
+  // Кому потрібен номер запуску, той отримує його одразу, а не після хвилини очікування.
+  const note = apifyRunNote.getStore();
+  await note?.starting();
+  const started = await call(`https://api.apify.com/v2/acts/${safeActorId}/runs?${auth}&maxTotalChargeUsd=${encodeURIComponent(maxChargeUsd)}&timeout=${runSeconds}&waitForFinish=${note ? 0 : waitSeconds}`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(input)
@@ -11748,6 +11786,7 @@ async function runApifyActor(actorId, input, maxChargeUsd, { timeoutMs: ownTimeo
   let run = started?.data || {};
   if (ownTimeoutMs) {
     const deadline = Date.now() + ownTimeoutMs;
+    await note?.started(run.id);
     while (!APIFY_DONE.has(run.status) && Date.now() < deadline) {
       await new Promise((resolve) => setTimeout(resolve, 3000));
       run = (await call(`https://api.apify.com/v2/actor-runs/${encodeURIComponent(run.id || "")}?${auth}`).catch(() => null))?.data || run;
