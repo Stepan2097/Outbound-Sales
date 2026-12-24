@@ -311,12 +311,28 @@ function warmupSyncSwitchHtml(profile) {
   });
 }
 
+/** Перевірка людини перед відправкою, для кожного акаунта окремо (таск cb090f7b, Марко 24.12). */
+export function warmupSendCheckHtml(profile) {
+  const account = profile.account;
+  if (!account || account.status === "excluded" || profile.status === "blocked" || profile.agentOff || typeof profile.sendCheck !== "boolean") return "";
+  const on = profile.sendCheck;
+  return `<span class="warmup-send-check">${switchHtml({
+    on,
+    attrs: `data-warmup-send-check="${escapeAttr(account.id)}"`,
+    title: on
+      ? "Перед кожним повідомленням агент читає скриньку й перевіряє людину: хто відмовився чи вже відповів, тому не пишемо."
+      : "Перевірку вимкнено: схвалене повідомлення йде, навіть якщо людина відмовилась, поки воно чекало.",
+    aria: `Перевірка перед відправкою ${profile.name}: ${on ? "увімкнено" : "вимкнено"}`
+  })}<span>перевірка перед відправкою</span></span>`;
+}
+
 /** Показане людиною тримається, доки сервер не відповів на її перемикання. */
 function keepWarmupSwitches(profiles) {
   for (const profile of profiles) {
     const kept = warmupSwitching.get(profile.account?.id);
     if (!kept) continue;
     if ("agent" in kept) profile.agentOff = kept.agent ? null : profile.agentOff || { since: new Date().toISOString() };
+    if ("sendCheck" in kept) profile.sendCheck = kept.sendCheck;
     if ("invites" in kept) profile.connections = { ...(profile.connections || {}), off: !kept.invites };
   }
   return profiles;
@@ -352,6 +368,27 @@ async function setWarmupAgent(accountId, enabled) {
     return;
   }
   holdWarmupSwitch(accountId, "agent");
+  await loadWarmupProfiles().catch(() => {});
+}
+
+async function setWarmupSendCheck(accountId, enabled) {
+  const profile = warmupProfileOf(accountId);
+  holdWarmupSwitch(accountId, "sendCheck", enabled);
+  if (profile) {
+    profile.sendCheck = enabled;
+    renderWarmupProfiles();
+  }
+  try {
+    await warmupApi("/accounts/send-check", { method: "POST", body: JSON.stringify({ accountId, enabled }) });
+  } catch (error) {
+    holdWarmupSwitch(accountId, "sendCheck");
+    const row = warmupProfileOf(accountId);
+    if (row) row.sendCheck = !enabled;
+    renderWarmupProfiles();
+    window.alert?.(error?.message || "Не вдалося перемкнути перевірку перед відправкою.");
+    return;
+  }
+  holdWarmupSwitch(accountId, "sendCheck");
   await loadWarmupProfiles().catch(() => {});
 }
 
@@ -737,7 +774,7 @@ function warmupProfileRowHtml(profile) {
         ${profile.proxy ? "" : '<div class="warmup-subtle warmup-no-proxy" title="LinkedIn бачить справжню адресу цього профілю">без проксі</div>'}
       </td>
       <td class="warmup-tags-cell" data-label="Теги">${warmupTagsCell(profile)}</td>
-      <td class="warmup-sync-cell" data-label="${account ? "Синхронізація" : "Прогрів"}">${account ? (sync ? `${sync}${warmupSyncedLine(profile) ? `<div class="warmup-state-next">${escapeHtml(warmupSyncedLine(profile))}</div>` : ""}` : '<span class="warmup-subtle">—</span>') : adopt}</td>
+      <td class="warmup-sync-cell" data-label="${account ? "Синхронізація" : "Прогрів"}">${account ? (sync ? `${sync}${warmupSyncedLine(profile) ? `<div class="warmup-state-next">${escapeHtml(warmupSyncedLine(profile))}</div>` : ""}${warmupSendCheckHtml(profile)}` : '<span class="warmup-subtle">—</span>') : adopt}</td>
       <td class="warmup-state-cell" data-label="Стан">${account ? `${warmupStatusPill(profile)}<div class="warmup-state-next">${warmupNextSessionCell(profile)}</div>` : '<span class="warmup-subtle">не на прогріві</span>'}</td>
       <td class="warmup-day-cell" data-label="День">${account && profile.day ? escapeHtml(profile.day) : '<span class="warmup-subtle">—</span>'}</td>
       <td class="warmup-invites-col" data-label="Запити в друзі">${account ? warmupConnectionsCell(profile) : '<span class="warmup-subtle">—</span>'}</td>
@@ -1452,6 +1489,8 @@ document.getElementById("warmupProfileTableBody")?.addEventListener("input", (ev
 document.getElementById("warmupProfileTableBody")?.addEventListener("change", (event) => {
   // The account's card sits inside the table now; its own listeners answer for it.
   if (event.target.closest("#warmupDetailPanel")) return;
+  const sendCheck = event.target.closest("[data-warmup-send-check]");
+  if (sendCheck) return void setWarmupSendCheck(sendCheck.dataset.warmupSendCheck, sendCheck.checked);
   const agent = event.target.closest("[data-warmup-agent]");
   if (agent) return void setWarmupAgent(agent.dataset.warmupAgent, agent.checked);
   const invites = event.target.closest("[data-warmup-invites]");

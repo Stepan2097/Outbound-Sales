@@ -214,11 +214,16 @@ test.beforeEach(() => {
   rows.wl_day_actions = [];
   rows.wl_sessions = [];
   rows.wl_events = [];
+  switchCheck("acc-1", true);
   rows.wl_outreach = [];
   rows.contacts = [];
   rows.contact_folders = [];
   rows.activities = [];
 });
+
+/** Перемикач перевірки: без події вимкнено, найновіша подія каже. */
+const switchCheck = (accountId, enabled) => rows.wl_events.push({ id: `check-${++nextId}`, account_id: accountId, level: "info", type: "send_check.setting",
+  message: "", meta: { enabled }, created_at: new Date(Date.now() - 3_600_000 + ++nextId).toISOString() });
 
 const IVAN = { name: "Ivan Petrov", slug: "ivan-petrov", headline: "Head of UA, Pixel Forge" };
 const OURS = { externalId: "m-1", direction: "out", body: "Вітаю, Іване! Бачу, ви в Pixel Forge.", sentAt: "2026-09-20T09:00:00.000Z" };
@@ -501,4 +506,38 @@ test("читання попередньої сесії не рахується, 
     inboxRead();
     assert.equal((await prepare(made.id, { read: false })).allowed, true);
   } finally { releaseLease("acc-1", lease.leaseId); }
+});
+
+// ── Перемикач для кожного акаунта (Марко 24.12: «Додати перемикач, почати з одного») ──
+
+test("без перемикача перевірки немає: повідомлення йде, як раніше, і скриньку заради нього не читають", async () => {
+  rows.wl_events = [];
+  contact("not_interested");
+  await store([OURS, THEIRS]);
+  const made = (await reply("Піде")).payload.reply;
+  const before = await plan();
+  const answer = await askAgent(made.id);
+  assert.equal(answer.allowed, true);
+  assert.equal(answer.reply.text, "Піде");
+  assert.equal(events("outbox.held").length, 0);
+  switchCheck("acc-2", true);
+  assert.equal((await plan()).inbox.due, before.inbox.due, "перемикач іншого акаунта цього не чіпає");
+  assert.equal((await askAgent(made.id)).allowed, true);
+});
+
+test("увімкнули в порталі: наступна відправка вже перевіряється; вимкнули: ні", async () => {
+  rows.wl_events = [];
+  contact("not_interested");
+  await store([OURS, THEIRS]);
+  const made = (await reply("Чекає")).payload.reply;
+  assert.equal((await ask("accounts/send-check", { accountId: "acc-1", enabled: true })).status, 200);
+  assert.match((await prepare(made.id)).reason, /людина відмовилась/);
+  const next = await reply("Ще одна");
+  assert.equal(next.status, 409, "у чергу теж не стає");
+  await ask("accounts/send-check", { accountId: "acc-1", enabled: false });
+  const free = (await reply("Ще одна")).payload.reply;
+  assert.equal((await askAgent(free.id)).allowed, true);
+  assert.equal((await ask("accounts/send-check", { accountId: "acc-1" })).status, 400);
+  mayWriteAs = () => false;
+  assert.equal((await ask("accounts/send-check", { accountId: "acc-1", enabled: true })).status, 403, "чужий акаунт не перемикають");
 });

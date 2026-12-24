@@ -378,6 +378,35 @@ export async function agentOffSince(accountIds) {
   return off;
 }
 
+/**
+ * Перевірка людини перед самою відправкою (таск cb090f7b): вмикається для кожного акаунта окремо, без
+ * події вимкнена (Марко 24.12: «Додати перемикач, почати з одного»). Найновіша подія каже.
+ */
+export const SEND_CHECK_SETTING = "send_check.setting";
+
+export async function setSendCheck({ accountId, enabled, actor = null }) {
+  await logEvent({
+    accountId, level: "info", type: SEND_CHECK_SETTING,
+    message: enabled ? "Перевірку людини перед відправкою ввімкнено" : "Перевірку людини перед відправкою вимкнено",
+    meta: { enabled: Boolean(enabled), actor }
+  });
+}
+
+export async function sendCheckIds(accountIds) {
+  const ids = [...new Set((accountIds || []).filter(Boolean))];
+  const latest = new Map();
+  if (!ids.length) return new Set();
+  const rows = await anty.from("wl_events").select("account_id,meta,created_at").eq("type", SEND_CHECK_SETTING).in("account_id", ids)
+    .order("created_at", { ascending: false }).limit(1000).rows();
+  for (const row of rows) if (!latest.has(row.account_id)) latest.set(row.account_id, row.meta?.enabled === true);
+  return new Set([...latest].filter(([, on]) => on).map(([id]) => id));
+}
+
+/** Перемикач не прочитався: краще перевірити зайвий раз, ніж написати тому, хто відмовився. */
+export async function sendCheckOn(accountId) {
+  return sendCheckIds([accountId]).then((on) => on.has(accountId), () => true);
+}
+
 /** These accounts without the ones the agent is to stay out of. Unreadable switch — nothing is held back. */
 export async function withoutAgentOff(accounts) {
   if (!accounts.length) return accounts;

@@ -484,7 +484,6 @@ test("«Надіслати» ставить перше повідомлення 
   assert.equal(plan.toSend[0].text, "Hi Person, thanks for connecting!");
   assert.equal(plan.toSend[0].name, "Person o-1");
 
-  rows.wl_events.push({ id: "read-now", account_id: "acc-1", level: "info", type: "inbox.synced", meta: { threadsSeen: 1 }, created_at: new Date().toISOString() });
   const prepared = await post({ action: "outbox.prepare", accountId: "acc-1", replyId: sent.payload.reply.id });
   assert.equal(prepared.payload.allowed, true);
   assert.equal(prepared.payload.reply.kind, "first");

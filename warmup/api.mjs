@@ -30,7 +30,7 @@ import { ACCESS_FIELDS, accessFor, parseAccessNotes, sealAccess } from "./accoun
 import { RECHECK_DONE, RECHECK_REQUESTED, issueLoginCheck, readLoginCheck } from "./login-check.mjs";
 import {
   activeRun, checkQuota, commitAction, connectQuotaToday, describeAccount, ensureDefaultStrategy, heldUntil, holdInvites, invitesHeldOn,
-  invitesOff, invitesOffIds, setInvitesEnabled, agentOffSince, setAgentEnabled,
+  invitesOff, invitesOffIds, setInvitesEnabled, agentOffSince, setAgentEnabled, sendCheckIds, sendCheckOn, setSendCheck,
   latestWarnings, logEvent, loadAccount, loginIdentities, newestRun, openSession, pauseForWarning, probeEventWriteAccess, recordAction,
   toStrategy
 } from "./store.mjs";
@@ -992,6 +992,7 @@ function profilesView() {
     const warningByAccount = await latestWarnings(pausedIds);
     const invitesOffSet = await invitesOffIds(linked.map((account) => account.id)).catch(() => new Set());
     const agentOffMap = await agentOffSince(linked.map((account) => account.id)).catch(() => new Map());
+    const sendChecked = await sendCheckIds(linked.map((account) => account.id)).catch(() => null);
     const syncedMap = await lastSyncedByAccount(linked.map((account) => account.id)).catch(() => new Map());
 
     const byProfile = new Map(linked.map((account) => [account.profile_remote_id, account]));
@@ -1036,6 +1037,8 @@ function profilesView() {
         isRunningNow: row.status === "running",
         // Синхронізацію повідомлень вимкнено — людина пише сама (25.11), і з якого часу.
         agentOff: account && agentOffMap.has(account.id) ? { since: agentOffMap.get(account.id) } : null,
+        // Перевірка людини перед відправкою (таск cb090f7b); null: перемикач не прочитався.
+        sendCheck: account && sendChecked ? sendChecked.has(account.id) : null,
         // Коли агент востаннє читав розмови (таск d06204ec): окремо від сесії прогріву.
         inboxSyncedAt: account ? syncedMap.get(account.id) ?? null : null,
         connections: {
@@ -1492,6 +1495,7 @@ async function personNow(accountId, { kind, outreachId = null, threadKey = "", l
 /** Чи є причина не писати вже тепер, коли людина тисне «Надіслати». Не прочиталось: у чергу можна, перед відправкою спитають знову. */
 async function stopNow(accountId, target) {
   try {
+    if (!await sendCheckOn(accountId)) return null;
     return sendStop(target, await personNow(accountId, target));
   } catch (error) {
     console.error(`[outbox] ${accountId}: the person could not be checked before queueing — ${error.message}`);
@@ -2192,6 +2196,17 @@ export async function handleWarmupApi({ request, response, url, sendJson, readJs
       const account = await loadAccount(String(body.accountId));
       if (!account) return fail(response, sendJson, 404, "Акаунт не знайдено");
       await setAgentEnabled({ accountId: account.id, enabled: body.enabled, actor: request.auth?.profile?.email || null });
+      sendJson(response, 200, { success: true, accountId: account.id, enabled: body.enabled });
+      return true;
+    }
+
+    if (method === "POST" && path === "/accounts/send-check") {
+      const body = await readJson(request);
+      if (!body?.accountId || typeof body.enabled !== "boolean") return fail(response, sendJson, 400, "Потрібні accountId і enabled");
+      const account = await loadAccount(String(body.accountId));
+      if (!account) return fail(response, sendJson, 404, "Акаунт не знайдено");
+      if (mayWriteAs && !mayWriteAs(account.id)) return fail(response, sendJson, 403, FOREIGN_ACCOUNT_WRITE);
+      await setSendCheck({ accountId: account.id, enabled: body.enabled, actor: request.auth?.profile?.email || null });
       sendJson(response, 200, { success: true, accountId: account.id, enabled: body.enabled });
       return true;
     }
@@ -3970,6 +3985,8 @@ export async function handleWarmupApi({ request, response, url, sendJson, readJs
       const outbox = syncOff || !run || (paused && !talking) || account.status === "excluded" || account.health !== "ok"
         ? { toSend: [], waiting: 0, sentToday: 0, perDay: null }
         : await outboxPlan(account.id);
+      // Перевірка ввімкнена і є що надсилати: сесія спершу читає скриньку.
+      const readFirst = outbox.toSend.length > 0 && await sendCheckOn(account.id);
       // The folder's share, written down here and only here: the people the
       // poll counted become waiting invitations, and so does the place of a
       // person the agent could not reach earlier today. Idempotent: what is
@@ -4021,9 +4038,9 @@ export async function handleWarmupApi({ request, response, url, sendJson, readJs
           : {
             // Є що надсилати: читаємо скриньку спершу, і від останнього справжнього читання, а не від
             // позначки невдалого, бо інакше пропущене ним повідомлення не прочитали б ніколи (таск cb090f7b).
-            lastSyncedAt: (outbox.toSend.length ? (await inboxReadAt(account.id)).at : null) ?? await lastSyncedAt(account.id),
+            lastSyncedAt: (readFirst ? (await inboxReadAt(account.id)).at : null) ?? await lastSyncedAt(account.id),
             maxThreads: paused && !talking ? 0 : MAX_THREADS_PER_RUN,
-            due: upkeep.inbox || outbox.toSend.length > 0,
+            due: upkeep.inbox || readFirst,
             // The past month's conversations, read back a portion a session until done (16.10).
             backfill: paused ? null : await inboxBackfill(account.id)
           },
@@ -4077,7 +4094,7 @@ export async function handleWarmupApi({ request, response, url, sendJson, readJs
           plan: [],
           invites: { ...base.invites, toSend: [], toCheck: [] },
           // Надсилаємо: скриньку читаємо спершу, лише нове, без дочитування місяця (таск cb090f7b).
-          inbox: { ...base.inbox, due: Boolean(light.duty) || base.outbox.toSend.length > 0, backfill: light.duty ? base.inbox.backfill : null },
+          inbox: { ...base.inbox, due: Boolean(light.duty) || readFirst, backfill: light.duty || !readFirst ? base.inbox.backfill : null },
           network: { due: false },
           // A look into the inbox sets a few profiles right too; a send-only session does not.
           profiles: light.duty && !paused ? base.profiles : { toResolve: [] }
@@ -4597,7 +4614,9 @@ export async function handleWarmupApi({ request, response, url, sendJson, readJs
         const stopAll = !run || account.health !== "ok" || account.status === "excluded";
         const prepared = stopAll
           ? { allowed: false, reply: null, reason: "stopped" }
-          : await prepareReply(account.id, replyId, { todayIso: today(), readPerson: (reply) => personBeforeSending(account.id, reply) });
+          : await prepareReply(account.id, replyId, {
+            todayIso: today(), check: await sendCheckOn(account.id), readPerson: (reply) => personBeforeSending(account.id, reply)
+          });
         sendJson(response, 200, {
           success: true, allowed: prepared.allowed, reason: prepared.reason, stopAll,
           reply: prepared.allowed ? {

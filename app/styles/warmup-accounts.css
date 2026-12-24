@@ -746,3 +746,6 @@
 .access-value { display: flex; gap: 6px; }
 .access-value input { flex: 1; min-width: 0; }
 .access-form footer { display: flex; align-items: center; gap: 12px; }
+
+/* Перевірка людини перед відправкою: під синхронізацією, тим самим перемикачем (таск cb090f7b). */
+.warmup-send-check { display: flex; align-items: center; gap: 8px; margin-top: 6px; font-size: 12px; color: var(--muted); }

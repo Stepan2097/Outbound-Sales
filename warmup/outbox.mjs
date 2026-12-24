@@ -330,13 +330,14 @@ export const NOT_READ = "не надсилаємо зараз, бо не вда�
  *
  * І ще раз питаємо про саму людину (таск cb090f7b): `readPerson(reply)` читає її стан цієї миті.
  * Відмовилась чи відповіла сама: повідомлення не йде, причина стає на ньому. Не прочиталось: не йде
- * зараз і чекає далі. Без `readPerson` дозволу немає.
+ * зараз і чекає далі. Без `readPerson` дозволу немає. `check: false`: для акаунта перевірку вимкнено.
  */
-export async function prepareReply(accountId, replyId, { todayIso, nowMs = Date.now(), readPerson = null } = {}) {
+export async function prepareReply(accountId, replyId, { todayIso, nowMs = Date.now(), readPerson = null, check = true } = {}) {
   const replies = await repliesOf(accountId, { nowMs });
   const reply = replies.find((row) => row.id === String(replyId)) ?? null;
   if (!reply || reply.state !== "waiting") return { allowed: false, reply, reason: reply ? reply.state : "unknown" };
   if (sentToday(replies, todayIso) >= repliesPerDay()) return { allowed: false, reply, reason: "limit" };
+  if (!check) return { allowed: true, reply, reason: null };
 
   let stop = null;
   try {
