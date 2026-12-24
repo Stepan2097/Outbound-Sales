@@ -94,6 +94,9 @@ test("старі записи без кампанії: окремий рядок
   assert.deepEqual(table.rows.filter((row) => !row.campaign).map((row) => [row.key, row.sent]), [["A", 2], ["V", 1]]);
   assert.equal(table.rows.at(-1).campaign, null, "унизу, після кампаній");
   assert.match(framesTableHtml(table), /Без кампанії/);
+  const picked = (await place.call("/api/triage/frames?productId=other")).body;
+  assert.deepEqual([picked.rows, picked.hidden], [[], 4], "вибраний продукт не ховає записи мовчки");
+  assert.match(framesTableHtml(picked), /або без нього: 4/);
 });
 
 test("запис в облік не вдався: повідомлення йде, а над таблицею видно, що облік неповний", async (t) => {

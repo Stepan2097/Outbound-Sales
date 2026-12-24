@@ -132,7 +132,8 @@ export function framesTableHtml(frames) {
     frames.gaps ? `Облік неповний, випадків: ${frames.gaps.count}. Повідомлення пішло, а запис не вдався або ліг без кампанії чи варіанта. Останній ${shortDay(frames.gaps.at)}: ${frames.gaps.why}.` : "",
     ...(frames.warnings || [])
   ].filter(Boolean).map((note) => `<p class="esp-notice is-bad">${escapeHtml(note)}</p>`).join("");
-  if (!frames.rows?.length) return `${notes}<p class="triage-muted">Перших повідомлень з цим продуктом ще немає. Кожне надіслане тут ляже з кампанією і варіантом.</p>`;
+  const hidden = frames.hidden ? `<p class="triage-muted">Тут лише вибраний продукт. Записів з іншим продуктом або без нього: ${frames.hidden}, усі видно без вибраного продукту.</p>` : "";
+  if (!frames.rows?.length) return `${notes}${hidden}<p class="triage-muted">Перших повідомлень з цим продуктом ще немає. Кожне надіслане тут ляже з кампанією і варіантом.</p>`;
   const groups = new Map();
   for (const row of frames.rows) groups.set(row.campaignId || "", [...(groups.get(row.campaignId || "") || []), row]);
   const small = (row) => [
@@ -145,5 +146,5 @@ export function framesTableHtml(frames) {
     ${[...groups].map(([id, rows]) => `<tbody><tr><th colspan="6" scope="rowgroup">${id ? escapeHtml(rows[0].campaign) : "Без кампанії"}</th></tr>${rows.map((row) => `<tr><td>${escapeHtml(row.label)}${small(row)}</td>
       <td class="num">${row.sent}</td><td class="num">${row.replied}</td><td class="num">${row.refused}</td><td class="num">${row.meaningful}</td><td class="num">${row.demo}</td></tr>`).join("")}</tbody>`).join("")}
   </table></div>
-  <p class="triage-muted">У кампанії людина рахується раз, за першим повідомленням. Відповіді й відмови беруться зі статусу ліда в CRM, міток відповідей і розмов LinkedIn. Поки на варіант менше 20-30 надісланих, цифри підказують, але нічого не доводять.</p>`;
+  ${hidden}<p class="triage-muted">У кампанії людина рахується раз, за першим повідомленням. Відповіді й відмови беруться зі статусу ліда в CRM, міток відповідей і розмов LinkedIn. Поки на варіант менше 20-30 надісланих, цифри підказують, але нічого не доводять.</p>`;
 }

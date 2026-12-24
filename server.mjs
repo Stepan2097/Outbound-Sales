@@ -5201,7 +5201,7 @@ async function frameLedgerAnswer(productId) {
     labels: Object.fromEntries([...FRAMES.map((frame) => [frame.id, frame.label])])
   }).map((row) => (row.key.startsWith("tactic:") ? { ...row, label: `Тактика: ${tacticLabel(row.key.slice(7)) || row.key.slice(7)}` } : row));
   if (ledgerUnsaved) warnings.add(`Останні записи обліку ще не збережено на диск: ${ledgerUnsaved}.`);
-  return { success: true, rows, sent: ledger.length, gaps: state.frameLedgerGaps, warnings: [...warnings] };
+  return { success: true, rows, sent: ledger.length, hidden: state.frameLedger.length - ledger.length, gaps: state.frameLedgerGaps, warnings: [...warnings] };
 }
 
 /** Імена людей для «Місяця»: ті самі, що у «Звіті команди». */
