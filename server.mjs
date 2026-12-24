@@ -28,7 +28,7 @@ import { companyProof, currentRoles, linkedinSlug, ownCompanyResearch, ownCompan
 import { emptyLedger, frameSendEntry, frameTable, normalizeLedger, recordFrameSend, writtenFrom } from "./triage/frame-ledger.mjs";
 import { firstMarks } from "./warmup/first-messages.mjs";
 import { fedInvites } from "./warmup/invites.mjs";
-import { repliesOf } from "./warmup/outbox.mjs";
+import { CANCELLED, FAILED, QUEUED, repliesOf } from "./warmup/outbox.mjs";
 import { LINKEDIN_POSTS_ACTOR, SIGNAL_MODEL, SIGNAL_WINDOW_DAYS, collectSignals, postsToSignals, productKind } from "./triage/account-signals.mjs";
 import { GOOD_REPLY_LABELS, coldReplyTelegram, coldReplyText, digestDue, digestText, freshReplies, leadgenTelegram, replyText, troubleText } from "./triage/leadgen-notify.mjs";
 import { readWindow, reportRange, REPORT_PERIODS, teamReport } from "./triage/team-report.mjs";
@@ -375,6 +375,8 @@ const state = {
   frameLedger: emptyLedger(),
   // Надіслане, що не лягло в облік: { count, at, why } (таск 1c951bb2).
   frameLedgerGaps: null,
+  // Звідки облік пише кожне перше повідомлення: пізніше цього в черзі, а в обліку немає, отже загубилось.
+  frameLedgerSince: new Date().toISOString(),
   // Скільки нових контактів лідген бере, коли в нього є живі розмови (Марко 19.10):
   // { email: { mode: "gate" | "limit" | "open", limit } }. Немає запису — правило як було.
   newContactPolicy: {},
@@ -5090,7 +5092,8 @@ async function workFromRoute(profile, path, body, payload) {
     await logWork(profile, { action: "replied", channel: "linkedin", contactId: tied?.meta.crmContactId || null, name, email: tied ? null : `linkedin:${body.threadKey}`, accountId: String(body.accountId), accountName: await accountName(body.accountId), detail: String(body.text || "").slice(0, 500) });
   } else if (path === "/api/esp/send-one") {
     const email = String(payload.to || body.lead?.email || "").toLowerCase();
-    const contactId = body.lead?.crmContactId || (await baseContactByEmail(email))?.id || null;
+    // CRM мовчить: лист усе одно в журналі роботи, а облік каже, що неповний.
+    const contactId = body.lead?.crmContactId || (await baseContactByEmail(email).catch(() => null))?.id || null;
     if (body.source === "triage") await noteFrameSend({ contactId, name: body.lead?.name, channel: "email", account: payload.mailbox || body.mailbox, fromCard: true });
     await logWork(profile, { action: "wrote", channel: "email", contactId, email, name: body.lead?.name, mailbox: payload.mailbox || body.mailbox, detail: String(body.subject || "").slice(0, 300), source: body.source });
   }
@@ -5107,17 +5110,11 @@ function enrichSettingsAnswer(profile, { productId = "", n = 10 } = {}) {
   };
 }
 
-// Облік у пам'яті є, а на диск не ліг: наступний вдалий запис це знімає.
-let ledgerUnsaved = "";
-function saveLedger() {
-  void writePersistentWorkspaceState().then(() => { ledgerUnsaved = ""; }, (error) => { ledgerUnsaved = error?.message || "збій запису"; });
-}
-
 /** Повідомлення пішло, а облік його не записав (чи записав без кампанії): людина має це бачити над таблицею. */
 function noteLedgerGap(why) {
   console.warn(`[frames] облік неповний: ${why}`);
   state.frameLedgerGaps = { count: (state.frameLedgerGaps?.count || 0) + 1, at: new Date().toISOString(), why: cleanText(why).slice(0, 200) };
-  saveLedger();
+  void writePersistentWorkspaceState();
 }
 
 /** Кампанія людини на мить надсилання: лідгенська за папкою CRM, і на паузі теж, а без неї та, що поставила запит у друзі. */
@@ -5155,8 +5152,23 @@ async function noteFrameSend({ contactId, name = "", channel, account = "", acco
       contactId: id, name, company: triagePrep.get(id)?.contact?.company || "", channel, account, accountId, outreachId, replyId,
       drafts, variant, campaign, productId: campaign?.productId || productId
     });
-    if (recordFrameSend(state.frameLedger, entry)) saveLedger();
+    if (recordFrameSend(state.frameLedger, entry)) void writePersistentWorkspaceState();
   } catch (error) { noteLedgerGap(error.message); }
+}
+
+/**
+ * Скільки перших повідомлень LinkedIn стоїть у черзі чи пішло, а в обліку їх немає: запис був лише в
+ * пам'яті, диск його не прийняв, а сервер перезапустили. Черга в базі це пережила, тож звіряємо з нею.
+ * Щойно надіслане (до хвилини) ще може писатись і загубленим не є.
+ */
+async function lostFirstMessages() {
+  const events = await readAllRows(() => warmupAnty.from("wl_events").select("id,type,meta,created_at")
+    .in("type", [QUEUED, CANCELLED, FAILED]).gte("created_at", state.frameLedgerSince)
+    .order("created_at", { ascending: false }));
+  const stopped = new Set(events.filter((row) => row.type !== QUEUED).map((row) => String(row.meta?.replyId)));
+  const known = new Set(state.frameLedger.map((row) => row.outreachId).filter(Boolean));
+  return new Set(events.filter((row) => row.type === QUEUED && row.meta?.kind === "first" && !stopped.has(String(row.id))
+    && !known.has(String(row.meta.outreachId)) && Date.now() - Date.parse(row.created_at) > 60_000).map((row) => String(row.meta.outreachId))).size;
 }
 
 /** Таблиця обліку. Чого не вдалося прочитати, те названо в `warnings`, а не показано нулем мовчки. */
@@ -5200,7 +5212,12 @@ async function frameLedgerAnswer(productId) {
     stateOf: (row) => (row.replyId ? queue.get(row.replyId) || "" : ""),
     labels: Object.fromEntries([...FRAMES.map((frame) => [frame.id, frame.label])])
   }).map((row) => (row.key.startsWith("tactic:") ? { ...row, label: `Тактика: ${tacticLabel(row.key.slice(7)) || row.key.slice(7)}` } : row));
-  if (ledgerUnsaved) warnings.add(`Останні записи обліку ще не збережено на диск: ${ledgerUnsaved}.`);
+  const disk = stateWriteHealth();
+  if (!disk.ok) warnings.add(`Облік неповний: диск не приймає запис (${disk.code}). Нові повідомлення враховано лише до перезапуску сервера.`);
+  if (warmupAnty.configured()) {
+    const lost = await read(lostFirstMessages(), 0, "Черга LinkedIn не прочиталась: чи всі повідомлення є в обліку, невідомо.");
+    if (lost) warnings.add(`Облік неповний: ${lost} перших повідомлень LinkedIn надіслано або чекають у черзі, а в таблиці їх немає. Справжні числа більші.`);
+  }
   return { success: true, rows, sent: ledger.length, hidden: state.frameLedger.length - ledger.length, gaps: state.frameLedgerGaps, warnings: [...warnings] };
 }
 
@@ -7286,6 +7303,7 @@ function applyPersistentWorkspaceState(saved = {}) {
   if (saved.enrichSettings && typeof saved.enrichSettings === "object") state.enrichSettings = normalizeEnrichSettings(saved.enrichSettings);
   if (saved.leadSpend && typeof saved.leadSpend === "object") state.leadSpend = normalizeSpend(saved.leadSpend);
   if (Array.isArray(saved.frameLedger)) state.frameLedger = normalizeLedger(saved.frameLedger);
+  if (Date.parse(saved.frameLedgerSince)) state.frameLedgerSince = saved.frameLedgerSince;
   if (Number(saved.frameLedgerGaps?.count) > 0) state.frameLedgerGaps = { count: Number(saved.frameLedgerGaps.count), at: String(saved.frameLedgerGaps.at || ""), why: String(saved.frameLedgerGaps.why || "") };
   if (Array.isArray(saved.apiTokens)) {
     state.apiTokens = saved.apiTokens.filter((row) => row && typeof row.hash === "string" && typeof row.userId === "string");
@@ -7608,6 +7626,7 @@ async function writeWorkspaceStateNow() {
       leadSpend: state.leadSpend,
       frameLedger: state.frameLedger,
       frameLedgerGaps: state.frameLedgerGaps,
+      frameLedgerSince: state.frameLedgerSince,
       newContactPolicy: state.newContactPolicy,
       pingCapacity: state.pingCapacity,
       pingReplyHold: state.pingReplyHold,

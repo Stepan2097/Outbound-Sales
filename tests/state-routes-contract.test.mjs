@@ -126,6 +126,7 @@ const SAVED_AS = {
   leadSpend: "leadSpend",
   frameLedger: "frameLedger",
   frameLedgerGaps: "frameLedgerGaps",
+  frameLedgerSince: "frameLedgerSince",
   newContactPolicy: "newContactPolicy",
   pingCapacity: "pingCapacity",
   pingReplyHold: "pingReplyHold",

@@ -81,6 +81,7 @@ export function seed({ people = 20 } = {}) {
   };
   const state = {
     version: 1,
+    frameLedgerSince: new Date(Date.now() - 86_400_000).toISOString(),
     users: [{ id: "dev-user", email: "developer@localhost", name: "Local Tester", role: "admin", status: "active", createdAt: at }],
     accountLeadgens: Object.fromEntries(accounts.map((id) => [id, "dev-user"])),
     leadCampaigns: [{ id: "k-agency", name: "Агенції", folderIds: ["f-agency"], state: "active", order: 0 }, { id: "k-saas", name: "SaaS", folderIds: ["f-saas"], state: "active", order: 1 }],

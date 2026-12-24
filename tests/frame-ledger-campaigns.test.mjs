@@ -1,6 +1,8 @@
 // Який варіант першого повідомлення спрацював, окремо за кожною кампанією (таск 1c951bb2).
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { chmod } from "node:fs/promises";
+import { dirname } from "node:path";
 import test from "node:test";
 import { frameSendEntry, frameTable, recordFrameSend, writtenFrom } from "../triage/frame-ledger.mjs";
 import { readSavedState } from "./saved-state.mjs";
@@ -117,6 +119,36 @@ test("запис в облік не вдався: повідомлення йд�
 
   place.refuse.contacts = 500;
   assert.match((await place.table((answer) => answer.warnings.length)).warnings.join(" "), /Статуси CRM не прочитались/);
+});
+
+test("диск не прийняв запис: повідомлення йде, таблиця каже про це і до перезапуску, і після", async (t) => {
+  const made = seed({ people: 4 });
+  const place = await stand(made);
+  const folder = dirname(place.statePath);
+  t.after(async () => { await chmod(folder, 0o755); await place.close(); });
+  const onDisk = async () => (await readSavedState(place.statePath)).frameLedger?.length || 0;
+  await place.send(1, draftText("A", "Person 1"), "triage");
+  for (let turn = 0; turn < 60 && await onDisk() < 1; turn += 1) await new Promise((resolve) => setTimeout(resolve, 50));
+  assert.deepEqual((await place.table()).warnings, [], "поки все пишеться, попереджень немає");
+
+  await chmod(folder, 0o555);
+  assert.equal((await place.send(2, draftText("V", "Person 2"), "triage")).status, 201, "повідомлення йде");
+  const broken = await place.table((answer) => total(answer) === 2 && answer.warnings.length);
+  assert.match(framesTableHtml(broken), /Облік неповний: диск не приймає запис \(EACCES\)/);
+  assert.equal(await onDisk(), 1);
+
+  // Перезапуск стирає незбережене, а черга LinkedIn його пам'ятає. Минула хвилина.
+  await place.restart();
+  await chmod(folder, 0o755);
+  for (const row of made.rows.wl_events) if (row.type === "outbox.queued" && row.meta.outreachId === "o-2") row.created_at = new Date(Date.now() - 90_000).toISOString();
+  const after = await place.table();
+  assert.equal(total(after), 1);
+  assert.match(framesTableHtml(after), /Облік неповний: 1 перших повідомлень LinkedIn/);
+
+  // Скасоване загубленим не є.
+  const lost = made.rows.wl_events.find((row) => row.type === "outbox.queued" && row.meta.outreachId === "o-2");
+  made.rows.wl_events.push({ id: "cancel-2", account_id: lost.account_id, type: "outbox.cancelled", meta: { replyId: lost.id }, created_at: new Date().toISOString() });
+  assert.deepEqual((await place.table()).warnings, []);
 });
 
 test("людина без кампанії лідгена, яку поставила в друзі кампанія запитів, лягає в ту кампанію", async (t) => {
