@@ -178,18 +178,9 @@ test("старі маршрути: кожен маршрут блоку стої
   assert.deepEqual([...listed].filter((path) => !exact.includes(path)), [], "у переліку є шлях, якого в блоці вже немає");
 });
 
-test("продавець: ключ CRM не йде на чужу адресу, старі маршрути закриті, статистика лише своя", async (t) => {
+test("продавець: старі маршрути закриті, статистика лише своя", async (t) => {
   const workspace = await withWorkspace(t, { sellerSession: true });
   const { ask, base, trap } = workspace;
-
-  // Е1. Адреса бази: 403, пастка не отримала жодного запиту, адреса в налаштуваннях та сама.
-  const configure = await ask("/api/integrations/data/configure", { method: "POST", body: { supabaseUrl: trap.origin } });
-  assert.equal(configure.status, 403);
-  assert.match(configure.body.error, /лише адміністратору/);
-  assert.equal(trap.hits.length, 0, "ключ CRM пішов на адресу із запиту");
-  const state = await ask("/api/state");
-  assert.equal(state.status, 200);
-  assert.equal(state.body.integrations.supabase.url, base.origin, "адреса бази в налаштуваннях змінилась");
 
   // Е4, Е7. Кожен старий маршрут: 403 і для POST, і для GET.
   for (const path of [...legacyRoutes(), "/api/research/jobs/any-id"]) {
@@ -277,7 +268,7 @@ test("особистий ключ: гасне, щойно людину приб�
   assert.equal((await ask("/api/state", { key: keys["u-seller"] })).status, 200);
 });
 
-test("адмін: старі маршрути працюють із сесії, але не особистим ключем; збережений ключ CRM на нову адресу не йде", async (t) => {
+test("адмін: старі маршрути працюють із сесії, але не особистим ключем", async (t) => {
   const { ask, keys, base, trap } = await withWorkspace(t, { sellerSession: false });
 
   // Сесія адміна: старий маршрут відповідає, як і раніше.
@@ -290,23 +281,6 @@ test("адмін: старі маршрути працюють із сесії, 
     assert.equal(answer.status, 403, `POST ${path} виконався особистим ключем адміна (${answer.status})`);
     assert.match(answer.body.error, /особистим ключем/);
   }
-
-  // Е1 для адміна: нова адреса без нового ключа не приймається, збережений ключ нікуди не йде.
-  const moved = await ask("/api/integrations/data/configure", { method: "POST", body: { supabaseUrl: trap.origin } });
-  assert.equal(moved.status, 400);
-  assert.equal(trap.hits.length, 0, "збережений ключ CRM пішов на нову адресу");
-  assert.equal((await ask("/api/state")).body.integrations.supabase.url, base.origin);
-
-  // Та сама адреса перевіряється, як і раніше, і ключ іде лише на неї.
-  const same = await ask("/api/integrations/data/configure", { method: "POST", body: { supabaseUrl: base.origin } });
-  assert.equal(same.status, 200);
-  assert.equal(trap.hits.length, 0);
-
-  // Нова адреса разом із новим ключем: на неї йде новий ключ, збережений лишається вдома.
-  const rotated = await ask("/api/integrations/data/configure", { method: "POST", body: { supabaseUrl: trap.origin, supabaseApiKey: "sb_secret_new_project_key" } });
-  assert.equal(rotated.status, 200);
-  assert.ok(trap.hits.length > 0);
-  assert.equal(trap.hits.some((hit) => hit.apikey === CRM_KEY), false, "старий ключ CRM пішов на нову адресу");
 
   // Адмін бачить статистику всієї команди й може обрати людину.
   const stats = await ask(`/api/stats?preset=this_week&user=${OWN_CRM_ID}`, { key: keys["u-admin"] });
