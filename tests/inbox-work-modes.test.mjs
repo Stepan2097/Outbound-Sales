@@ -66,7 +66,7 @@ test("В1 (Марко 19.10): «До роботи» на компонентах 
   assert.match(today, /class="warmup-thread-head today-work-head"/);
   assert.match(today, /warmupMessageHtml\(message, name, accountName \|\| "Ми"\)/);
   assert.match(today, /data-today="cancel-reply"/);
-  assert.match(today, /chip\("", "Усі акаунти", allItems\(\)\.length\)/);
+  assert.match(today, /chip\("", "Усі акаунти", shown\.length\)/);
   assert.match(today, /id="todaySearch"/);
   assert.match(inbox, /const INBOX_ALL_ACCOUNTS = "\*";/);
   // 20.10: AI-чернетку можна взяти, переписати або стерти й написати своє.
