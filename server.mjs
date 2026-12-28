@@ -1242,11 +1242,6 @@ const LEGACY_ADMIN_ROUTES = new Set([
   "/api/products/knowledge",
   "/api/tasks/run",
   // модель і бюджети
-  "/api/openrouter/key",
-  "/api/models/toggle",
-  "/api/tasks/update",
-  "/api/budgets/update",
-  "/api/provider-rule/update",
   // інтеграції
   "/api/products/sync-mcp",
   "/api/integrations/mcp/configure",
@@ -2652,32 +2647,6 @@ async function handleApi(request, response, url) {
 
   // ── Старі адреси: модель і бюджети ──
 
-  if (request.method === "POST" && url.pathname === "/api/openrouter/key") {
-    const body = await readJson(request);
-    if (typeof body.apiKey !== "string" || body.apiKey.trim().length < 8) {
-      sendJson(response, 400, { error: "Введи дійсний API-ключ OpenRouter." });
-      return;
-    }
-
-    state.environment = body.environment === "production" || body.environment === "staging" ? body.environment : "development";
-    state.vault = encryptSecret(body.apiKey.trim());
-    state.openRouterEnabled = true;
-    updateOpenRouterDefaults(body);
-    state.keyMetadata = {
-      provider: "openrouter",
-      environment: state.environment,
-      keyVersion: (state.keyMetadata?.keyVersion ?? 0) + 1,
-      rotatedAt: new Date().toISOString()
-    };
-    addEvent("security", `OpenRouter key ${state.keyMetadata.keyVersion === 1 ? "configured" : "rotated"} for ${state.environment}.`);
-    // The key itself stays in memory by design; the model choice that came with
-    // it is a setting, and is kept.
-    await writePersistentWorkspaceState();
-    await logAdmin(request, "model_provider_set", { provider: "openrouter", environment: state.environment, version: state.keyMetadata.keyVersion });
-    sendJson(response, 200, publicState());
-    return;
-  }
-
   if (request.method === "POST" && url.pathname === "/api/openrouter/configure") {
     const body = await readJson(request);
     if (typeof body.apiKey === "string" && body.apiKey.trim()) {
@@ -2755,72 +2724,6 @@ async function handleApi(request, response, url) {
 
     await syncOpenRouterModels(decryptSecret(state.vault));
     enablePreferredOpenRouterModels();
-    await writePersistentWorkspaceState();
-    sendJson(response, 200, publicState());
-    return;
-  }
-
-  if (request.method === "POST" && url.pathname === "/api/models/toggle") {
-    const body = await readJson(request);
-    const model = state.models.find((item) => item.id === body.modelId);
-    if (!model) {
-      sendJson(response, 404, { error: "Модель не знайдено." });
-      return;
-    }
-    model.enabled = Boolean(body.enabled);
-    state.modelToggles[model.id] = model.enabled;
-    addEvent("registry", `${model.displayName} ${model.enabled ? "enabled" : "disabled"}.`);
-    await writePersistentWorkspaceState();
-    sendJson(response, 200, publicState());
-    return;
-  }
-
-  if (request.method === "POST" && url.pathname === "/api/tasks/update") {
-    const body = await readJson(request);
-    const task = state.tasks.find((item) => item.taskType === body.taskType);
-    if (!task) {
-      sendJson(response, 404, { error: "Задачу не знайдено." });
-      return;
-    }
-    task.primaryModel = body.primaryModel || task.primaryModel;
-    task.fallbackModels = Array.isArray(body.fallbackModels) ? body.fallbackModels.slice(0, 4) : task.fallbackModels;
-    task.qualityTier = body.qualityTier || task.qualityTier;
-    task.maxCostUsd = clampNumber(body.maxCostUsd, 0.001, 20, task.maxCostUsd);
-    task.maxLatencyMs = clampNumber(body.maxLatencyMs, 500, 120000, task.maxLatencyMs);
-    task.privacyLevel = body.privacyLevel || task.privacyLevel;
-    addEvent("routing", `${task.taskType} routing updated.`);
-    await writePersistentWorkspaceState();
-    sendJson(response, 200, publicState());
-    return;
-  }
-
-  if (request.method === "POST" && url.pathname === "/api/budgets/update") {
-    const body = await readJson(request);
-    state.budgets.monthlyWorkspaceBudgetUsd = clampNumber(body.monthlyWorkspaceBudgetUsd, 1, 100000, state.budgets.monthlyWorkspaceBudgetUsd);
-    state.budgets.dailyWorkspaceBudgetUsd = clampNumber(body.dailyWorkspaceBudgetUsd, 1, 100000, state.budgets.dailyWorkspaceBudgetUsd);
-    state.budgets.perUserMonthlyBudgetUsd = clampNumber(body.perUserMonthlyBudgetUsd, 1, 100000, state.budgets.perUserMonthlyBudgetUsd);
-    state.budgets.hardLimitEnabled = Boolean(body.hardLimitEnabled);
-    state.budgets.warningThresholdPercent = clampNumber(body.warningThresholdPercent, 1, 100, state.budgets.warningThresholdPercent);
-    addEvent("budget", "Workspace AI budgets updated.");
-    // The hard limit is a spending cap: one that lives only in memory is lifted
-    // by the next deploy without anybody having decided to lift it.
-    await writePersistentWorkspaceState();
-    sendJson(response, 200, publicState());
-    return;
-  }
-
-  if (request.method === "POST" && url.pathname === "/api/provider-rule/update") {
-    const body = await readJson(request);
-    state.providerRule = {
-      ...state.providerRule,
-      policy: body.policy || state.providerRule.policy,
-      allowProviderFallbacks: Boolean(body.allowProviderFallbacks),
-      requireNoTraining: Boolean(body.requireNoTraining),
-      requireZeroRetention: Boolean(body.requireZeroRetention)
-    };
-    addEvent("privacy", "Provider routing policy updated.");
-    // This rule decides whether data may go to a model that trains on it or
-    // keeps it; a change that lives only in memory is undone by the next deploy.
     await writePersistentWorkspaceState();
     sendJson(response, 200, publicState());
     return;
