@@ -10756,169 +10756,6 @@ function dedupeAppPortfolio(apps = []) {
   return [...byKey.values()];
 }
 
-async function applyVerifiedContactEnrichment(prospect, discovery, phase) {
-  if (phase === "people") return discovery;
-  const result = await enrichProspectWithFullEnrich(prospect);
-  discovery.verifiedProvider = {
-    provider: "fullenrich",
-    status: result.status,
-    requestId: result.requestId || "",
-    enrichmentId: result.enrichmentId || "",
-    checkedAt: new Date().toISOString()
-  };
-  if (result.candidates?.length) {
-    discovery.candidates = mergeContactCandidates([...result.candidates, ...discovery.candidates]);
-  }
-  if (result.warning) discovery.warnings = mergeStringLists(discovery.warnings || [], [result.warning]);
-  return discovery;
-}
-
-function applyVerifiedProviderStatus(discovery) {
-  const providerStatus = discovery.verifiedProvider?.status || "";
-  if (["complete", "cached"].includes(providerStatus)) {
-    discovery.scraperStatus = "verified_contact_enriched";
-    discovery.scraperNote = `${discovery.scraperNote || ""} FullEnrich returned verified contact evidence; seller approval is still required.`.trim();
-  } else if (providerStatus === "pending") {
-    discovery.scraperStatus = "verified_contact_pending";
-    discovery.scraperNote = `${discovery.scraperNote || ""} FullEnrich is still processing in the background.`.trim();
-  }
-  return discovery;
-}
-
-async function enrichProspectWithFullEnrich(prospect) {
-  const integration = state.integrations.contactEnrichment;
-  if (!integration?.configured || !state.contactEnrichmentVault || !state.contactEnrichmentWebhookVault) {
-    return { status: "not_configured", candidates: [] };
-  }
-  if (!isNamedPersonProspect(prospect)) {
-    return { status: "named_person_required", candidates: [] };
-  }
-
-  const previous = prospect.verifiedContactEnrichment;
-  if (previous?.status === "complete" && isIsoWithinDays(previous.completedAt, 30)) {
-    return {
-      status: "cached",
-      requestId: previous.requestId,
-      enrichmentId: previous.enrichmentId,
-      candidates: previous.candidates || []
-    };
-  }
-  if (previous?.status === "pending" && isIsoWithinMinutes(previous.startedAt, 10)) {
-    return {
-      status: "pending",
-      requestId: previous.requestId,
-      enrichmentId: previous.enrichmentId,
-      candidates: previous.candidates || [],
-      warning: "FullEnrich is still processing verified email and phone data in the background."
-    };
-  }
-
-  const requestId = `fullenrich-${randomBytes(8).toString("hex")}`;
-  const webhookSecret = decryptSecret(state.contactEnrichmentWebhookVault);
-  // Без токена в адресі: FullEnrich підписує доставку сам (X-Signature-SHA1).
-  const webhookUrl = `${integration.webhookBaseUrl.replace(/\/+$/, "")}/api/webhooks/fullenrich`;
-  const enrichFields = [];
-  if (integration.includeWorkEmail) enrichFields.push("contact.work_emails");
-  if (integration.includePersonalEmail) enrichFields.push("contact.personal_emails");
-  if (integration.includePhone) enrichFields.push("contact.phones");
-  if (!enrichFields.length) return { status: "no_fields_selected", candidates: [] };
-
-  const resultPromise = waitForFullEnrichResult(requestId, Number(integration.timeoutSeconds || 105) * 1000);
-  const payload = {
-    name: `Outbound OS - ${prospect.name}`,
-    webhook_events: { contact_finished: webhookUrl },
-    data: [{
-      first_name: firstNameFor(prospect.name),
-      last_name: lastNameFor(prospect.name),
-      domain: normalizeDomain(prospect.website || prospect.publicCompanyResearch?.domain),
-      company_name: prospect.company,
-      linkedin_url: normalizeLinkedInProfileUrl(prospect.linkedin),
-      enrich_fields: enrichFields,
-      custom: {
-        workspace_id: String(state.workspaceId),
-        prospect_id: String(prospect.id),
-        request_id: requestId
-      }
-    }]
-  };
-
-  prospect.verifiedContactEnrichment = {
-    provider: "fullenrich",
-    status: "pending",
-    requestId,
-    enrichmentId: "",
-    startedAt: new Date().toISOString(),
-    completedAt: null,
-    candidates: []
-  };
-  integration.status = "running";
-  integration.lastRunAt = new Date().toISOString();
-
-  try {
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 15_000);
-    const response = await fetch(`${integration.baseUrl.replace(/\/+$/, "")}/contact/enrich/bulk?silentFail=true`, {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${decryptSecret(state.contactEnrichmentVault)}`,
-        "Content-Type": "application/json"
-      },
-      body: JSON.stringify(payload),
-      signal: controller.signal
-    }).finally(() => clearTimeout(timeout));
-    const responseBody = await response.json().catch(() => ({}));
-    if (!response.ok || !responseBody.enrichment_id) {
-      cancelFullEnrichWaiter(requestId);
-      const detail = cleanText(responseBody.message || responseBody.error || `HTTP ${response.status}`);
-      prospect.verifiedContactEnrichment.status = "failed";
-      prospect.verifiedContactEnrichment.error = detail;
-      integration.status = "error";
-      return { status: "failed", requestId, candidates: [], warning: `FullEnrich request failed: ${detail}` };
-    }
-    prospect.verifiedContactEnrichment.enrichmentId = cleanText(responseBody.enrichment_id);
-    await writePersistentWorkspaceState();
-    const result = await resultPromise;
-    if (result.status === "pending") integration.status = "waiting_for_webhook";
-    return { ...result, enrichmentId: prospect.verifiedContactEnrichment.enrichmentId };
-  } catch (error) {
-    cancelFullEnrichWaiter(requestId);
-    const message = error?.name === "AbortError" ? "request timed out" : error instanceof Error ? error.message : String(error);
-    prospect.verifiedContactEnrichment.status = "failed";
-    prospect.verifiedContactEnrichment.error = message;
-    integration.status = "error";
-    return { status: "failed", requestId, candidates: [], warning: `FullEnrich request failed: ${message}` };
-  }
-}
-
-function waitForFullEnrichResult(requestId, timeoutMs) {
-  return new Promise((resolve) => {
-    const timeout = setTimeout(() => {
-      fullEnrichWaiters.delete(requestId);
-      resolve({
-        status: "pending",
-        requestId,
-        candidates: [],
-        warning: "FullEnrich is still processing. Verified contacts will appear automatically when its webhook arrives."
-      });
-    }, timeoutMs);
-    fullEnrichWaiters.set(requestId, {
-      resolve: (result) => {
-        clearTimeout(timeout);
-        fullEnrichWaiters.delete(requestId);
-        resolve(result);
-      },
-      cancel: () => {
-        clearTimeout(timeout);
-        fullEnrichWaiters.delete(requestId);
-      }
-    });
-  });
-}
-
-function cancelFullEnrichWaiter(requestId) {
-  fullEnrichWaiters.get(requestId)?.cancel();
-}
-
 async function ingestFullEnrichWebhook(body = {}) {
   const records = fullEnrichWebhookRecords(body);
   const batchStatus = cleanText(body.status || "").toUpperCase();
@@ -11729,23 +11566,6 @@ function decodeHtml(value) {
     .replace(/&gt;/g, ">")
     .replace(/&#x([0-9a-f]+);/gi, (_, hex) => String.fromCharCode(parseInt(hex, 16)))
     .replace(/&#(\d+);/g, (_, code) => String.fromCharCode(Number(code)));
-}
-
-function leadDatabaseScraperInput(prospect) {
-  return {
-    name: prospect.name,
-    fullName: prospect.name,
-    company: prospect.company,
-    organization: prospect.company,
-    title: prospect.title,
-    location: prospect.location,
-    domain: normalizeDomain(prospect.website),
-    website: prospect.website,
-    linkedinUrl: prospect.linkedin,
-    profileUrl: prospect.linkedin,
-    limit: 1,
-    maxResults: 1
-  };
 }
 
 function contactFinderScraperInput(prospect) {
@@ -15091,11 +14911,6 @@ function selectedGameOrAppFor(prospect, product, profile) {
   return { name, type: "mobile_game_or_app", rationale: name === "unknown title" ? "No specific title is verified yet; verify one active app-store title before a commercial pitch." : `${name} is named in available source context and still requires an app-store or company-source check.`, source_ids: ["src-crm-profile"], confidence: name === "unknown title" ? 30 : 62, verification_status: name === "unknown title" ? "unknown" : "needs_review" };
 }
 
-function extractLikelyTitle(company = "") {
-  const cleaned = cleanText(company).replace(/\b(inc|ltd|llc|limited|group|studios?|media|technologies|technology|gaming|games)\b\.?/gi, "").trim();
-  return cleaned.length >= 3 ? cleaned : "";
-}
-
 function genreAndMonetizationFor(prospect, profile) {
   if (!profile.id.includes("adaction")) return { genre: "not_applicable", monetization: "not_applicable", source_ids: [], confidence: 0 };
   const text = `${prospect.company} ${prospect.title} ${prospect.notes}`.toLowerCase();
@@ -17448,12 +17263,6 @@ function recommendedActionFor(prospect, interactions, reachProbability, closePro
   return "Send first-touch email and schedule follow-up.";
 }
 
-function latestInteractionDays(interactions) {
-  if (!interactions.length) return 0;
-  const latest = Math.max(...interactions.map((interaction) => new Date(interaction.at).getTime()));
-  return (Date.now() - latest) / 86_400_000;
-}
-
 function clampProbability(value) {
   return Math.max(0.03, Math.min(0.92, value));
 }
@@ -17471,15 +17280,6 @@ function incrementVersion(version) {
   const match = String(version).match(/^(.*?)(\d+)$/);
   if (!match) return `${version}.1`;
   return `${match[1]}${Number(match[2]) + 1}`;
-}
-
-function inferPainPoint(prospect) {
-  const text = `${prospect.title} ${prospect.notes}`.toLowerCase();
-  if (text.includes("revops") || text.includes("operations")) return "routing governance and CRM hygiene";
-  if (text.includes("sales") || text.includes("sdr")) return "repeatable prospecting and follow-up consistency";
-  if (text.includes("founder")) return "high-quality outreach without adding manual overhead";
-  if (text.includes("health")) return "compliant personalization and careful claim review";
-  return "research quality and outbound execution";
 }
 
 function chooseBestChannel(prospect) {
