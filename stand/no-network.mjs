@@ -14,6 +14,10 @@ import fs from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import net from "node:net";
 
+// Запуск стенда обірвали (закрите вікно термінала, SIGKILL): сервер сам себе не переживає.
+const launcher = process.ppid;
+setInterval(() => { if (process.ppid !== launcher) process.exit(0); }, 1000).unref();
+
 const LOG = process.env.STAND_NETWORK_LOG || "";
 const PORTS = new Set(String(process.env.STAND_OPEN_PORTS || "").split(",").filter(Boolean));
 const LOCAL = new Set(["127.0.0.1", "localhost", "::1"]);
