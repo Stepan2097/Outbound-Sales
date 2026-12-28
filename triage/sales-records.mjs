@@ -133,6 +133,13 @@ export function resultRecords({ history = [], deals = [], companies = new Map(),
       push(kind, contactId, contactId, set.changed_at, set.changed_by);
     }
   }
-  for (const deal of deals) push("deal", deal.id, deal.contactId || null, deal.created_at, deal.owner_id);
+  // CRM буває створює ту саму угоду двічі за дві секунди: одна людина й один день, одна угода.
+  const taken = new Set();
+  for (const deal of [...deals].sort((left, right) => String(left.created_at).localeCompare(String(right.created_at)))) {
+    const same = `${deal.contactId}|${dayOf(deal.created_at)}`;
+    if (deal.contactId && taken.has(same)) continue;
+    taken.add(same);
+    push("deal", deal.id, deal.contactId || null, deal.created_at, deal.owner_id);
+  }
   return { records, skipped };
 }

@@ -74,6 +74,12 @@ test("скасування прибирає запис, повторне вст�
   assert.deepEqual(results([on, set("c1", "booked_call", "2026-12-12T10:00:00Z")]).records.map((row) => row.day), ["2026-12-10"], "двічі поставлений той самий");
 });
 
+test("CRM створила ту саму угоду двічі: запис один; інша людина й інший день лишаються", () => {
+  const deal = (id, at, contactId) => ({ id, owner_id: "u-b", created_at: at, contactId });
+  const { records } = results([], { deals: [deal("d2", "2026-12-15T17:15:49Z", "c1"), deal("d1", "2026-12-15T17:15:47Z", "c1"), deal("d3", "2026-12-15T17:16:00Z", "c2"), deal("d4", "2026-12-18T10:00:00Z", "c1")] });
+  assert.deepEqual(records.map((row) => row.key), ["deal:d1", "deal:d3", "deal:d4"]);
+});
+
 test("перенесення бази й статуси без автора роботою не рахуються", () => {
   const moved = Array.from({ length: 30 }, (_, n) => set(`m${n}`, "qualified", `2026-12-08T10:00:${String(n).padStart(2, "0")}Z`));
   const { records, skipped } = results([...moved, set("c1", "qualified", "2026-12-09T10:00:00Z", null)]);
