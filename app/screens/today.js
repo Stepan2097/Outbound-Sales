@@ -224,7 +224,7 @@ function loadHtml() {
 /** Бекліг: старі відповіді з галочками й дії пачкою. */
 function backlogHtml() {
   const items = visible(backlogItems());
-  if (!items.length) return `<p class="today-empty">Старих відповідей немає — бекліг розібрано.</p>`;
+  if (!items.length) return emptyHtml(`<p class="today-empty">Старих відповідей немає, бекліг розібрано.</p>`);
   const picked = items.filter((item) => today.backlogPick.has(item.pingId));
   return `<section class="today-block today-block-backlog">
     <h3 title="${escapeAttr(FILTER_TEXT.backlog[1])}">Бекліг відповідей <span class="today-count">${items.length}</span></h3>
@@ -1107,13 +1107,54 @@ function visible(items) {
     && terms.every((term) => [item.name, item.position, item.company, item.preview?.body, item.accountName].join(" ").toLowerCase().includes(term)));
 }
 
-/** Кнопки акаунтів — як в «Усіх розмовах»: «Усі акаунти» і кожен акаунт з кількістю пінгів. */
+/** Список вибраного фільтра до акаунта й пошуку. З нього ж рахуються числа біля акаунтів. */
+function filterItems() {
+  if (today.blockFilter === "silent") return silentItems();
+  if (today.blockFilter === "backlog") return backlogItems();
+  return today.blockFilter ? today.data?.blocks?.[today.blockFilter] || [] : allItems();
+}
+
+/**
+ * Кнопки акаунтів: «Усі акаунти» і кожен акаунт з числом людей у вибраному фільтрі (таск 0376e817, Марко 28.12:
+ * біля акаунта стояло 2, а під «На сьогодні» було порожньо). Акаунт без людей у цьому фільтрі лишається з нулем,
+ * і порядок кнопок від фільтра не залежить: вони не стрибають.
+ */
 function accountChipsHtml() {
+  const shown = filterItems();
   const counts = new Map();
-  for (const item of allItems()) if (item.accountId) counts.set(item.accountId, { name: item.accountName || "акаунт", count: (counts.get(item.accountId)?.count || 0) + 1 });
+  const add = (items, field) => {
+    for (const item of items) {
+      if (!item.accountId) continue;
+      if (!counts.has(item.accountId)) counts.set(item.accountId, { name: item.accountName || "акаунт", total: 0, count: 0 });
+      counts.get(item.accountId)[field] += 1;
+    }
+  };
+  add(allItems(), "total");
+  add(shown, "count");
   if (counts.size < 2 && !today.account) return "";
   const chip = (id, name, count) => `<button class="inbox-chip${today.account === id ? " is-active" : ""}" type="button" data-today="account" data-account="${escapeAttr(id)}" aria-pressed="${today.account === id}"><span class="inbox-chip-name">${escapeHtml(name)}</span><span class="inbox-chip-count">${count}</span></button>`;
-  return `<div class="inbox-accounts today-accounts">${chip("", "Усі акаунти", allItems().length)}${[...counts.entries()].sort((a, b) => b[1].count - a[1].count).map(([id, entry]) => chip(id, entry.name, entry.count)).join("")}</div>`;
+  return `<div class="inbox-accounts today-accounts">${chip("", "Усі акаунти", shown.length)}${[...counts.entries()].sort((a, b) => b[1].total - a[1].total).map(([id, entry]) => chip(id, entry.name, entry.count)).join("")}</div>`;
+}
+
+/**
+ * Порожній список. Порожньо через акаунт чи пошук: кажемо, у якому фільтрі ці люди є і скільки, і ведемо туди
+ * одним кліком. Черга не прочиталась: так і кажемо, бо «нікого» тоді неправда. Решта: `plain`.
+ */
+function emptyHtml(plain) {
+  if (today.error) return `<p class="today-empty is-error">Черга не прочиталась, тому невідомо, чи є тут люди.</p>`;
+  if (!(today.search.trim() || today.account) || !allItems().length) return plain;
+  const all = `<button type="button" data-today="clear-filter">Показати всіх</button>`;
+  if (!today.blockFilter) return `<p class="today-empty">За цим пошуком чи акаунтом у черзі нікого. ${all}</p>`;
+  const titles = Object.fromEntries([...BLOCKS, ["silent", "Без відповіді"], ["backlog", "Бекліг"]]);
+  const found = (keys) => keys.filter((key) => key !== today.blockFilter)
+    .map((key) => [key, visible(key === "silent" ? silentItems() : today.data.blocks[key] || []).length]).filter(([, count]) => count);
+  // «Без відповіді» повторює людей з інших фільтрів, тож її називаємо, лише коли більше ніде нікого.
+  const blocks = found(BLOCKS.map(([key]) => key));
+  const elsewhere = blocks.length ? blocks : found(["silent"]);
+  const who = !today.account ? "За цим пошуком" : today.search.trim() ? "За цим пошуком у цього акаунта" : "У цього акаунта";
+  return `<p class="today-empty">${who} у фільтрі «${escapeHtml(titles[today.blockFilter])}» нікого. ${elsewhere.length
+    ? `<span class="today-empty-where">Є тут: ${elsewhere.map(([key, count]) => `<button type="button" data-today="block" data-block="${key}">${escapeHtml(titles[key])}: ${count}</button>`).join("")}</span>`
+    : all}</p>`;
 }
 
 function queueHtml() {
@@ -1123,7 +1164,7 @@ function queueHtml() {
     const items = visible(silentItems());
     return items.length
       ? `<section class="today-block today-block-silent" data-key="block:silent"><h3 title="${escapeAttr(FILTER_TEXT.silent[1])}">Без відповіді</h3>${items.map(queueItem).join("")}</section>`
-      : `<p class="today-empty">Тих, хто мовчить після нашого повідомлення, зараз немає.</p>`;
+      : emptyHtml(`<p class="today-empty">Тих, хто мовчить після нашого повідомлення, зараз немає.</p>`);
   }
   const blocks = BLOCKS.map(([key, title, hint]) => {
     const items = visible(data.blocks[key] || []);
@@ -1143,13 +1184,13 @@ function queueHtml() {
   const person = openItem();
   const listed = !person || [...allItems(), ...silentItems()].some((item) => item.pingId === person.pingId);
   const pinned = listed ? "" : `<section class="today-block today-block-open" data-key="block:open"><h3 title="Ця людина вже не в черзі на сьогодні: з нею вже попрацювали">Відкрита зараз</h3>${queueItem(person)}</section>`;
-  if (pinned || blocks || later || unlinked) return `${pinned}${blocks}${later}${unlinked}`;
-  if ((today.search.trim() || today.account) && allItems().length) return `<p class="today-empty">За цим пошуком чи акаунтом у черзі нікого. <button type="button" data-today="clear-filter">Показати всіх</button></p>`;
+  // «Відкрита зараз» не пояснює порожнього фільтра: під нею теж кажемо, де люди.
+  if (blocks || later || unlinked || pinned) return `${pinned}${blocks}${later}${unlinked}${blocks || later || unlinked ? "" : emptyHtml("")}`;
   // Адмін у «Мої» з порожнім списком — пінги команди лежать в «Усі» (аудит 16.10, P2).
   if (data.canSeeAll && today.scope === "mine") {
-    return `<p class="today-empty">Ваших пінгів сьогодні немає. Пінги лідгенів — у «Усі». <button type="button" data-today="scope" data-scope="all">Показати пінги команди</button></p>`;
+    return emptyHtml(`<p class="today-empty">Ваших пінгів сьогодні немає. Пінги лідгенів — у «Усі». <button type="button" data-today="scope" data-scope="all">Показати пінги команди</button></p>`);
   }
-  return `<p class="today-empty">Сьогодні все розібрано.</p>`;
+  return emptyHtml(`<p class="today-empty">Сьогодні все розібрано.</p>`);
 }
 
 /* ── розмови без контакту CRM (таск bed7dfa3, аудит А6) ─────────────────────
