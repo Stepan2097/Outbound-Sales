@@ -131,7 +131,7 @@ export async function stand({ rows, state }) {
       }
       return answer;
     },
-    async restart() { await stop(); await start(); },
+    async restart(between = async () => {}) { await stop(); await between(); await start(); },
     async close() { await stop(); await base.close(); await rm(directory, { recursive: true, force: true }); }
   };
 }
