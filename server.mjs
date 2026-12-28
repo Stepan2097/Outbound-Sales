@@ -1246,20 +1246,6 @@ const LEGACY_ADMIN_ROUTES = new Set([
   // продукти
   // навчання, оцінка, імпорт, асистент, агенти, ICP
   // люди
-  "/api/prospects/intelligence/analyze",
-  "/api/prospects/intelligence/review",
-  "/api/prospects/policy-decision",
-  "/api/prospects/intelligence/create-task",
-  "/api/prospects/import",
-  "/api/prospects/enrich",
-  "/api/research/jobs",
-  "/api/prospects/contacts/approval",
-  "/api/prospects/linkedin-target",
-  "/api/prospects/prepare",
-  "/api/prospects/stage",
-  "/api/prospects/remove",
-  "/api/follow-up-tasks/complete",
-  "/api/prospects/call-analysis",
 ]);
 const LEGACY_ADMIN_PREFIX = "/api/research/jobs/";
 
@@ -2773,157 +2759,9 @@ async function handleApi(request, response, url) {
 
   // ── Старі адреси: аналітика людини ──
 
-  if (request.method === "POST" && url.pathname === "/api/prospects/intelligence/analyze") {
-    const body = await readJson(request);
-    const prospect = findProspect(body.prospectId);
-    if (!prospect) {
-      sendJson(response, 404, { error: "Проспекта не знайдено." });
-      return;
-    }
-
-    const snapshot = await ensureLeadIntelligenceSnapshot(prospect, {
-      force: Boolean(body.force),
-      useAi: body.useAi !== false,
-      refreshReason: cleanText(body.reason || (body.force ? "manual_refresh" : "manual_analyze"))
-    });
-    if (snapshot.status === "ready") prospect.status = "intelligence_ready";
-    else if (snapshot.status === "needs_review") prospect.status = "review";
-    prospect.updatedAt = new Date().toISOString();
-    addEvent("intelligence", `${prospect.company || prospect.name} intelligence ${snapshot.status}.`);
-    await writePersistentWorkspaceState();
-    sendJson(response, 200, publicState());
-    return;
-  }
-
-  if (request.method === "POST" && url.pathname === "/api/prospects/intelligence/review") {
-    const body = await readJson(request);
-    const prospect = findProspect(body.prospectId);
-    if (!prospect?.leadIntelligence) {
-      sendJson(response, 404, { error: "Для цього проспекта немає зрізу аналітики." });
-      return;
-    }
-    const result = reviewLeadIntelligence(prospect, body);
-    addEvent("intelligence", result.message);
-    await writePersistentWorkspaceState();
-    sendJson(response, 200, publicState());
-    return;
-  }
-
-  if (request.method === "POST" && url.pathname === "/api/prospects/policy-decision") {
-    const body = await readJson(request);
-    const prospect = findProspect(body.prospectId);
-    if (!prospect) {
-      sendJson(response, 404, { error: "Проспекта не знайдено." });
-      return;
-    }
-    const status = cleanText(body.status || "pending");
-    if (!["pending", "approved_conditions", "parked"].includes(status)) {
-      sendJson(response, 400, { error: "Рішення політики має бути pending, approved_conditions або parked." });
-      return;
-    }
-    prospect.policyDecision = {
-      status,
-      note: cleanLongText(body.note || "").slice(0, 800),
-      at: new Date().toISOString(),
-      by: request.auth?.profile?.name || request.auth?.user?.email || "workspace user"
-    };
-    prospect.leadIntelligence = null;
-    prospect.status = status === "parked" ? "review" : "product_research_needed";
-    prospect.updatedAt = new Date().toISOString();
-    addEvent("policy", `${prospect.company || prospect.name} policy decision saved: ${status}.`);
-    await writePersistentWorkspaceState();
-    sendJson(response, 200, publicState());
-    return;
-  }
-
-  if (request.method === "POST" && url.pathname === "/api/prospects/intelligence/create-task") {
-    const body = await readJson(request);
-    const prospect = findProspect(body.prospectId);
-    if (!prospect?.leadIntelligence) {
-      sendJson(response, 404, { error: "Для цього проспекта немає зрізу аналітики." });
-      return;
-    }
-    const task = createTaskFromIntelligence(prospect, clampNumber(body.stepIndex, 0, 20, 0));
-    addEvent("tasks", `${task.label} created for ${prospect.name}.`);
-    await writePersistentWorkspaceState();
-    sendJson(response, 200, publicState());
-    return;
-  }
-
   // ── Старі адреси: ICP ──
 
   // ── Старі адреси: люди ──
-
-  if (request.method === "POST" && url.pathname === "/api/prospects/import") {
-    const body = await readJson(request);
-    const prospects = Array.isArray(body.prospects) ? body.prospects : [];
-    const imported = prospects.map(normalizeProspect).filter((prospect) => prospect.name && prospect.company).slice(0, 500);
-    if (!imported.length) {
-      sendJson(response, 400, { error: "Придатних проспектів не знайдено. Ім'я та компанія обов'язкові." });
-      return;
-    }
-
-    const byKey = new Map(state.prospects.map((prospect) => [prospect.dedupeKey, prospect]));
-    for (const prospect of imported) {
-      byKey.set(prospect.dedupeKey, { ...(byKey.get(prospect.dedupeKey) ?? {}), ...prospect });
-    }
-    state.prospects = [...byKey.values()].sort((left, right) => new Date(right.updatedAt) - new Date(left.updatedAt));
-    addEvent("prospects", `${imported.length} prospect profiles imported.`);
-    await writePersistentWorkspaceState();
-    sendJson(response, 200, publicState());
-    return;
-  }
-
-  if (request.method === "POST" && url.pathname === "/api/prospects/enrich") {
-    const body = await readJson(request);
-    const prospect = findProspect(body.prospectId);
-    if (!prospect) {
-      sendJson(response, 404, { error: "Проспекта не знайдено." });
-      return;
-    }
-
-    if (!body.force && isRecentContactDiscovery(prospect)) {
-      addEvent("enrichment", `${prospect.name} contact discovery reused from the saved research cache.`);
-      await writePersistentWorkspaceState();
-      sendJson(response, 200, publicState());
-      return;
-    }
-
-    prospect.contactDiscovery = await enrichProspectContacts(prospect, { product: body.productId ? signalProductText(cleanText(body.productId)) : "" });
-    recordLeadResearch(prospect, {
-      stage: "contact_enriched",
-      summary: `${prospect.contactDiscovery.candidates.length} contact candidates reviewed for ${prospect.name}.`,
-      contactDiscovery: prospect.contactDiscovery,
-      warnings: prospect.contactDiscovery.warnings
-    });
-    prospect.status = "enriched";
-    prospect.updatedAt = new Date().toISOString();
-    addEvent("enrichment", `${prospect.name} contact discovery refreshed.`);
-    await writePersistentWorkspaceState();
-    sendJson(response, 200, publicState());
-    return;
-  }
-
-  if (request.method === "POST" && url.pathname === "/api/research/jobs") {
-    const body = await readJson(request);
-    const prospect = findProspect(body.prospectId);
-    if (!prospect) {
-      sendJson(response, 404, { error: "Проспекта не знайдено." });
-      return;
-    }
-    const existing = state.researchJobs.find((job) => job.prospectId === prospect.id && ["queued", "running"].includes(job.status));
-    if (existing) {
-      sendJson(response, 202, { job: publicResearchJob(existing) });
-      return;
-    }
-    const job = createResearchJob(prospect, body.profile, actorContextForRequest(request), { force: Boolean(body.force), language: cleanText(body.language || "") });
-    state.researchJobs.unshift(job);
-    state.researchJobs = state.researchJobs.slice(0, 100);
-    await writePersistentWorkspaceState();
-    void runResearchJob(job);
-    sendJson(response, 202, { job: publicResearchJob(job) });
-    return;
-  }
 
   if (request.method === "GET" && url.pathname.startsWith("/api/research/jobs/")) {
     const jobId = decodeURIComponent(url.pathname.slice("/api/research/jobs/".length));
@@ -2936,225 +2774,13 @@ async function handleApi(request, response, url) {
     return;
   }
 
-  if (request.method === "POST" && url.pathname === "/api/prospects/contacts/approval") {
-    const body = await readJson(request);
-    const prospect = findProspect(body.prospectId);
-    if (!prospect) {
-      sendJson(response, 404, { error: "Проспекта не знайдено." });
-      return;
-    }
-    const decision = body.decision === "approved" ? "approved" : body.decision === "rejected" ? "rejected" : "";
-    const candidate = (prospect.contactDiscovery?.candidates || []).find((item) =>
-      item.type === body.type && String(item.value || "").toLowerCase() === String(body.value || "").toLowerCase()
-    );
-    if (!candidate || !decision) {
-      sendJson(response, 400, { error: "Обери контакт і рішення щодо схвалення." });
-      return;
-    }
-    if (decision === "approved" && !contactCandidateCanBeApproved(candidate)) {
-      sendJson(response, 409, { error: "Цьому контакту бракує підтверджень верифікації, щоб схвалити його для аутрічу." });
-      return;
-    }
-    const actor = actorContextForRequest(request);
-    candidate.approvalStatus = decision;
-    candidate.approvedAt = decision === "approved" ? new Date().toISOString() : null;
-    candidate.approvedBy = decision === "approved" ? actor : null;
-    candidate.reviewedAt = new Date().toISOString();
-    candidate.reviewedBy = actor;
-    if (decision === "approved" && candidate.type === "phone" && state.integrations.apify.configured) {
-      const checked = await runPhoneMessengerChecks(prospect, [candidate]);
-      prospect.contactDiscovery.candidates = mergeContactCandidates([
-        ...prospect.contactDiscovery.candidates,
-        ...checked.candidates.map((item) => ({ ...item, approvalStatus: "pending" }))
-      ]);
-      prospect.contactDiscovery.warnings = mergeStringLists(prospect.contactDiscovery.warnings || [], checked.warnings || []);
-    }
-    const interaction = normalizeInteraction(prospect.id, {
-      type: "contact_approval_reviewed",
-      channel: candidate.type,
-      outcome: decision,
-      note: `${titleCaseServer(candidate.type)} contact ${decision} for use.`,
-      actor
-    });
-    state.interactions.unshift(interaction);
-    prospect.updatedAt = new Date().toISOString();
-    await writePersistentWorkspaceState();
-    sendJson(response, 200, publicState());
-    return;
-  }
-
   // ── Старі адреси: оцінка ──
 
   // ── Старі адреси: люди, далі ──
 
-  if (request.method === "POST" && url.pathname === "/api/prospects/linkedin-target") {
-    const body = await readJson(request);
-    const linkedinUrl = cleanText(body.linkedinUrl || "");
-    if (!/^https:\/\/(www\.)?linkedin\.com\/in\/.+/i.test(linkedinUrl)) {
-      sendJson(response, 400, { error: "Введи URL профілю LinkedIn, наприклад https://www.linkedin.com/in/name." });
-      return;
-    }
-
-    const prospect = normalizeProspect({
-      name: cleanText(body.name || nameFromLinkedInUrl(linkedinUrl)),
-      title: cleanText(body.title || ""),
-      company: cleanText(body.company || "Unknown account"),
-      location: cleanText(body.location || ""),
-      website: cleanText(body.website || ""),
-      linkedin: linkedinUrl,
-      notes: cleanText(body.notes || "Created from LinkedIn target URL.")
-    });
-    const existing = state.prospects.find((item) => item.dedupeKey === prospect.dedupeKey || item.linkedin === prospect.linkedin);
-    if (existing) {
-      existing.name = prospect.name || existing.name;
-      existing.title = prospect.title || existing.title;
-      existing.company = prospect.company && prospect.company !== "Unknown account" ? prospect.company : existing.company;
-      existing.location = prospect.location || existing.location;
-      existing.website = prospect.website || existing.website;
-      existing.linkedin = prospect.linkedin || existing.linkedin;
-      existing.notes = prospect.notes || existing.notes;
-      existing.updatedAt = new Date().toISOString();
-      prospect.id = existing.id;
-      Object.assign(prospect, existing);
-    } else {
-      prospect.status = "new";
-    }
-    recordLeadResearch(prospect, {
-      stage: "linkedin_target_added",
-      summary: `${prospect.name} added to the queue. Run Research to enrich contact data, analyze the account, and prepare outreach.`,
-      warnings: prospect.company === "Unknown account" ? ["Company is missing; research quality improves when the company is provided."] : []
-    });
-    state.prospects = [prospect, ...state.prospects.filter((item) => item.dedupeKey !== prospect.dedupeKey)];
-    addEvent("linkedin", `${prospect.name} added from LinkedIn URL. Research is ready to run.`);
-    await writePersistentWorkspaceState();
-    sendJson(response, 200, publicState());
-    return;
-  }
-
-  if (request.method === "POST" && url.pathname === "/api/prospects/prepare") {
-    const body = await readJson(request);
-    const prospect = findProspect(body.prospectId);
-    if (!prospect) {
-      sendJson(response, 404, { error: "Проспекта не знайдено." });
-      return;
-    }
-
-    if (!prospect.contactDiscovery) {
-      prospect.contactDiscovery = await enrichProspectContacts(prospect);
-      recordLeadResearch(prospect, {
-        stage: "contact_enriched",
-        summary: `${prospect.contactDiscovery.candidates.length} contact candidates reviewed before outreach preparation.`,
-        contactDiscovery: prospect.contactDiscovery,
-        warnings: prospect.contactDiscovery.warnings
-      });
-    }
-
-    await ensureLeadIntelligenceSnapshot(prospect, {
-      force: Boolean(body.refreshIntelligence),
-      useAi: body.useIntelligenceAi !== false,
-      refreshReason: "prepare_outreach"
-    });
-
-    const profile = body.profile === "premium" || body.profile === "economy" ? body.profile : "balanced";
-    prospect.outreach = await prepareAndLogOutreach(prospect, profile, "SEQUENCE_GENERATION", {
-      source: "manual-prepare",
-      actor: actorContextForRequest(request),
-      // Переписати тексти іншою мовою або під інший підхід — це один виклик
-      // моделі, а не сім стадій дослідження заново.
-      language: cleanText(body.language || ""),
-      approachIndex: Number.isInteger(body.approachIndex) ? body.approachIndex : undefined
-    });
-    prospect.status = statusAfterOutreachPlan(prospect.outreach);
-    prospect.updatedAt = new Date().toISOString();
-    addEvent("outreach", `${prospect.name} outreach plan prepared.`);
-    await writePersistentWorkspaceState();
-    sendJson(response, 200, { ...publicState(), run: prospect.outreach.run });
-    return;
-  }
-
-  if (request.method === "POST" && url.pathname === "/api/prospects/stage") {
-    const body = await readJson(request);
-    const prospect = findProspect(body.prospectId);
-    if (!prospect) {
-      sendJson(response, 404, { error: "Проспекта не знайдено." });
-      return;
-    }
-
-    prospect.status = typeof body.status === "string" ? body.status.slice(0, 48) : prospect.status;
-    prospect.updatedAt = new Date().toISOString();
-    addEvent("prospects", `${prospect.name} moved to ${prospect.status}.`);
-    await writePersistentWorkspaceState();
-    sendJson(response, 200, publicState());
-    return;
-  }
-
-  if (request.method === "POST" && url.pathname === "/api/prospects/remove") {
-    const body = await readJson(request);
-    const prospect = findProspect(body.prospectId);
-    if (!prospect) {
-      sendJson(response, 404, { error: "Проспекта не знайдено." });
-      return;
-    }
-    state.prospects = state.prospects.filter((item) => item.id !== prospect.id);
-    state.followUpTasks = state.followUpTasks.filter((task) => task.prospectId !== prospect.id);
-    addEvent("prospects", `${prospect.name} removed from the active lead queue.`);
-    await writePersistentWorkspaceState();
-    sendJson(response, 200, publicState());
-    return;
-  }
-
   // ── Старі адреси: подія в історії ──
 
   // ── Старі адреси: задачі й розбір дзвінка ──
-
-  if (request.method === "POST" && url.pathname === "/api/follow-up-tasks/complete") {
-    const body = await readJson(request);
-    const task = state.followUpTasks.find((item) => item.id === body.taskId);
-    if (!task) {
-      sendJson(response, 404, { error: "Задачу не знайдено." });
-      return;
-    }
-    task.status = "done";
-    task.completedAt = new Date().toISOString();
-    task.updatedAt = task.completedAt;
-    const prospect = findProspect(task.prospectId);
-    if (prospect) {
-      const interaction = normalizeInteraction(prospect.id, {
-        type: task.type || "follow_up_scheduled",
-        channel: task.channel || "manual",
-        outcome: "completed",
-        note: `Completed task: ${task.label}`,
-        actor: actorContextForRequest(request)
-      });
-      state.interactions.unshift(interaction);
-      prospect.updatedAt = new Date().toISOString();
-      addEvent("task", `${task.label} completed for ${prospect.name}.`);
-    }
-    await writePersistentWorkspaceState();
-    sendJson(response, 200, publicState());
-    return;
-  }
-
-  if (request.method === "POST" && url.pathname === "/api/prospects/call-analysis") {
-    const body = await readJson(request);
-    const prospect = findProspect(body.prospectId);
-    if (!prospect) {
-      sendJson(response, 404, { error: "Проспекта не знайдено." });
-      return;
-    }
-
-    const transcript = cleanLongText(body.transcript || "");
-    if (transcript.length < 40) {
-      sendJson(response, 400, { error: "Встав довший транскрипт дзвінка або нотатки, щоб AI міг їх проаналізувати." });
-      return;
-    }
-
-    await attachCallAnalysis(prospect, transcript, "manual_paste");
-    addEvent("call", `${prospect.name} call analyzed and next steps prepared.`);
-    await writePersistentWorkspaceState();
-    sendJson(response, 200, publicState());
-    return;
-  }
 
   if (request.method === "POST" && url.pathname === "/api/webhooks/call-transcript") {
     const body = await readJson(request);
@@ -9124,15 +8750,6 @@ function buildContactDiscovery(prospect) {
   };
 }
 
-function isRecentContactDiscovery(prospect, minutes = 20) {
-  const discovery = prospect?.contactDiscovery;
-  if (!discovery || !Array.isArray(discovery.candidates)) return false;
-  const timestamp = discovery.completedAt || discovery.updatedAt || discovery.searchedAt;
-  if (!timestamp) return false;
-  const ageMs = Date.now() - new Date(timestamp).getTime();
-  return Number.isFinite(ageMs) && ageMs >= 0 && ageMs <= minutes * 60 * 1000;
-}
-
 /* ── The company we already looked up ───────────────────────────────────────
  *
  * A folder of contacts is not a folder of companies: twenty people in it can
@@ -9283,42 +8900,6 @@ async function researchCompanyForProspect(prospect, { force = false, product = "
   await researchAppPortfolio(prospect, { force: true });
   saveAccountDossier(prospect);
   return `${prospect.appPortfolio?.apps?.length || 0} застосунків або ігор знайдено; компанію записано в базу.`;
-}
-
-// The stages a seller watches tick over after pressing «Збагатити». They are
-// named in the language of the screen they appear on: this list is not internal
-// bookkeeping, it is the only explanation of where the two minutes went.
-const researchStageDefinitions = [
-  ["company", "Компанія і її продукти"],
-  ["people", "Люди в компанії"],
-  ["contacts", "Перевірені контакти"],
-  ["scoring", "Відповідність і бал"],
-  ["profile", "Опис клієнта і підходи"],
-  ["writing", "Варіанти першого повідомлення"],
-  ["crm", "Запис у CRM"]
-];
-
-function createResearchJob(prospect, profileValue, actor, { force = false, language = "" } = {}) {
-  const now = new Date().toISOString();
-  return {
-    id: `research-${randomBytes(7).toString("hex")}`,
-    prospectId: prospect.id,
-    prospectName: prospect.name,
-    company: prospect.company,
-    productId: state.selectedProductId,
-    productName: currentProduct().name,
-    profile: ["economy", "premium"].includes(profileValue) ? profileValue : "balanced",
-    // A forced run searches the company again instead of reading the saved
-    // dossier — the button for "these facts are stale", not the default one.
-    force,
-    language,
-    actor,
-    status: "queued",
-    progress: 0,
-    createdAt: now,
-    updatedAt: now,
-    stages: researchStageDefinitions.map(([id, label]) => ({ id, label, status: "pending" }))
-  };
 }
 
 function publicResearchJob(job = {}) {
@@ -10204,65 +9785,6 @@ function hasVerifiedContactType(candidates = [], type) {
     return /verified|deliverable|safe|valid|approved|import/i.test(`${candidate.status || ""} ${candidate.evidence || ""}`)
       && !/personal_address_review|not_found|invalid/i.test(candidate.status || "");
   });
-}
-
-async function runPhoneMessengerChecks(prospect, candidates = []) {
-  const phoneDigits = [...new Set(knownPhoneCandidates({ ...prospect, contactDiscovery: { candidates } })
-    .map((phone) => normalizedPhoneDigits(phone))
-    .filter(Boolean))]
-    .slice(0, 3);
-  if (!phoneDigits.length) return { candidates: [], actorsRun: 0, warnings: [] };
-
-  const actorRuns = [];
-  if (state.integrations.apify.actorIds.phoneMessengerCheck) {
-    actorRuns.push([
-      "phoneMessengerCheck",
-      state.integrations.apify.actorIds.phoneMessengerCheck,
-      phoneMessengerCheckInput(prospect, phoneDigits)
-    ]);
-  }
-  if (state.integrations.apify.actorIds.whatsappChecker) {
-    actorRuns.push([
-      "whatsappChecker",
-      state.integrations.apify.actorIds.whatsappChecker,
-      { phone_numbers: phoneDigits }
-    ]);
-  }
-  if (state.integrations.apify.actorIds.telegramChecker) {
-    for (const digits of phoneDigits) {
-      actorRuns.push([
-        "telegramChecker",
-        state.integrations.apify.actorIds.telegramChecker,
-        { phone: `+${digits}` }
-      ]);
-    }
-  }
-
-  const output = [];
-  const warnings = [];
-  let actorsRun = 0;
-  for (const [source, actorId, input] of actorRuns) {
-    try {
-      const items = await runApifyActor(actorId, input, state.integrations.apify.maxChargeUsd);
-      actorsRun += 1;
-      output.push(...(items || []).flatMap((item) => candidatesFromScraperItem(item, source)));
-    } catch (error) {
-      warnings.push(`${source} scraper failed: ${error instanceof Error ? error.message : String(error)}`);
-    }
-  }
-
-  return { candidates: output, actorsRun, warnings };
-}
-
-function phoneMessengerCheckInput(prospect, phoneDigits) {
-  return {
-    name: prospect.name,
-    company: prospect.company,
-    phones: phoneDigits.map((digits) => `+${digits}`),
-    phoneNumbers: phoneDigits,
-    numbers: phoneDigits,
-    linkedinUrl: prospect.linkedin
-  };
 }
 
 async function enrichPublicWebSignals(prospect, { product = "" } = {}) {
@@ -14047,30 +13569,6 @@ function intelligenceQualityGate(snapshot) {
   return "ready";
 }
 
-function reviewLeadIntelligence(prospect, body) {
-  const snapshot = prospect.leadIntelligence;
-  const action = cleanText(body.action || "");
-  const targetId = cleanText(body.targetId || "");
-  const now = new Date().toISOString();
-  snapshot.review_actions ??= [];
-  snapshot.review_actions.unshift({ action, targetId, note: cleanText(body.note || ""), at: now, reviewer: "current_user" });
-  if (action === "verify_source") for (const source of snapshot.sources || []) if (source.source_id === targetId) source.verified_at = now;
-  if (action === "mark_gap_resolved") for (const gap of snapshot.research_gaps || []) if (gap.id === targetId) gap.status = "resolved";
-  if (action === "mark_incorrect") {
-    snapshot.status = "needs_review";
-    snapshot.warnings = [...(snapshot.warnings || []), `Human marked ${targetId || "a field"} as incorrect.`].slice(0, 12);
-  }
-  upsertIntelligenceSnapshot(snapshot);
-  return { message: `Intelligence review action saved: ${action || "review"}.` };
-}
-
-function createTaskFromIntelligence(prospect, stepIndex = 0) {
-  const step = prospect.leadIntelligence?.next_steps?.[stepIndex] || prospect.leadIntelligence?.next_steps?.[0];
-  const task = { id: `task-${randomBytes(6).toString("hex")}`, prospectId: prospect.id, label: step?.action || "Review lead intelligence", due: step?.due_at || dueInDaysIso(1, 10), channel: "in_app", status: "open", source: "lead_intelligence", rationale: step?.rationale || "", createdAt: new Date().toISOString() };
-  state.followUpTasks.unshift(task);
-  return task;
-}
-
 function contactPersonalizationLayer(prospect, snapshot) {
   const messages = (snapshot.messages || []).filter((message) => !message.contact_id || message.contact_id === prospect.id);
   return { contact_id: prospect.id, full_name: prospect.name, title: prospect.title, role: committeeRoleServer(prospect.title), personalization_basis: messages.flatMap((message) => message.personalization_basis || []).slice(0, 6), messages: messages.slice(0, 6), source_ids: [...new Set(messages.flatMap((message) => message.source_ids || []))] };
@@ -15772,22 +15270,6 @@ function isNamedPersonProspect(prospect = {}) {
 function lastNameFor(name) {
   const parts = cleanText(name).split(/\s+/).filter(Boolean);
   return parts.length > 1 ? parts.at(-1) : "";
-}
-
-function nameFromLinkedInUrl(value) {
-  try {
-    const url = new URL(value);
-    const slug = url.pathname.split("/").filter(Boolean).at(1) || url.pathname.split("/").filter(Boolean).at(0) || "";
-    return slug
-      .replace(/-[a-z0-9]{5,}$/i, "")
-      .split("-")
-      .filter((part) => part && !/^\d+$/.test(part))
-      .slice(0, 3)
-      .map((part) => part.charAt(0).toUpperCase() + part.slice(1))
-      .join(" ") || "LinkedIn Target";
-  } catch {
-    return "LinkedIn Target";
-  }
 }
 
 /**

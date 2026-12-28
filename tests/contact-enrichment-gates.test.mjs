@@ -7,20 +7,8 @@ import test from "node:test";
 import { readSavedState } from "./saved-state.mjs";
 import { listeningOrigin } from "./server-origin.mjs";
 
-// Збагачення — єдине місце в застосунку, де натискання кнопки коштує грошей:
-// за ним стоять платні актори Apify. Тому воно має два запобіжники, і обидва
-// перевіряються тут.
-//
-// Перший — кеш: те, що знайшли хвилину тому, не шукається вдруге, поки людина
-// не попросила прямо («Перешукати»). Другий — схвалення: знайдений телефон чи
-// пошта не стають каналом, доки продавець не підтвердив саме цей контакт, і
-// підтвердити не можна те, під чим немає жодного доказу верифікації.
-//
-// Платну гілку водоспаду тут не перевіряємо: адреса api.apify.com зашита в
-// коді, тож тест на неї або ходив би в мережу за гроші, або вимагав шва в
-// коді — це окреме рішення, не тест. Нижче лише те, що можна довести без
-// мережі: обидва запобіжники й те, що каже застосунок, коли Apify не
-// налаштований.
+// Без налаштованого Apify збагачення каже, чого бракує, і жоден знайдений телефон чи
+// пошта не стають каналом самі собою. Платна гілка перевіряється в enrichment-apify.test.mjs.
 
 async function startServer({ savedState = null, env = {} } = {}) {
   const directory = await mkdtemp(join(tmpdir(), "outbound-enrich-gates-test-"));
@@ -106,40 +94,6 @@ function candidatesOf(payload) {
   return payload.prospects.find((item) => item.id === "lead-enrich").contactDiscovery.candidates;
 }
 
-test("збагачення, зроблене хвилину тому, не шукається вдруге — а «перешукати» шукає", async () => {
-  const lead = researchedLead({
-    contactDiscovery: {
-      completedAt: now,
-      scraperStatus: "apify_enriched",
-      scraperNote: "попередній прогін",
-      candidates: [{ type: "email", value: "ivan@harborinteractive.example", status: "deliverable", confidence: 88, source: "previous-run" }],
-      warnings: []
-    }
-  });
-  const server = await startServer({ savedState: { version: 1, prospects: [lead], interactions: [] } });
-  try {
-    const reused = await server.post("/api/prospects/enrich", { prospectId: "lead-enrich" });
-    assert.equal(reused.status, 200);
-    // Нічого не перезаписано: і нотатка попереднього прогону на місці, і
-    // журнал прямо каже, що взяли з кешу, а не шукали.
-    const discovery = reused.payload.prospects.find((item) => item.id === "lead-enrich").contactDiscovery;
-    assert.equal(discovery.scraperNote, "попередній прогін");
-    assert.ok(reused.payload.events.some((event) => /reused from the saved research cache/.test(event.text)));
-
-    const refreshed = await server.post("/api/prospects/enrich", { prospectId: "lead-enrich", force: true });
-    assert.equal(refreshed.status, 200);
-    const afterForce = refreshed.payload.prospects.find((item) => item.id === "lead-enrich");
-    assert.notEqual(afterForce.contactDiscovery.scraperNote, "попередній прогін");
-    assert.ok(refreshed.payload.events.some((event) => /contact discovery refreshed/.test(event.text)));
-    // Прогін лишає рядок в історії дослідження людини.
-    const saved = await server.savedState();
-    const history = saved.prospects.find((item) => item.id === "lead-enrich").researchHistory || [];
-    assert.ok(history.some((record) => record.stage === "contact_enriched"));
-  } finally {
-    await server.stop();
-  }
-});
-
 test("без налаштованого Apify застосунок каже, чого бракує, і не вигадує прямих контактів", async () => {
   const server = await startServer({ savedState: { version: 1, prospects: [researchedLead()], interactions: [] } });
   try {
@@ -163,64 +117,3 @@ test("без налаштованого Apify застосунок каже, ч�
   }
 });
 
-test("схвалити контакт можна лише з доказом верифікації, і рішення пишеться на кандидата", async () => {
-  const lead = researchedLead({
-    contactDiscovery: {
-      completedAt: now,
-      scraperStatus: "apify_enriched",
-      scraperNote: "прогін",
-      candidates: [
-        { type: "email", value: "ivan@harborinteractive.example", status: "deliverable", confidence: 91, source: "fullenrich" },
-        { type: "email", value: "guess@harborinteractive.example", status: "pattern_guess", confidence: 30, source: "pattern" }
-      ],
-      warnings: []
-    }
-  });
-  const server = await startServer({ savedState: { version: 1, prospects: [lead], interactions: [] } });
-  try {
-    // Вгадана адреса доказів не має, тож схваленню не підлягає — і відмова
-    // каже, чого саме бракує.
-    const guessed = await server.post("/api/prospects/contacts/approval", {
-      prospectId: "lead-enrich",
-      type: "email",
-      value: "guess@harborinteractive.example",
-      decision: "approved"
-    });
-    assert.equal(guessed.status, 409);
-    assert.match(guessed.payload.error, /верифікац/i);
-
-    // Рішення без вибору контакту — теж не рішення.
-    const noDecision = await server.post("/api/prospects/contacts/approval", {
-      prospectId: "lead-enrich",
-      type: "email",
-      value: "ivan@harborinteractive.example",
-      decision: "maybe"
-    });
-    assert.equal(noDecision.status, 400);
-
-    const approved = await server.post("/api/prospects/contacts/approval", {
-      prospectId: "lead-enrich",
-      type: "email",
-      value: "ivan@harborinteractive.example",
-      decision: "approved"
-    });
-    assert.equal(approved.status, 200);
-    const candidate = candidatesOf(approved.payload).find((item) => item.value === "ivan@harborinteractive.example");
-    assert.equal(candidate.approvalStatus, "approved");
-    assert.ok(candidate.approvedAt, "немає часу схвалення");
-    assert.ok(candidate.approvedBy, "немає того, хто схвалив");
-    // Вгадана адреса лишається під замком: схвалення одного контакту не
-    // відчиняє решту.
-    assert.equal(candidatesOf(approved.payload).find((item) => item.value === "guess@harborinteractive.example").approvalStatus, "verification_required");
-
-    // Схвалення переживає перезапуск — інакше продавець підтверджував би той
-    // самий контакт після кожного деплою.
-    const saved = await server.savedState();
-    const savedCandidate = saved.prospects
-      .find((item) => item.id === "lead-enrich")
-      .contactDiscovery.candidates.find((item) => item.value === "ivan@harborinteractive.example");
-    assert.equal(savedCandidate.approvalStatus, "approved");
-  } finally {
-    await server.stop();
-  }
-});

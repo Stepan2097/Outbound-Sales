@@ -194,18 +194,6 @@ test("the panel writes the three channels in the seller's language, even when pr
     const telegram = prospect.contactDiscovery.candidates.find((candidate) => candidate.type === "telegram" && candidate.value === "@marta_ua");
     assert.ok(telegram, "the CRM username is a contact candidate");
     assert.equal(telegram.approvalStatus, "pending", "it is approvable rather than stuck on verification");
-
-    const approved = await postJson("/api/prospects/contacts/approval", {
-      prospectId,
-      type: "telegram",
-      value: "@marta_ua",
-      decision: "approved"
-    });
-    const after = approved.prospects.find((item) => item.id === prospectId);
-    assert.equal(
-      after.contactDiscovery.candidates.find((candidate) => candidate.value === "@marta_ua").approvalStatus,
-      "approved"
-    );
   } finally {
     if (child.exitCode === null && child.signalCode === null) child.kill("SIGTERM");
     await Promise.race([exitPromise, new Promise((resolve) => setTimeout(resolve, 2000))]);
