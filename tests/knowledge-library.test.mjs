@@ -1,10 +1,9 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { readSavedState } from "./saved-state.mjs";
 
 import { knowledgeExcerptsForPrompt, knowledgeFilesForProduct, loadKnowledgeLibrary } from "../knowledge/library.mjs";
 import { listeningOrigin } from "./server-origin.mjs";
@@ -12,7 +11,6 @@ import { listeningOrigin } from "./server-origin.mjs";
 // Адреси серверів дає ОС, тож вони відомі лише після запуску. Бриф-тест запускає
 // свій сервер двічі, і другий отримує інший порт, ніж перший.
 let origin = "";
-let briefOrigin = "";
 
 test("the knowledge library seeds two products, shares one file, and keeps files on disk", async () => {
   const directory = await mkdtemp(join(tmpdir(), "outbound-knowledge-test-"));
@@ -119,90 +117,29 @@ test("agents get passages from every file of their product, within a budget", as
   }
 });
 
-test("the product brief is what the rest of the workspace reads a product from", async () => {
+test("a saved product brief survives a restart", async () => {
   const directory = await mkdtemp(join(tmpdir(), "outbound-brief-test-"));
   const statePath = join(directory, "state.json");
+  await writeFile(statePath, JSON.stringify({ version: 1, products: [
+    { id: "adaction-value-exchange-ua", name: "AdAction", positioning: "Value-exchange", brief: { offer: "Реклама value-exchange для застосунків." } },
+    { id: "black-affiliate", name: "Black Affiliate", positioning: "Course" }
+  ] }));
   const child = spawn(process.execPath, ["server.mjs"], {
     cwd: new URL("..", import.meta.url),
     env: { ...process.env, PORT: "0", STATE_FILE_PATH: statePath, AUTH_DEV_BYPASS: "1" },
     stdio: ["ignore", "pipe", "ignore"]
   });
   const exitPromise = new Promise((resolve) => child.once("exit", resolve));
-  briefOrigin = await listeningOrigin(child);
-
+  const briefOrigin = await listeningOrigin(child);
   try {
     await waitForHealth(briefOrigin);
-
-    const saved = await postJson("/api/products/brief", {
-      productId: "adaction-value-exchange-ua",
-      name: "AdAction",
-      brief: {
-        offer: "Реклама value-exchange для застосунків. Платимо за подію, не за покази.",
-        icp: "Студії мобільних ігор, 20+ людей\nРинки: US, UK, DACH",
-        buyers: "Head of UA — вартість інсталу\nCMO — передбачуваність бюджету",
-        pain: "Канали вигоряють, CPI росте\nЗагострюється після релізу",
-        proof: "Студія на 60 людей: 40% інсталів за два квартали",
-        firstStep: "Тест на одну країну і одну подію",
-        objections: "«Rewarded гірший» — розділяємо платіжну подію і якість",
-        limits: "Не працюємо з дитячими застосунками\nНе обіцяємо ROAS"
-      }
-    }, briefOrigin);
-
-    const product = saved.products.find((item) => item.id === "adaction-value-exchange-ua");
-    // Eight answers in, and everything the writing and scoring paths already
-    // read comes back out of them.
-    assert.match(product.positioning, /value-exchange/i);
-    assert.deepEqual(product.targetPersonas, ["Head of UA — вартість інсталу", "CMO — передбачуваність бюджету"]);
-    assert.deepEqual(product.proofPoints, ["Студія на 60 людей: 40% інсталів за два квартали"]);
-    assert.deepEqual(product.memory.segments.idealCustomers, ["Студії мобільних ігор, 20+ людей", "Ринки: US, UK, DACH"]);
-    // One answer guards two different things in the prompts.
-    assert.deepEqual(product.memory.segments.exclusions, product.memory.segments.claimsToAvoid);
-    assert.equal(product.memory.status, "trained");
-    assert.equal(product.memory.confidence, 100);
-
-    // An empty brief is a refusal, not a product wiped clean.
-    const refused = await fetch(`${briefOrigin}/api/products/brief`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ productId: "adaction-value-exchange-ua", brief: {} })
-    });
-    assert.equal(refused.status, 400);
-
-    await waitForFile(statePath);
-    const persisted = await readSavedState(statePath);
-    const persistedProduct = persisted.products.find((item) => item.id === "adaction-value-exchange-ua");
-    assert.match(persistedProduct.brief.offer, /value-exchange/i);
-    // The three demo products the first version shipped with are gone for good.
-    assert.deepEqual(persisted.products.map((item) => item.id).sort(), ["adaction-value-exchange-ua", "black-affiliate"]);
+    // A restore that throws is caught and logged, and the workspace silently opens on seed data.
+    const restored = await fetch(`${briefOrigin}/api/state`).then((response) => response.json());
+    assert.match(restored.products.find((item) => item.id === "adaction-value-exchange-ua").brief.offer, /value-exchange/i);
+    assert.ok(restored.events.every((event) => !/could not be loaded/i.test(event.text)));
   } finally {
     if (child.exitCode === null && child.signalCode === null) child.kill("SIGTERM");
     await Promise.race([exitPromise, new Promise((resolve) => setTimeout(resolve, 2000))]);
-  }
-
-  // Written is not the same as restored. A restore that throws is caught and
-  // logged, and the workspace silently opens on seed data with every answer
-  // gone — so the brief is asked for again from a second process.
-  const second = spawn(process.execPath, ["server.mjs"], {
-    cwd: new URL("..", import.meta.url),
-    env: { ...process.env, PORT: "0", STATE_FILE_PATH: statePath, AUTH_DEV_BYPASS: "1" },
-    stdio: ["ignore", "pipe", "ignore"]
-  });
-  const secondExit = new Promise((resolve) => second.once("exit", resolve));
-  // Другий процес — інший порт: адресу беремо наново.
-  briefOrigin = await listeningOrigin(second);
-  try {
-    await waitForHealth(briefOrigin);
-    const restored = await fetch(`${briefOrigin}/api/state`).then((response) => response.json());
-    const product = restored.products.find((item) => item.id === "adaction-value-exchange-ua");
-    assert.match(product.brief.offer, /value-exchange/i, "the brief must survive a restart");
-    assert.equal(product.memory.status, "trained");
-    assert.ok(
-      restored.events.every((event) => !/could not be loaded/i.test(event.text)),
-      "the saved workspace must load without an error event"
-    );
-  } finally {
-    if (second.exitCode === null && second.signalCode === null) second.kill("SIGTERM");
-    await Promise.race([secondExit, new Promise((resolve) => setTimeout(resolve, 2000))]);
     await rm(directory, { recursive: true, force: true });
   }
 });
@@ -235,18 +172,4 @@ async function waitForHealth(base = origin) {
     await new Promise((resolve) => setTimeout(resolve, 50));
   }
   throw new Error("Test server did not start.");
-}
-
-async function waitForFile(path) {
-  const deadline = Date.now() + 3000;
-  while (Date.now() < deadline) {
-    try {
-      const saved = JSON.parse(await readFile(path, "utf8"));
-      if (Array.isArray(saved.products)) return;
-    } catch {
-      // Still being written.
-    }
-    await new Promise((resolve) => setTimeout(resolve, 30));
-  }
-  throw new Error("Persistent state was not written.");
 }

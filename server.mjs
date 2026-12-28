@@ -1244,11 +1244,6 @@ const LEGACY_ADMIN_ROUTES = new Set([
   // модель і бюджети
   // інтеграції
   // продукти
-  "/api/products/select",
-  "/api/products/upsert",
-  "/api/products/brief",
-  "/api/products/delete",
-  "/api/products/examples",
   // навчання, оцінка, імпорт, асистент, агенти, ICP
   "/api/learning/examples",
   "/api/knowledge/feed",
@@ -2724,21 +2719,6 @@ async function handleApi(request, response, url) {
 
   // ── Старі адреси: продукти ──
 
-  if (request.method === "POST" && url.pathname === "/api/products/select") {
-    const body = await readJson(request);
-    const product = state.products.find((item) => item.id === body.productId);
-    if (!product) {
-      sendJson(response, 404, { error: "Продукт не знайдено." });
-      return;
-    }
-
-    state.selectedProductId = product.id;
-    addEvent("product", `${product.name} selected for tailored outreach.`);
-    await writePersistentWorkspaceState();
-    sendJson(response, 200, publicState());
-    return;
-  }
-
   if (request.method === "POST" && url.pathname === "/api/products/teach") {
     const body = await readJson(request);
     const text = cleanLongText(body.text || body.context || "");
@@ -2756,105 +2736,6 @@ async function handleApi(request, response, url) {
     addEvent("product", `${result.product.name} studied and saved from product context text.`);
     await writePersistentWorkspaceState();
     sendJson(response, 200, { ...publicState(), productTraining: result.summary });
-    return;
-  }
-
-  if (request.method === "POST" && url.pathname === "/api/products/upsert") {
-    const body = await readJson(request);
-    const product = normalizeProduct(body);
-    if (!product.name || !product.positioning) {
-      sendJson(response, 400, { error: "Назва продукту й позиціонування обов'язкові." });
-      return;
-    }
-
-    const existing = state.products.find((item) => item.id === product.id);
-    if (existing) {
-      Object.assign(existing, {
-        ...existing,
-        ...product,
-        examples: existing.examples ?? product.examples,
-        knowledge: existing.knowledge ?? product.knowledge,
-        mcpContext: {
-          ...existing.mcpContext,
-          ...product.mcpContext
-        }
-      });
-    } else {
-      state.products.push(product);
-    }
-    state.selectedProductId = product.id;
-    addEvent("product", `${product.name} ${existing ? "updated" : "added"}.`);
-    await writePersistentWorkspaceState();
-    sendJson(response, 200, publicState());
-    return;
-  }
-
-  // The eight answers, saved as they were typed. Everything the rest of the app
-  // reads about a product is derived from them right here.
-  if (request.method === "POST" && url.pathname === "/api/products/brief") {
-    const body = await readJson(request);
-    const product = state.products.find((item) => item.id === (body.productId || state.selectedProductId));
-    if (!product) {
-      sendJson(response, 404, { error: "Продукт не знайдено." });
-      return;
-    }
-    const brief = normalizeProductBrief(body.brief || body);
-    if (!brief) {
-      sendJson(response, 400, { error: "Заповни хоча б одну відповідь про продукт." });
-      return;
-    }
-    const name = cleanText(body.name || "");
-    if (name) product.name = name;
-    applyBriefToProduct(product, brief);
-    addEvent("product", `${product.name} brief updated (${briefFilledCount(brief)}/8 answers).`);
-    await writePersistentWorkspaceState();
-    sendJson(response, 200, publicState());
-    return;
-  }
-
-  if (request.method === "POST" && url.pathname === "/api/products/delete") {
-    const body = await readJson(request);
-    const productId = cleanText(body.productId || state.selectedProductId);
-    const product = state.products.find((item) => item.id === productId);
-    if (!product) {
-      sendJson(response, 404, { error: "Продукт не знайдено." });
-      return;
-    }
-    if (state.products.length <= 1) {
-      sendJson(response, 400, { error: "У робочому просторі має лишитися хоча б один продукт." });
-      return;
-    }
-
-    state.products = state.products.filter((item) => item.id !== product.id);
-    if (state.selectedProductId === product.id) {
-      state.selectedProductId = state.products[0]?.id || "";
-    }
-    addEvent("product", `${product.name} deleted from product memory.`);
-    await writePersistentWorkspaceState();
-    sendJson(response, 200, publicState());
-    return;
-  }
-
-  if (request.method === "POST" && url.pathname === "/api/products/examples") {
-    const body = await readJson(request);
-    const product = state.products.find((item) => item.id === (body.productId || state.selectedProductId));
-    if (!product) {
-      sendJson(response, 404, { error: "Продукт не знайдено." });
-      return;
-    }
-
-    const example = normalizeOutreachExample(body);
-    if (!example.message) {
-      sendJson(response, 400, { error: "Приклад повідомлення обов'язковий." });
-      return;
-    }
-
-    product.examples ??= [];
-    product.examples.unshift(example);
-    product.examples = product.examples.slice(0, 50);
-    addEvent("training", `Example outreach added for ${product.name}.`);
-    await writePersistentWorkspaceState();
-    sendJson(response, 200, publicState());
     return;
   }
 
@@ -8544,82 +8425,6 @@ function normalizeProductBrief(input) {
   if (!filled) return null;
   brief.updatedAt = input.updatedAt || new Date().toISOString();
   return brief;
-}
-
-/** Answers split into lines, because half the product record is a list. */
-function briefLines(value = "") {
-  return String(value || "")
-    .split(/\r?\n+/)
-    .map((line) => cleanText(line.replace(/^[-*\u2022\d.\s]+/, "")))
-    .filter(Boolean)
-    .slice(0, 12);
-}
-
-function briefFilledCount(brief) {
-  return productBriefFields.filter((field) => cleanText(brief?.[field] || "")).length;
-}
-
-/**
- * The brief is the source; everything the rest of the app already reads —
- * positioning, personas, use cases, proof, objections and the memory segments
- * scoring runs on — is derived from it here. Nothing downstream has to learn
- * about the new shape, and nothing upstream has to be asked twice.
- */
-function applyBriefToProduct(product, brief) {
-  const filled = briefFilledCount(brief);
-  product.brief = brief;
-  product.positioning = cleanLongText(brief.offer) || product.positioning;
-  product.targetPersonas = briefLines(brief.buyers).length ? briefLines(brief.buyers) : product.targetPersonas;
-  product.useCases = briefLines(brief.pain).length ? briefLines(brief.pain) : product.useCases;
-  product.proofPoints = briefLines(brief.proof);
-  product.objections = briefLines(brief.objections);
-  product.rawContext = renderBriefAsText(product, brief);
-
-  const previous = product.memory || {};
-  const segments = { ...(previous.segments || {}) };
-  segments.idealCustomers = briefLines(brief.icp);
-  segments.buyerPersonas = briefLines(brief.buyers);
-  segments.painPoints = briefLines(brief.pain);
-  segments.proofPoints = briefLines(brief.proof);
-  segments.objections = briefLines(brief.objections);
-  segments.salesAngles = briefLines(brief.firstStep);
-  // One answer, two segments: what we refuse to sell and what we refuse to
-  // claim are the same sentence in a person's head and two different guards in
-  // the prompts.
-  segments.exclusions = briefLines(brief.limits);
-  segments.claimsToAvoid = briefLines(brief.limits);
-
-  product.memory = {
-    ...previous,
-    // Eight of eight is not a quality bar, so this never claims more than it
-    // knows: it says how much of the brief exists, and the writing paths
-    // already refuse to invent what is missing.
-    status: filled >= 6 ? "trained" : filled ? "partial" : "needs_training",
-    summary: cleanText(String(brief.offer || "").split(/(?<=[.!?])\s/)[0] || previous.summary || ""),
-    confidence: Math.max(20, Math.round((filled / productBriefFields.length) * 100)),
-    source: "product_brief",
-    analyzedAt: new Date().toISOString(),
-    segments,
-    scoring: previous.scoring || []
-  };
-  product.updatedAt = new Date().toISOString();
-  return product;
-}
-
-function renderBriefAsText(product, brief) {
-  const labels = {
-    offer: "What we sell and what the buyer gets",
-    icp: "Who it fits",
-    buyers: "Who decides and what they care about",
-    pain: "The pain and when it gets loud",
-    proof: "Proof we are allowed to use",
-    firstStep: "The first small step we ask for",
-    objections: "Objections and our honest answer",
-    limits: "Who we do not sell to and what we never claim"
-  };
-  return [`${product.name}`, ...productBriefFields
-    .filter((field) => cleanText(brief[field] || ""))
-    .map((field) => `${labels[field]}:\n${brief[field]}`)].join("\n\n");
 }
 
 function normalizeProductMemory(memory) {
