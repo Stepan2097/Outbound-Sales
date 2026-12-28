@@ -458,3 +458,34 @@
     grid-area: 1 / 2 / span 2;
   }
 }
+
+/* Робота сейлзів у Base: перелік записів (app/base-records.js). */
+.base-records-list {
+  display: grid;
+  gap: 6px;
+  max-height: 360px;
+  margin: 12px 0 0;
+  padding: 0;
+  overflow-y: auto;
+  list-style: none;
+}
+.base-records-list > li {
+  display: grid;
+  grid-template-columns: 48px minmax(0, 1fr) auto;
+  gap: 2px 10px;
+  align-items: baseline;
+}
+.base-records-list strong {
+  overflow-wrap: anywhere;
+}
+.base-records-list :is(span, small) {
+  opacity: 0.7;
+}
+@media (max-width: 640px) {
+  .base-records-list > li {
+    grid-template-columns: 48px minmax(0, 1fr);
+  }
+  .base-records-list small {
+    grid-column: 2;
+  }
+}

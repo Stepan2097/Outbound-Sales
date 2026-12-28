@@ -112,6 +112,7 @@ const SAVED_AS = {
   triageDecisions: "triageDecisions",
   triageWarmupFolders: "triageWarmupFolders",
   teamNames: "teamNames",
+  baseRecords: "baseRecords",
   leadgenDigestSentOn: "leadgenDigestSentOn",
   emailChecks: "emailChecks",
   workSeen: "workSeen",

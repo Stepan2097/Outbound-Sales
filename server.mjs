@@ -33,6 +33,7 @@ import { CANCELLED, FAILED, QUEUED, repliesOf } from "./warmup/outbox.mjs";
 import { LINKEDIN_POSTS_ACTOR, SIGNAL_MODEL, SIGNAL_WINDOW_DAYS, collectSignals, postsToSignals, productKind } from "./triage/account-signals.mjs";
 import { GOOD_REPLY_LABELS, coldReplyTelegram, coldReplyText, digestDue, digestText, freshReplies, leadgenTelegram, replyText, troubleText } from "./triage/leadgen-notify.mjs";
 import { readWindow, reportRange, REPORT_PERIODS, teamReport } from "./triage/team-report.mjs";
+import { collectSalesRecords, DAY_WINDOW, recordsDue, sendSalesRecords, shiftDay } from "./triage/sales-records-sync.mjs";
 import { runSalesNotices, salesRequest } from "./triage/sales-api.mjs";
 import { accountAlerts, dismissAlert, requestRecheck } from "./triage/account-alerts.mjs";
 import { leadsAccount } from "./warmup/account-owner.mjs";
@@ -563,6 +564,8 @@ const state = {
   triageWarmupFolders: [],
   // The day the leadgens' morning Telegram line last went out (triage/leadgen-notify.mjs).
   leadgenDigestSentOn: "",
+  // Робота сейлзів у Base (таск 64589a04): перемикач адміна, від якого дня писати, підсумок останнього запуску.
+  baseRecords: { enabled: false, since: "", lastOn: "", last: null },
   // What mail servers said about an address (contacts/email-check.mjs), by
   // address — a server is asked once a month, not every time a card opens.
   emailChecks: {},
@@ -1172,6 +1175,12 @@ server.listen(port, listenHost, () => {
   if (process.env.SALES_NOTICES === "on" && warmupCrm.configured()) {
     const tick = async () => runSalesNotices({ crm: warmupCrm, names: await salesNames() }).catch((error) => console.error("[sales] вівторок:", error.message));
     setTimeout(tick, 90_000).unref();
+    setInterval(tick, 10 * 60_000).unref();
+  }
+  // Робота сейлзів у Base (таск 64589a04): раз на день після 21:00, лише коли адмін увімкнув.
+  {
+    const tick = () => void baseRecordsTick().catch((error) => console.error("[base-records]", error.message));
+    setTimeout(tick, 2 * 60_000).unref();
     setInterval(tick, 10 * 60_000).unref();
   }
   // Пошуки Facebook через Apify: черга, яку урвав перезапуск, доробляється; нові беруться одразу при постановці.
@@ -2128,6 +2137,25 @@ async function handleApi(request, response, url) {
         return;
       }
       sendJson(response, 405, { error: "Метод не підтримується." });
+    } catch (error) {
+      sendJson(response, 502, { error: error?.message || "Не вдалося." });
+    }
+    return;
+  }
+
+  // Налаштування → «Робота сейлзів у Base» (таск 64589a04): перелік записів і один перемикач. Лише адміністратор.
+  if (url.pathname === "/api/work/base-records") {
+    if (request.auth?.profile?.role !== "admin") { sendJson(response, 403, { error: "Записи в Base бачить і вмикає лише адміністратор." }); return; }
+    try {
+      if (request.method === "POST") {
+        const { enabled } = (await readJson(request)) || {};
+        if (typeof enabled !== "boolean") { sendJson(response, 400, { error: "Увімкнути чи вимкнути?" }); return; }
+        if (enabled && !baseRecordsKey()) { sendJson(response, 409, { error: "На сервері немає ключа до Base." }); return; }
+        state.baseRecords = { ...state.baseRecords, enabled, since: state.baseRecords.since || (enabled ? baseRecordsSince() : "") };
+        await writePersistentWorkspaceState();
+      } else if (request.method !== "GET") { sendJson(response, 405, { error: "Метод не підтримується." }); return; }
+      const { enabled, since, last } = state.baseRecords;
+      sendJson(response, 200, { ...await baseRecordsPlan(), enabled, since: since || baseRecordsSince(), last, configured: Boolean(baseRecordsKey()) });
     } catch (error) {
       sendJson(response, 502, { error: error?.message || "Не вдалося." });
     }
@@ -4462,6 +4490,39 @@ async function leadgenDigest(now = new Date()) {
   });
 }
 
+const baseRecordsKey = () => String(process.env.BASE_RECORDS_TOKEN || "").trim();
+/** Перший день записів, поки їх не вмикали: тиждень, який адмін бачить у переліку. */
+const baseRecordsSince = () => shiftDay(dayOf(new Date()), 1 - DAY_WINDOW);
+
+async function baseRecordsPlan() {
+  if (!warmupAnty.configured() || !warmupCrm.configured()) throw new Error("База LinkedIn чи CRM не підключена.");
+  const [entries, journal] = await Promise.all([workEntries(), allEntries()]);
+  return collectSalesRecords({
+    anty: warmupAnty, crm: warmupCrm, leadgens: state.accountLeadgens || {}, entries,
+    journal: journal.filter((entry) => ["message.sent", "message.replied"].includes(entry.type)),
+    since: state.baseRecords.since || baseRecordsSince()
+  });
+}
+
+async function baseRecordsTick() {
+  if (!state.baseRecords.enabled || !baseRecordsKey() || !recordsDue(new Date(), state.baseRecords.lastOn)) return;
+  const today = dayOf(new Date());
+  let last;
+  let sent = false;
+  try {
+    const plan = await baseRecordsPlan();
+    // Поки збирали, адмін міг вимкнути.
+    if (!state.baseRecords.enabled) return;
+    last = await sendSalesRecords({ url: process.env.BASE_RECORDS_URL || "https://portal.advantage-agency.duckdns.org/api/sales-records", token: baseRecordsKey(), plan });
+    sent = true;
+  } catch (error) {
+    console.error("[base-records]", error.message);
+    last = { error: error.message };
+  }
+  state.baseRecords = { ...state.baseRecords, ...(sent ? { lastOn: today } : {}), last: { ...last, at: new Date().toISOString() } };
+  await writePersistentWorkspaceState();
+}
+
 async function leadgenDigestTick() {
   // Ранкове зведення «☀️ Outbound на сьогодні» — лише з LEADGEN_DIGEST=on
   // (власник 28.10: «для чого було відправлено це повідомлення… я ніколи не просив цього»).
@@ -6371,6 +6432,7 @@ function applyPersistentWorkspaceState(saved = {}) {
     state.warmupTargeting = saved.warmupTargeting;
   }
   if (saved.teamNames && typeof saved.teamNames === "object" && !Array.isArray(saved.teamNames)) state.teamNames = saved.teamNames;
+  if (saved.baseRecords && typeof saved.baseRecords === "object" && !Array.isArray(saved.baseRecords)) state.baseRecords = { ...state.baseRecords, ...saved.baseRecords };
   if (saved.accountLeadgens && typeof saved.accountLeadgens === "object" && !Array.isArray(saved.accountLeadgens)) {
     state.accountLeadgens = saved.accountLeadgens;
   }
@@ -6698,6 +6760,7 @@ async function writeWorkspaceStateNow() {
       warmupCampaigns: state.warmupCampaigns,
       accountLeadgens: state.accountLeadgens,
       teamNames: state.teamNames,
+      baseRecords: state.baseRecords,
       apiTokens: state.apiTokens,
       writingRules: state.writingRules,
       facebookLookups: state.facebookLookups,

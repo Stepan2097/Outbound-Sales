@@ -18,6 +18,7 @@ import {
 import { getCacheEpoch, onCacheReset, recallScreen, rememberScreen } from "../cache.js";
 import { segmentedHtml } from "../controls.js";
 import { renderAccountAssignments } from "../account-assign.js";
+import { renderBaseRecords } from "../base-records.js";
 
 onScreen("account", { open: () => void loadSettingsScreen(), fresh: () => loadAssignments({ refresh: true }), render: () => renderAccount(), warm: () => (authState?.user?.role === "admin" ? ["/api/accounts/assignments"] : []) });
 
@@ -88,6 +89,7 @@ export function renderAccount() {
   setText("profileInitials", initials);
   document.getElementById("teamPanel").hidden = user.role !== "admin";
   document.getElementById("accountAssignPanel").hidden = user.role !== "admin";
+  document.getElementById("baseRecordsPanel").hidden = user.role !== "admin";
 }
 
 /** Акаунти читаються, коли відкрито «Налаштування», а не з кожним малюванням будь-якого екрана. */
@@ -179,6 +181,7 @@ export async function loadSettingsScreen() {
   renderAccount();
   renderChatgpt();
   loadAssignments();
+  void renderBaseRecords(authState?.user);
   await Promise.all([loadTeamDirectory(), loadChatgpt(), loadMcpLog()]);
 }
 
@@ -274,6 +277,7 @@ document.getElementById("view-account")?.addEventListener("click", (event) => {
   else if (what === "mcp") void loadChatgpt();
   else if (what === "log") void loadMcpLog();
   else if (what === "assign") loadAssignments({ refresh: true });
+  else if (what === "base") void renderBaseRecords(authState?.user);
 });
 
 document.getElementById("accountPasswordForm").addEventListener("submit", async (event) => {
