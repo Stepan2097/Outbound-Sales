@@ -1233,25 +1233,21 @@ function healthPayload() {
 }
 /** Маршрути, екрани яких прибрано 08.10: див. запобіжник у handleApi перед /api/openrouter/key. */
 const LEGACY_ADMIN_ROUTES = new Set([
-  "/api/openrouter/key",
+  // лишаються: дві кличе scripts/ingest-product-knowledge.py, решта не лишає сліду виклику
   "/api/openrouter/configure",
   "/api/openrouter/revoke",
   "/api/openrouter/test",
   "/api/openrouter/sync",
+  "/api/products/teach",
+  "/api/products/knowledge",
+  "/api/tasks/run",
+  // модель і бюджети
+  "/api/openrouter/key",
   "/api/models/toggle",
   "/api/tasks/update",
   "/api/budgets/update",
   "/api/provider-rule/update",
-  "/api/products/select",
-  "/api/products/teach",
-  "/api/products/upsert",
-  "/api/products/brief",
-  "/api/products/delete",
-  "/api/products/examples",
-  "/api/products/knowledge",
-  "/api/learning/examples",
-  "/api/knowledge/feed",
-  "/api/learning/retrain",
+  // інтеграції
   "/api/products/sync-mcp",
   "/api/integrations/mcp/configure",
   "/api/integrations/apify/configure",
@@ -1259,30 +1255,40 @@ const LEGACY_ADMIN_ROUTES = new Set([
   "/api/integrations/crm/configure",
   "/api/integrations/transcripts/configure",
   "/api/integrations/data/configure",
-  "/api/tasks/run",
+  // продукти
+  "/api/products/select",
+  "/api/products/upsert",
+  "/api/products/brief",
+  "/api/products/delete",
+  "/api/products/examples",
+  // навчання, оцінка, імпорт, асистент, агенти, ICP
+  "/api/learning/examples",
+  "/api/knowledge/feed",
+  "/api/learning/retrain",
   "/api/crm/import-leads",
   "/api/assistant/task",
   "/api/agents/run",
   "/api/agents/pipeline",
+  "/api/icp/seeds/import",
+  "/api/icp/lookalike-json",
+  "/api/icp/lookalike-search",
+  "/api/scoring/retrain",
+  "/api/prospects/interaction",
+  // люди
   "/api/prospects/intelligence/analyze",
   "/api/prospects/intelligence/review",
   "/api/prospects/policy-decision",
   "/api/prospects/intelligence/create-task",
-  "/api/icp/seeds/import",
-  "/api/icp/lookalike-json",
-  "/api/icp/lookalike-search",
   "/api/prospects/import",
   "/api/prospects/enrich",
   "/api/research/jobs",
   "/api/prospects/contacts/approval",
-  "/api/scoring/retrain",
   "/api/prospects/linkedin-target",
   "/api/prospects/prepare",
   "/api/prospects/stage",
   "/api/prospects/remove",
-  "/api/prospects/interaction",
   "/api/follow-up-tasks/complete",
-  "/api/prospects/call-analysis"
+  "/api/prospects/call-analysis",
 ]);
 const LEGACY_ADMIN_PREFIX = "/api/research/jobs/";
 
@@ -2625,11 +2631,13 @@ async function handleApi(request, response, url) {
   // ── Старі маршрути: лише адміністратор і лише із сесії браузера ───────────
   // Екрани цих маршрутів прибрано 08.10, самі маршрути лишились і до 04.12 не питали
   // роль: продавець міг замінити ключ моделі, вимкнути ліміт бюджету, спрямувати ключ
-  // CRM на свою адресу. Жоден екран і жоден інструмент MCP їх не кличе, тож тут одна
-  // перевірка на весь перелік (LEGACY_ADMIN_ROUTES). Особистий ключ не проходить навіть
-  // адмінський: він живе в адресі конектора ChatGPT чи Claude, а ці дії міняють ключі й
-  // гроші. Новий маршрут у цьому блоці без рядка в переліку ламає тест
-  // tests/access-holes.test.mjs.
+  // CRM на свою адресу. Жоден екран їх не кличе; чат адміністратора, під'єднаний через вхід
+  // CRM, може (portal_api), тож тут одна перевірка на весь перелік (LEGACY_ADMIN_ROUTES).
+  // Особистий ключ не проходить навіть адмінський: він живе в адресі конектора ChatGPT чи
+  // Claude, а ці дії міняють ключі й гроші. Новий маршрут у цьому блоці без рядка в переліку
+  // ламає тест tests/access-holes.test.mjs. Виклик лягає в журнал (state/old-routes-log.mjs).
+  // Мітки «── Старі адреси: … ──» нижче тримають місце кожного пакета, щоб `git revert`
+  // одного з них не чіпав сусідніх (таск a9718c4c, 28.12).
   if (LEGACY_ADMIN_ROUTES.has(url.pathname) || url.pathname.startsWith(LEGACY_ADMIN_PREFIX)) {
     noteOldRoute(request, url, "стара");
     if (request.auth?.profile?.role !== "admin") {
@@ -2641,6 +2649,8 @@ async function handleApi(request, response, url) {
       return;
     }
   }
+
+  // ── Старі адреси: модель і бюджети ──
 
   if (request.method === "POST" && url.pathname === "/api/openrouter/key") {
     const body = await readJson(request);
@@ -2816,6 +2826,8 @@ async function handleApi(request, response, url) {
     return;
   }
 
+  // ── Старі адреси: продукти ──
+
   if (request.method === "POST" && url.pathname === "/api/products/select") {
     const body = await readJson(request);
     const product = state.products.find((item) => item.id === body.productId);
@@ -2981,6 +2993,8 @@ async function handleApi(request, response, url) {
     return;
   }
 
+  // ── Старі адреси: навчання ──
+
   if (request.method === "POST" && url.pathname === "/api/learning/examples") {
     const body = await readJson(request);
     const product = state.products.find((item) => item.id === (body.productId || state.selectedProductId));
@@ -3095,6 +3109,8 @@ async function handleApi(request, response, url) {
     sendJson(response, 200, publicState());
     return;
   }
+
+  // ── Старі адреси: інтеграції ──
 
   if (request.method === "POST" && url.pathname === "/api/products/sync-mcp") {
     state.mcpSync = {
@@ -3343,6 +3359,8 @@ async function handleApi(request, response, url) {
     return;
   }
 
+  // ── Старі адреси: імпорт, асистент, агенти ──
+
   if (request.method === "POST" && url.pathname === "/api/crm/import-leads") {
     const body = await readJson(request);
     const action = await importCrmLeadsAction({
@@ -3403,6 +3421,8 @@ async function handleApi(request, response, url) {
     sendJson(response, 200, publicState());
     return;
   }
+
+  // ── Старі адреси: аналітика людини ──
 
   if (request.method === "POST" && url.pathname === "/api/prospects/intelligence/analyze") {
     const body = await readJson(request);
@@ -3481,6 +3501,8 @@ async function handleApi(request, response, url) {
     return;
   }
 
+  // ── Старі адреси: ICP ──
+
   if (request.method === "POST" && url.pathname === "/api/icp/seeds/import") {
     const body = await readJson(request);
     const prospects = Array.isArray(body.prospects) ? body.prospects : [];
@@ -3513,6 +3535,8 @@ async function handleApi(request, response, url) {
     sendJson(response, 200, publicState());
     return;
   }
+
+  // ── Старі адреси: люди ──
 
   if (request.method === "POST" && url.pathname === "/api/prospects/import") {
     const body = await readJson(request);
@@ -3643,12 +3667,16 @@ async function handleApi(request, response, url) {
     return;
   }
 
+  // ── Старі адреси: оцінка ──
+
   if (request.method === "POST" && url.pathname === "/api/scoring/retrain") {
     state.scoringModel = learnScoringModelFromWorkspace();
     await writePersistentWorkspaceState();
     sendJson(response, 200, publicState());
     return;
   }
+
+  // ── Старі адреси: люди, далі ──
 
   if (request.method === "POST" && url.pathname === "/api/prospects/linkedin-target") {
     const body = await readJson(request);
@@ -3766,6 +3794,8 @@ async function handleApi(request, response, url) {
     return;
   }
 
+  // ── Старі адреси: подія в історії ──
+
   if (request.method === "POST" && url.pathname === "/api/prospects/interaction") {
     const body = await readJson(request);
     const prospect = findProspect(body.prospectId);
@@ -3805,6 +3835,8 @@ async function handleApi(request, response, url) {
     sendJson(response, 200, publicState());
     return;
   }
+
+  // ── Старі адреси: задачі й розбір дзвінка ──
 
   if (request.method === "POST" && url.pathname === "/api/follow-up-tasks/complete") {
     const body = await readJson(request);
@@ -3887,7 +3919,7 @@ async function handleApi(request, response, url) {
 function noteOldRoute(request, url, status) {
   void logOldRoute({
     method: request.method, route: url.pathname, status,
-    email: request.auth?.profile?.email || "", personalKey: request.auth?.accessToken === "personal-key"
+    email: actorContextForRequest(request)?.email || "", personalKey: request.auth?.accessToken === "personal-key"
   });
 }
 

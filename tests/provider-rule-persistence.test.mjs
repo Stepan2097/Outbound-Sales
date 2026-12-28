@@ -55,11 +55,12 @@ async function boot({ statePath }) {
       const response = await fetch(`${origin}/api/state`);
       return (await response.json()).providerRule;
     },
-    async update(body) {
-      const response = await fetch(`${origin}/api/provider-rule/update`, {
+    /** Будь-яка дія людини, що зберігає стан. */
+    async saveSomething() {
+      const response = await fetch(`${origin}/api/writing-rules`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(body)
+        body: JSON.stringify({ channel: "linkedin", text: "Коротко" })
       });
       return { status: response.status, payload: await response.json() };
     },
@@ -77,16 +78,15 @@ async function workspace(saved = null) {
   return { directory, statePath, saved: async () => await readSavedState(statePath) };
 }
 
-test("правило, яке людина змінила, лежить на диску ще до відповіді і переживає рестарт", async () => {
-  const space = await workspace();
+test("збережене правило лишається у файлі після запису стану і переживає рестарт", async () => {
   const strict = { policy: "lowest_cost", allowProviderFallbacks: false, requireNoTraining: false, requireZeroRetention: true };
+  const space = await workspace({ version: 1, prospects: [], interactions: [], providerRule: strict });
   let server = await boot({ statePath: space.statePath });
   try {
-    const { status } = await server.update(strict);
+    const { status } = await server.saveSomething();
     assert.equal(status, 200);
 
-    // Файл читається одразу після відповіді, без жодного іншого запису між
-    // ними: саме з нього сервер підніметься після деплою.
+    // Саме з цього файлу сервер підніметься після деплою.
     assert.deepEqual((await space.saved()).providerRule, strict, "правило не дійшло до файлу стану");
 
     await server.stop();

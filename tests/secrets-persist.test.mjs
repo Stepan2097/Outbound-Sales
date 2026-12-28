@@ -13,7 +13,7 @@ import { listeningOrigin } from "./server-origin.mjs";
 async function startServer(directory, extraEnv = {}) {
   const env = { ...process.env };
   for (const name of ["OUTBOUND_SECRETS_KEY", "NODE_ENV", "APP_ENV", "FULLENRICH_API_KEY", "FULLENRICH_WEBHOOK_SECRET"]) delete env[name];
-  Object.assign(env, { PORT: "0", STATE_FILE_PATH: join(directory, "state.json"), AUTH_DEV_BYPASS: "1", WARMUP_SCHEDULER_DISABLED: "1" }, extraEnv);
+  Object.assign(env, { PORT: "0", STATE_FILE_PATH: join(directory, "state.json"), AUTH_DEV_BYPASS: "1", WARMUP_SCHEDULER_DISABLED: "1", NODE_OPTIONS: `--import=${new URL("./bench-routes.mjs", import.meta.url).href}` }, extraEnv);
   const child = spawn(process.execPath, ["server.mjs"], { cwd: new URL("..", import.meta.url), env, stdio: ["ignore", "pipe", "ignore"] });
   // Порт дає ОС; справжню адресу сервер друкує, коли почав слухати.
   const origin = await listeningOrigin(child);
@@ -51,7 +51,7 @@ test("a key entered in Settings still works after a restart", async () => {
   const call = { prospectId: "no-such-prospect", transcript: "x".repeat(60) };
   try {
     const first = await startServer(directory);
-    assert.equal((await first.post("/api/integrations/transcripts/configure", { provider: "custom", apiToken: "transcript-secret-123" })).status, 200);
+    assert.equal((await first.post("/api/bench/transcript-key", { apiToken: "transcript-secret-123" })).status, 200);
     const saved = await savedState(directory, (state) => state.secretVaults?.transcriptVault);
     // На диску — лише шифротекст.
     assert.doesNotMatch(JSON.stringify(saved), /transcript-secret-123/);
@@ -78,7 +78,7 @@ test("keys that come from env are not written to disk and keep working", async (
   try {
     const server = await startServer(directory, { FULLENRICH_API_KEY: "env-api-key", FULLENRICH_WEBHOOK_SECRET: "env-webhook-secret", FULLENRICH_WEBHOOK_BASE_URL: "https://outbound.example" });
     try {
-      assert.equal((await server.post("/api/integrations/transcripts/configure", { provider: "custom", apiToken: "transcript-secret-456" })).status, 200);
+      assert.equal((await server.post("/api/bench/transcript-key", { apiToken: "transcript-secret-456" })).status, 200);
       const saved = await savedState(directory, (state) => state.secretVaults?.transcriptVault);
       assert.equal(saved.secretVaults.contactEnrichmentVault, undefined);
       assert.equal(saved.secretVaults.contactEnrichmentWebhookVault, undefined);

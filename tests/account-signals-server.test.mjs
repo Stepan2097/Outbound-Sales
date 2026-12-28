@@ -12,6 +12,7 @@ import { listeningOrigin } from "./server-origin.mjs";
 // продукту, перешукується. Лід — без жодного слова про гемблінг у назві чи галузі.
 
 const STUB = fileURLToPath(new URL("./stub-network.mjs", import.meta.url));
+const BENCH = new URL("./bench-routes.mjs", import.meta.url).href;
 const LEAD = { id: "lead-kindred", name: "Anna Lind", company: "Kindred Group", title: "Head of Acquisition", score: 60, status: "new" };
 
 async function startServer() {
@@ -24,7 +25,7 @@ async function startServer() {
     cwd: new URL("..", import.meta.url),
     env: {
       ...process.env,
-      NODE_OPTIONS: `--import=${STUB}`,
+      NODE_OPTIONS: `--import=${STUB} --import=${BENCH}`,
       STUB_NETWORK_LOG: logPath,
       STUB_ANTHROPIC_JSON: '{"signals":[]}',
       OPENROUTER_BASE_URL: "http://stub.invalid/v1",
@@ -48,7 +49,7 @@ async function startServer() {
   }
   return {
     async enrich(body) {
-      const response = await fetch(`${origin}/api/prospects/enrich`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ prospectId: LEAD.id, force: true, ...body }) });
+      const response = await fetch(`${origin}/api/bench/enrich`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ prospectId: LEAD.id, force: true, ...body }) });
       assert.equal(response.status, 200);
     },
     async briefs() {

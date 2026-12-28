@@ -22,6 +22,7 @@ import { listeningOrigin } from "./server-origin.mjs";
  */
 
 const STUB = fileURLToPath(new URL("./stub-network.mjs", import.meta.url));
+const BENCH = new URL("./bench-routes.mjs", import.meta.url).href;
 
 // Актори названі так, щоб у логу їх не сплутати зі стандартними.
 const CONTACT_ACTORS = {
@@ -65,7 +66,7 @@ async function startServer({ savedState, items = {}, env = {} }) {
     cwd: new URL("..", import.meta.url),
     env: {
       ...process.env,
-      NODE_OPTIONS: `--import=${STUB}`,
+      NODE_OPTIONS: `--import=${STUB} --import=${BENCH}`,
       STUB_NETWORK_LOG: logPath,
       STUB_APIFY_ITEMS: JSON.stringify(items),
       PORT: "0",
@@ -92,7 +93,7 @@ async function startServer({ savedState, items = {}, env = {} }) {
   }
   return {
     async enrich(body) {
-      const response = await fetch(`${origin}/api/prospects/enrich`, {
+      const response = await fetch(`${origin}/api/bench/enrich`, {
         method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body)
       });
       return { status: response.status, payload: await response.json() };

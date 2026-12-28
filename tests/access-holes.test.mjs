@@ -172,7 +172,7 @@ test("старі маршрути: кожен маршрут блоку стої
   const listed = new Set(legacyRoutes());
   const exact = [...block.matchAll(/url\.pathname === "([^"]+)"/g)].map((match) => match[1]);
   const prefixes = [...block.matchAll(/url\.pathname\.startsWith\("([^"]+)"\)/g)].map((match) => match[1]);
-  assert.ok(exact.length >= 50, `у блоці знайдено лише ${exact.length} маршрутів: змінилась розмітка?`);
+  assert.ok(exact.length >= 7, `у блоці знайдено лише ${exact.length} маршрутів: змінилась розмітка?`);
   assert.deepEqual(exact.filter((path) => !listed.has(path)), [], "маршрут у блоці старих без рядка в LEGACY_ADMIN_ROUTES: його зможе викликати продавець");
   assert.deepEqual(prefixes.filter((prefix) => prefix !== "/api/research/jobs/"), [], "новий маршрут за префіксом не закритий запобіжником");
   assert.deepEqual([...listed].filter((path) => !exact.includes(path)), [], "у переліку є шлях, якого в блоці вже немає");
@@ -281,8 +281,8 @@ test("адмін: старі маршрути працюють із сесії, 
   const { ask, keys, base, trap } = await withWorkspace(t, { sellerSession: false });
 
   // Сесія адміна: старий маршрут відповідає, як і раніше.
-  const budgets = await ask("/api/budgets/update", { method: "POST", body: { monthlyWorkspaceBudgetUsd: 500, hardLimitEnabled: true } });
-  assert.equal(budgets.status, 200);
+  const answered = await ask("/api/tasks/run", { method: "POST", body: {} });
+  assert.equal(answered.status, 200);
 
   // Особистий ключ адміна живе в адресі конектора: ключі й гроші ним не міняються.
   for (const path of legacyRoutes()) {

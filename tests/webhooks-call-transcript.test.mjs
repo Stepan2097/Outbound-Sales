@@ -35,6 +35,7 @@ async function startServer({ savedState = null, env = {} } = {}) {
       STATE_FILE_PATH: statePath,
       AUTH_DEV_BYPASS: "1",
       WARMUP_SCHEDULER_DISABLED: "1",
+      NODE_OPTIONS: `--import=${new URL("./bench-routes.mjs", import.meta.url).href}`,
       ...env
     },
     stdio: ["ignore", "pipe", "ignore"]
@@ -55,12 +56,12 @@ async function startServer({ savedState = null, env = {} } = {}) {
   return {
     origin,
     token,
-    /** Налаштувати провайдера транскриптів і отримати робочий токен вебхука. */
+    /** Дати серверу робочий токен вебхука, як зі змінної середовища. */
     async configureTranscripts() {
-      const response = await fetch(`${origin}/api/integrations/transcripts/configure`, {
+      const response = await fetch(`${origin}/api/bench/transcript-key`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ provider: "aircall", apiToken: token, webhookUrl: `${origin}/api/webhooks/call-transcript` })
+        body: JSON.stringify({ apiToken: token })
       });
       assert.equal(response.status, 200);
       await response.json();

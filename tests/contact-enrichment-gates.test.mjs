@@ -34,6 +34,7 @@ async function startServer({ savedState = null, env = {} } = {}) {
       STATE_FILE_PATH: statePath,
       AUTH_DEV_BYPASS: "1",
       WARMUP_SCHEDULER_DISABLED: "1",
+      NODE_OPTIONS: `--import=${new URL("./bench-routes.mjs", import.meta.url).href}`,
       ...env
     },
     stdio: ["ignore", "pipe", "ignore"]
@@ -142,7 +143,7 @@ test("збагачення, зроблене хвилину тому, не шу�
 test("без налаштованого Apify застосунок каже, чого бракує, і не вигадує прямих контактів", async () => {
   const server = await startServer({ savedState: { version: 1, prospects: [researchedLead()], interactions: [] } });
   try {
-    const { status, payload } = await server.post("/api/prospects/enrich", { prospectId: "lead-enrich", force: true });
+    const { status, payload } = await server.post("/api/bench/enrich", { prospectId: "lead-enrich", force: true });
     assert.equal(status, 200);
     const discovery = payload.prospects.find((item) => item.id === "lead-enrich").contactDiscovery;
     // Статус і нотатка називають саме те, чого бракує — токена й акторів.

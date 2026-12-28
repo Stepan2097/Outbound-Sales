@@ -46,7 +46,7 @@ async function startServer({ savedState }) {
     cwd: new URL("..", import.meta.url),
     env: {
       ...process.env,
-      NODE_OPTIONS: `--import=${guardPath}`,
+      NODE_OPTIONS: `--import=${guardPath} --import=${new URL("./bench-routes.mjs", import.meta.url).href}`,
       GUARD_LOG: guardLog,
       PORT: "0",
       STATE_FILE_PATH: statePath,
@@ -69,7 +69,7 @@ async function startServer({ savedState }) {
   }
   return {
     async enrich(prospectId) {
-      const response = await fetch(`${origin}/api/prospects/enrich`, {
+      const response = await fetch(`${origin}/api/bench/enrich`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ prospectId })

@@ -58,7 +58,7 @@ const SAVED_ELSEWHERE_OR_NOTHING = {
 
 test("кожен маршрут, що змінює стан, зберігає його — або названий серед винятків із причиною", () => {
   const routes = mutatingRoutes();
-  assert.ok(routes.length > 50, `знайдено лише ${routes.length} маршрутів — парсер, схоже, зламався`);
+  assert.ok(routes.length > 30, `знайдено лише ${routes.length} маршрутів — парсер, схоже, зламався`);
 
   const unsaved = routes.filter((route) => !route.block.includes("writePersistentWorkspaceState("));
   const unexplained = unsaved.filter((route) => !(route.path in SAVED_ELSEWHERE_OR_NOTHING));

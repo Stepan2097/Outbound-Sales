@@ -202,7 +202,6 @@ test("пам'ятка про запис стану: помилка накопи�
   assert.equal(stateWriteAlert(), null);
 });
 
-const BUDGETS = { monthlyWorkspaceBudgetUsd: 100, dailyWorkspaceBudgetUsd: 10, perUserMonthlyBudgetUsd: 20, hardLimitEnabled: true, warningThresholdPercent: 60 };
 
 /** Запис ламається й для root (тести деплою йдуть у контейнері під root): на місці файла стану стоїть непорожня тека. */
 async function breakStateWrites(statePath) {
@@ -224,14 +223,14 @@ test("запис стану не вдався: /health показує помил
   let server;
   try {
     server = await boot(place.statePath, { AUTH_DEV_BYPASS: "1" });
-    assert.equal((await server.post("/api/budgets/update", BUDGETS)).status, 200);
+    assert.equal((await server.post("/api/writing-rules", { channel: "linkedin", text: "Правило 1" })).status, 200);
     const calm = await server.get("/health");
     assert.equal(calm.payload.status, "ok");
     assert.equal(calm.payload.stateWrite.ok, true);
     assert.equal((await server.post("/api/account/heartbeat", { tabId: "t" })).payload.systemAlerts, undefined);
 
     await breakStateWrites(place.statePath);
-    assert.equal((await server.post("/api/budgets/update", { ...BUDGETS, monthlyWorkspaceBudgetUsd: 200 })).status, 200);
+    assert.equal((await server.post("/api/writing-rules", { channel: "linkedin", text: "Правило 2" })).status, 200);
     for (const path of ["/health", "/api/health"]) {
       const broken = await server.get(path);
       assert.equal(broken.status, 200, `${path}: код лишається 200, інакше Docker зніме контейнер з проксі`);
@@ -251,12 +250,12 @@ test("запис стану не вдався: /health показує помил
     assert.match(server.stderr(), /Could not persist workspace memory/);
 
     await rm(place.statePath, { recursive: true, force: true });
-    assert.equal((await server.post("/api/budgets/update", { ...BUDGETS, monthlyWorkspaceBudgetUsd: 300 })).status, 200);
+    assert.equal((await server.post("/api/writing-rules", { channel: "linkedin", text: "Правило 3" })).status, 200);
     const healed = await server.get("/health");
     assert.equal(healed.payload.status, "ok");
     assert.equal(healed.payload.stateWrite.ok, true);
     assert.equal((await server.post("/api/account/heartbeat", { tabId: "t" })).payload.systemAlerts, undefined);
-    assert.equal((await readSavedState(place.statePath)).budgets.monthlyWorkspaceBudgetUsd, 300);
+    assert.equal((await readSavedState(place.statePath)).writingRules.linkedin.text, "Правило 3");
   } finally {
     await server?.stop();
     await place.cleanup();

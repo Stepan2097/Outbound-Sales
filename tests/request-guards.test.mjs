@@ -74,11 +74,8 @@ test("registrations from one address are capped with 429", async () => {
 });
 
 test("the call-transcript webhook checks its token and still lets the right one in", async () => {
-  // Налаштувати токен можна лише з сесією — тут локальний обхід входу.
-  const server = await startServer({ AUTH_DEV_BYPASS: "1" });
+  const server = await startServer({ TRANSCRIPT_WEBHOOK_TOKEN: "transcript-secret-123" });
   try {
-    const configured = await server.post("/api/integrations/transcripts/configure", { provider: "custom", apiToken: "transcript-secret-123" });
-    assert.equal(configured.status, 200);
     const call = { prospectId: "no-such-prospect", transcript: "x".repeat(60) };
     assert.equal((await server.post("/api/webhooks/call-transcript", call)).status, 401);
     assert.equal((await server.post("/api/webhooks/call-transcript", call, { "x-webhook-token": "transcript-secret-12" })).status, 401);

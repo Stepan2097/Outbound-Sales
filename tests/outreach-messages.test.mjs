@@ -7,6 +7,8 @@ import { join } from "node:path";
 import test from "node:test";
 import { listeningOrigin } from "./server-origin.mjs";
 
+const BENCH = new URL("./bench-routes.mjs", import.meta.url).href;
+
 // Адресу сервер дає ОС, тож вона відома лише після запуску; допоміжні функції
 // нижче читають її звідси.
 let origin = "";
@@ -113,6 +115,7 @@ test("the panel writes the three channels in the seller's language, even when pr
       STATE_FILE_PATH: join(directory, "state.json"),
       AUTH_DEV_BYPASS: "1",
       OPENROUTER_API_KEY: "test-key",
+      NODE_OPTIONS: `--import=${BENCH}`,
       OPENROUTER_BASE_URL: providerUrl,
       WARMUP_CRM_SUPABASE_URL: "",
       WARMUP_CRM_SERVICE_ROLE_KEY: "",
@@ -128,10 +131,10 @@ test("the panel writes the three channels in the seller's language, even when pr
     await waitForHealth();
     await waitForProvider();
 
-    const imported = await postJson("/api/prospects/import", { prospects: [RESEARCHED_LEAD] });
+    const imported = await postJson("/api/bench/import", { prospects: [RESEARCHED_LEAD] });
     const prospectId = imported.prospects.find((item) => item.name === "Marta Kovalenko").id;
 
-    const prepared = await postJson("/api/prospects/prepare", {
+    const prepared = await postJson("/api/bench/prepare", {
       prospectId,
       language: "uk",
       approachIndex: 1,
@@ -227,6 +230,7 @@ test("an account parked by a policy decision is not written for at all", async (
       STATE_FILE_PATH: join(directory, "state.json"),
       AUTH_DEV_BYPASS: "1",
       OPENROUTER_API_KEY: "test-key",
+      NODE_OPTIONS: `--import=${BENCH}`,
       OPENROUTER_BASE_URL: providerUrl,
       WARMUP_CRM_SUPABASE_URL: "",
       WARMUP_CRM_SERVICE_ROLE_KEY: "",
@@ -251,13 +255,13 @@ test("an account parked by a policy decision is not written for at all", async (
     await waitForHealth(parkedOrigin);
     await waitForProvider(parkedOrigin);
 
-    const imported = await post("/api/prospects/import", {
+    const imported = await post("/api/bench/import", {
       prospects: [{ ...RESEARCHED_LEAD, name: "Ihor Parked", policyDecision: { status: "parked" } }]
     });
     const prospectId = imported.prospects.find((item) => item.name === "Ihor Parked").id;
     const before = chatRequests.length;
 
-    const prepared = await post("/api/prospects/prepare", { prospectId, language: "uk", useIntelligenceAi: false });
+    const prepared = await post("/api/bench/prepare", { prospectId, language: "uk", useIntelligenceAi: false });
     assert.equal(chatRequests.length, before, "a parked account never reaches the model");
 
     const prospect = prepared.prospects.find((item) => item.id === prospectId);
@@ -292,6 +296,7 @@ test("a channel the model skips is left empty under a hold, not filled with the 
       STATE_FILE_PATH: join(directory, "state.json"),
       AUTH_DEV_BYPASS: "1",
       OPENROUTER_API_KEY: "test-key",
+      NODE_OPTIONS: `--import=${BENCH}`,
       OPENROUTER_BASE_URL: providerUrl,
       WARMUP_CRM_SUPABASE_URL: "",
       WARMUP_CRM_SERVICE_ROLE_KEY: "",
@@ -315,9 +320,9 @@ test("a channel the model skips is left empty under a hold, not filled with the 
   try {
     await waitForHealth(partialOrigin);
     await waitForProvider(partialOrigin);
-    const imported = await post("/api/prospects/import", { prospects: [RESEARCHED_LEAD] });
+    const imported = await post("/api/bench/import", { prospects: [RESEARCHED_LEAD] });
     const prospectId = imported.prospects.find((item) => item.name === "Marta Kovalenko").id;
-    const prepared = await post("/api/prospects/prepare", { prospectId, language: "uk", useIntelligenceAi: false });
+    const prepared = await post("/api/bench/prepare", { prospectId, language: "uk", useIntelligenceAi: false });
     const prospect = prepared.prospects.find((item) => item.id === prospectId);
 
     assert.deepEqual(prospect.outreach.messages.map((message) => message.channel), ["linkedin_invite"]);

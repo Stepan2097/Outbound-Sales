@@ -33,6 +33,7 @@ async function startServer({ savedState = null, env = {} } = {}) {
       STATE_FILE_PATH: statePath,
       AUTH_DEV_BYPASS: "1",
       WARMUP_SCHEDULER_DISABLED: "1",
+      NODE_OPTIONS: `--import=${new URL("./bench-routes.mjs", import.meta.url).href}`,
       ...env
     },
     stdio: ["ignore", "pipe", "ignore"]
@@ -96,14 +97,14 @@ test("бал ліда рахується з фактів: ті самі факт
     };
     const bare = { name: "Petro Lysyi", company: "Northwind Apps" };
 
-    const first = await server.post("/api/prospects/import", { prospects: [senior, bare] });
+    const first = await server.post("/api/bench/import", { prospects: [senior, bare] });
     assert.equal(first.status, 200);
     const afterFirst = await server.savedState();
     const seniorScore = savedProspect(afterFirst, "Maryna Holod").score;
     const bareScore = savedProspect(afterFirst, "Petro Lysyi").score;
 
     // Та сама людина, вставлена вдруге — те саме число, і не другий рядок.
-    await server.post("/api/prospects/import", { prospects: [senior] });
+    await server.post("/api/bench/import", { prospects: [senior] });
     const afterSecond = await server.savedState();
     const sameNames = afterSecond.prospects.filter((item) => item.name === "Maryna Holod");
     assert.equal(sameNames.length, 1);
@@ -123,7 +124,7 @@ test("бал ліда рахується з фактів: ті самі факт
 test("бал, що прийшов разом із лідом, не перераховується", async () => {
   const server = await startServer({});
   try {
-    await server.post("/api/prospects/import", {
+    await server.post("/api/bench/import", {
       prospects: [{ name: "Olena Kravets", company: "Dovzhenko Games", title: "Head of Growth", score: 41 }]
     });
     // 41 — це чужа оцінка (CRM або людина). Переписати її своєю рубрикою

@@ -11,6 +11,7 @@ import { listeningOrigin } from "./server-origin.mjs";
 
 const { emptySpend, neverStop, normalizeEnrichSettings, normalizeSpend, reserveSpend, spendView } = await import("../triage/lead-spend.mjs");
 const STUB = new URL("./stub-network.mjs", import.meta.url).href;
+const BENCH = new URL("./bench-routes.mjs", import.meta.url).href;
 const today = () => new Date().toISOString().slice(0, 10);
 const checked = new Date().toISOString();
 
@@ -30,7 +31,7 @@ async function withServer({ limits, leadSpend, env = {}, leads = 10 }, run) {
   const child = spawn(process.execPath, ["server.mjs"], {
     cwd: new URL("..", import.meta.url),
     env: {
-      ...process.env, NODE_OPTIONS: `--import=${STUB}`, STUB_NETWORK_LOG: logPath, STUB_DELAY_MS: "300", PORT: "0", STATE_FILE_PATH: statePath, AUTH_DEV_BYPASS: "1", WARMUP_SCHEDULER_DISABLED: "1",
+      ...process.env, NODE_OPTIONS: `--import=${STUB} --import=${BENCH}`, STUB_NETWORK_LOG: logPath, STUB_DELAY_MS: "300", PORT: "0", STATE_FILE_PATH: statePath, AUTH_DEV_BYPASS: "1", WARMUP_SCHEDULER_DISABLED: "1",
       ANTHROPIC_API_KEY: "", OPENROUTER_API_KEY: "", APIFY_API_TOKEN: "", WARMUP_CRM_SUPABASE_URL: "http://127.0.0.1:9", WARMUP_CRM_SERVICE_ROLE_KEY: "test-key", STUB_OPENROUTER_JSON: JSON.stringify({ summary: "Stub", account_summary: "Stub", fit_score: 70 }), ...env
     },
     stdio: ["ignore", "pipe", "ignore"]
@@ -53,7 +54,7 @@ async function withServer({ limits, leadSpend, env = {}, leads = 10 }, run) {
 }
 
 const APIFY = { APIFY_API_TOKEN: "test-token", APIFY_PERSON_ENRICHMENT_ACTOR_ID: "test/person", APIFY_MAX_ACTORS_PER_LEAD: "1", APIFY_CONTACT_MAX_CHARGE_USD: "0.36", APIFY_MAX_CHARGE_USD: "0.36", STUB_APIFY_RUN_USD: "0.36" };
-const enrichAll = (call, count = 10) => Promise.all(Array.from({ length: count }, (_, n) => call("/api/prospects/enrich", { prospectId: `lead-${n}`, force: true })));
+const enrichAll = (call, count = 10) => Promise.all(Array.from({ length: count }, (_, n) => call("/api/bench/enrich", { prospectId: `lead-${n}`, force: true })));
 
 test("Apify: ліміт $1, десять одночасних збагачень по $0.36: не більше $1, решта з причиною", async () => {
   await withServer({ limits: { apifyUsdPerDay: 1 }, env: APIFY }, async ({ call, started, view }) => {
@@ -72,7 +73,7 @@ test("Apify: ліміт $1, десять одночасних збагачень
 
 test("AI: ліміт $1, шістнадцять одночасних аналізів по $0.08: не більше $1, решта з причиною", async () => {
   await withServer({ limits: { aiUsdPerDay: 1 }, leads: 16, env: { ANTHROPIC_API_KEY: "test", ANTHROPIC_ENRICH_MODEL: "claude-opus-5-5", STUB_ANTHROPIC_OUTPUT_TOKENS: "4000" } }, async ({ call, started, view }) => {
-    await Promise.all(Array.from({ length: 16 }, (_, n) => call("/api/prospects/intelligence/analyze", { prospectId: `lead-${n}`, force: true })));
+    await Promise.all(Array.from({ length: 16 }, (_, n) => call("/api/bench/analyze", { prospectId: `lead-${n}`, force: true })));
     const spent = (await started("anthropic messages")) * ((120 * 4 + 4000 * 20) / 1e6);
     console.log(`# AI: ліміт $1.00, витрачено $${spent.toFixed(4)}`);
     assert.ok(spent > 0 && spent <= 1, `витрачено $${spent.toFixed(4)}`);
@@ -82,7 +83,7 @@ test("AI: ліміт $1, шістнадцять одночасних аналі�
 
 test("дешевші за стелю виклики повертають різницю: по черзі проходять усі десять", async () => {
   await withServer({ limits: { apifyUsdPerDay: 1 }, env: { ...APIFY, STUB_APIFY_RUN_USD: "0.02", STUB_DELAY_MS: "0" } }, async ({ call, started, view }) => {
-    for (let n = 0; n < 10; n += 1) await call("/api/prospects/enrich", { prospectId: `lead-${n}`, force: true });
+    for (let n = 0; n < 10; n += 1) await call("/api/bench/enrich", { prospectId: `lead-${n}`, force: true });
     const runs = await started("apify ");
     assert.ok(runs >= 10, `пройшло ${runs}`);
     assert.equal((await view()).stopped.length, 0);
@@ -91,7 +92,7 @@ test("дешевші за стелю виклики повертають різ�
 
 test("виклики з відмовою постачальника не з'їдають день", async () => {
   await withServer({ limits: { aiUsdPerDay: 0.1 }, env: { ANTHROPIC_API_KEY: "test", STUB_ANTHROPIC_STATUS: "500", STUB_DELAY_MS: "0" } }, async ({ call, started, view }) => {
-    for (let n = 0; n < 10; n += 1) await call("/api/prospects/intelligence/analyze", { prospectId: `lead-${n}`, force: true });
+    for (let n = 0; n < 10; n += 1) await call("/api/bench/analyze", { prospectId: `lead-${n}`, force: true });
     assert.ok(await started("anthropic messages") >= 10);
     const seen = await view();
     assert.equal(seen.today.ai, 0);
@@ -111,7 +112,7 @@ test("запуск скінчився, а ціна ще нуль: гроші л�
   await withServer({ limits: { apifyUsdPerDay: 0.5 }, leads: 2, env: { ...APIFY, STUB_APIFY_RUN_USD: "0", STUB_DELAY_MS: "0" } }, async ({ call, started, view }) => {
     await enrichAll(call, 1);
     const before = await started("apify ");
-    await call("/api/prospects/enrich", { prospectId: "lead-1", force: true });
+    await call("/api/bench/enrich", { prospectId: "lead-1", force: true });
     assert.equal(await started("apify "), before);
     assert.match((await view()).stopped[0].reason, /тримають виклики/);
   });

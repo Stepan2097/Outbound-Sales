@@ -22,7 +22,7 @@ async function boot(t, saved) {
   const directory = await mkdtemp(join(tmpdir(), "outbound-public-state-"));
   const statePath = join(directory, "state.json");
   await writeFile(statePath, JSON.stringify({ version: 1, ...saved }));
-  const child = spawn(process.execPath, ["--import", new URL("./stub-network.mjs", import.meta.url).pathname, "server.mjs"], {
+  const child = spawn(process.execPath, ["--import", new URL("./stub-network.mjs", import.meta.url).pathname, "--import", new URL("./bench-routes.mjs", import.meta.url).href, "server.mjs"], {
     cwd: new URL("..", import.meta.url),
     env: {
       ...process.env, PORT: "0", STATE_FILE_PATH: statePath, AUTH_DEV_BYPASS: "1", WARMUP_SCHEDULER_DISABLED: "1",
@@ -72,8 +72,8 @@ test("public state groups each lead's history newest first without reordering th
   const otherEngagement = lead(first, "lead-b").analysis.scoreInputs.engagement;
   assert.ok(otherEngagement > 0, "The researched lead must exercise analysis, not the pending-research placeholder");
 
-  const changed = await server.request("/api/prospects/interaction", {
-    prospectId: "lead-a", type: "linkedin_reply", channel: "linkedin", outcome: "replied", note: "Fresh reply", syncCrm: false
+  const changed = await server.request("/api/bench/interaction", {
+    prospectId: "lead-a", type: "linkedin_reply", channel: "linkedin", outcome: "replied", note: "Fresh reply"
   });
   const made = changed.interactions[0];
   assert.equal(made.note, "Fresh reply");

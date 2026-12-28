@@ -1,19 +1,22 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { listeningOrigin } from "./server-origin.mjs";
+
+const BENCH = new URL("./bench-routes.mjs", import.meta.url).href;
 
 // Адресу сервер дає ОС, тож вона відома лише після запуску.
 let origin = "";
 
 test("AdAction analysis persists a complete source-locked A-M strategy", async () => {
   const directory = await mkdtemp(join(tmpdir(), "outbound-strategy-test-"));
+  await writeFile(join(directory, "state.json"), JSON.stringify({ version: 1, selectedProductId: "adaction-value-exchange-ua" }));
   const child = spawn(process.execPath, ["server.mjs"], {
     cwd: new URL("..", import.meta.url),
-    env: { ...process.env, PORT: "0", STATE_FILE_PATH: join(directory, "state.json"), AUTH_DEV_BYPASS: "1" },
+    env: { ...process.env, PORT: "0", STATE_FILE_PATH: join(directory, "state.json"), AUTH_DEV_BYPASS: "1", NODE_OPTIONS: `--import=${BENCH}` },
     stdio: ["ignore", "pipe", "ignore"]
   });
   const exitPromise = new Promise((resolve) => child.once("exit", resolve));
@@ -21,8 +24,7 @@ test("AdAction analysis persists a complete source-locked A-M strategy", async (
 
   try {
     await waitForHealth();
-    await post("/api/products/select", { productId: "adaction-value-exchange-ua" });
-    const state = await post("/api/prospects/intelligence/analyze", { prospectId: "seed-maya-chen", useAi: false, force: true });
+    const state = await post("/api/bench/analyze", { prospectId: "seed-maya-chen", useAi: false, force: true });
     const prospect = state.prospects.find((item) => item.id === "seed-maya-chen");
     const strategy = prospect.leadIntelligence.prospecting_strategy;
 
@@ -51,33 +53,32 @@ test("AdAction analysis persists a complete source-locked A-M strategy", async (
     }
 
     const publishedAt = new Date(Date.now() - 12 * 86_400_000).toISOString();
-    await post("/api/prospects/import", {
-      prospects: [{
-        id: "test-policy-sensitive-account",
-        name: "Fardeen Ghulam",
-        title: "SVP Growth",
-        company: "Budge Studios",
-        notes: "Children and family app publisher. App: Bluey: Let's Play. Public privacy policy says no IDFA or GAID for advertising and contextual advertising only.",
-        linkedin: "https://www.linkedin.com/in/fardeen-ghulam/",
-        appPortfolio: {
-          apps: [{ title: "Bluey: Let's Play", os: "iOS and Android", geo: "Global", monetization: "Subscription", evidenceSourceIds: ["src-app-bluey"] }],
-          evidence: [{ source_id: "src-app-bluey", url: "https://example.com/bluey", title: "Bluey public store listing", publisher: "Public app store", source_type: "app_store", evidence_excerpt: "Children and family subscription app", quality: "high", claim_type: "fact" }]
-        },
-        publicAccountSignals: {
-          checkedAt: new Date().toISOString(),
-          results: [{ source_id: "signal-budge-update", title: "Bluey app update", url: "https://example.com/bluey-update", publisher: "Public publisher", snippet: "Bluey received a significant product update.", signal_type: "product_or_title", published_at: publishedAt, retrieved_at: new Date().toISOString(), confidence: 74, claim_type: "public_source_claim" }]
-        }
-      }]
-    });
-    let policyState = await post("/api/prospects/intelligence/analyze", { prospectId: "test-policy-sensitive-account", useAi: false, force: true });
+    const sensitive = {
+      id: "test-policy-sensitive-account",
+      name: "Fardeen Ghulam",
+      title: "SVP Growth",
+      company: "Budge Studios",
+      notes: "Children and family app publisher. App: Bluey: Let's Play. Public privacy policy says no IDFA or GAID for advertising and contextual advertising only.",
+      linkedin: "https://www.linkedin.com/in/fardeen-ghulam/",
+      appPortfolio: {
+        apps: [{ title: "Bluey: Let's Play", os: "iOS and Android", geo: "Global", monetization: "Subscription", evidenceSourceIds: ["src-app-bluey"] }],
+        evidence: [{ source_id: "src-app-bluey", url: "https://example.com/bluey", title: "Bluey public store listing", publisher: "Public app store", source_type: "app_store", evidence_excerpt: "Children and family subscription app", quality: "high", claim_type: "fact" }]
+      },
+      publicAccountSignals: {
+        checkedAt: new Date().toISOString(),
+        results: [{ source_id: "signal-budge-update", title: "Bluey app update", url: "https://example.com/bluey-update", publisher: "Public publisher", snippet: "Bluey received a significant product update.", signal_type: "product_or_title", published_at: publishedAt, retrieved_at: new Date().toISOString(), confidence: 74, claim_type: "public_source_claim" }]
+      }
+    };
+    await post("/api/bench/import", { prospects: [sensitive] });
+    let policyState = await post("/api/bench/analyze", { prospectId: "test-policy-sensitive-account", useAi: false, force: true });
     let policyProspect = policyState.prospects.find((item) => item.id === "test-policy-sensitive-account");
     assert.equal(policyProspect.leadIntelligence.prospecting_strategy.internal_readiness_gate.status, "conditional_internal_review");
     assert.equal(policyProspect.leadIntelligence.prospecting_strategy.internal_readiness_gate.outreach_allowed, false);
     assert.ok(policyProspect.leadIntelligence.research_gaps.some((gap) => /internal policy, supply/i.test(gap.missing_field)));
     assert.ok(policyProspect.leadIntelligence.prospecting_strategy.recent_signals.some((signal) => signal.source_ids.includes("signal-budge-update")));
 
-    await post("/api/prospects/policy-decision", { prospectId: "test-policy-sensitive-account", status: "approved_conditions", note: "Test-only approval." });
-    policyState = await post("/api/prospects/intelligence/analyze", { prospectId: "test-policy-sensitive-account", useAi: false, force: true });
+    await post("/api/bench/import", { prospects: [{ ...sensitive, policyDecision: { status: "approved_conditions", note: "Test-only approval.", at: new Date().toISOString(), by: "test" } }] });
+    policyState = await post("/api/bench/analyze", { prospectId: "test-policy-sensitive-account", useAi: false, force: true });
     policyProspect = policyState.prospects.find((item) => item.id === "test-policy-sensitive-account");
     assert.equal(policyProspect.leadIntelligence.prospecting_strategy.internal_readiness_gate.status, "approved_with_conditions");
     assert.equal(policyProspect.leadIntelligence.prospecting_strategy.internal_readiness_gate.outreach_allowed, true);

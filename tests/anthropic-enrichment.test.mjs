@@ -19,6 +19,7 @@ import { listeningOrigin } from "./server-origin.mjs";
 //   • Anthropic відповів помилкою, а OpenRouter є — лід однаково збагачується.
 
 const STUB = fileURLToPath(new URL("./stub-network.mjs", import.meta.url));
+const BENCH = new URL("./bench-routes.mjs", import.meta.url).href;
 
 const LEAD = {
   id: "lead-claude",
@@ -42,7 +43,7 @@ async function startServer(env = {}) {
     cwd: new URL("..", import.meta.url),
     env: {
       ...process.env,
-      NODE_OPTIONS: `--import=${STUB}`,
+      NODE_OPTIONS: `--import=${STUB} --import=${BENCH}`,
       STUB_NETWORK_LOG: logPath,
       STUB_OPENROUTER_JSON: MODEL_JSON,
       OPENROUTER_BASE_URL: "http://stub.invalid/v1",
@@ -94,7 +95,7 @@ async function startServer(env = {}) {
 }
 
 async function analyze(server) {
-  const result = await server.post("/api/prospects/intelligence/analyze", { prospectId: LEAD.id, force: true });
+  const result = await server.post("/api/bench/analyze", { prospectId: LEAD.id, force: true });
   assert.equal(result.status, 200, JSON.stringify(result.payload).slice(0, 300));
   return result;
 }

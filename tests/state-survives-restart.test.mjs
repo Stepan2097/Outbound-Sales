@@ -78,14 +78,16 @@ async function restarted(space, change, { env } = {}) {
   return boot({ statePath: space.statePath, env });
 }
 
+/** Зберегти стан, нічого не міняючи в тому, що перевіряється: так робить будь-яка дія людини. */
+const saveSomething = async (server) => assert.equal((await server.post("/api/writing-rules", { channel: "linkedin", text: "Коротко" })).status, 200);
+
 test("бюджети й жорсткий ліміт витрат переживають рестарт", async () => {
-  const space = await workspace();
   const changed = { monthlyWorkspaceBudgetUsd: 123, dailyWorkspaceBudgetUsd: 11, perUserMonthlyBudgetUsd: 22, hardLimitEnabled: false, warningThresholdPercent: 55 };
+  const space = await workspace({ version: 1, prospects: [], interactions: [], budgets: changed });
   let second;
   try {
     second = await restarted(space, async (server) => {
-      assert.equal((await server.post("/api/budgets/update", changed)).status, 200);
-      // Файл читається одразу після відповіді: саме з нього сервер підніметься.
+      await saveSomething(server);
       assert.deepEqual((await space.file()).budgets, changed, "бюджети не дійшли до файлу стану");
     });
     // Типово жорсткий ліміт увімкнений, тож «вимкнено» — саме те, що не мусить повернутись у «увімкнено» мовчки.
@@ -97,13 +99,11 @@ test("бюджети й жорсткий ліміт витрат пережив�
 });
 
 test("ручний перемикач моделі переживає рестарт", async () => {
-  const space = await workspace();
+  const space = await workspace({ version: 1, prospects: [], interactions: [], modelToggles: { "mock/premium": false } });
   let second;
   try {
     second = await restarted(space, async (server) => {
-      const before = (await server.state()).models.find((model) => model.id === "mock/premium");
-      assert.equal(before.enabled, true, "припущення тесту: модель типово ввімкнена");
-      assert.equal((await server.post("/api/models/toggle", { modelId: "mock/premium", enabled: false })).status, 200);
+      await saveSomething(server);
       assert.deepEqual((await space.file()).modelToggles, { "mock/premium": false });
     });
     const models = (await second.state()).models;
@@ -116,12 +116,12 @@ test("ручний перемикач моделі переживає реста
 });
 
 test("маршрутизація задачі — модель, ліміт витрат, приватність — переживає рестарт", async () => {
-  const space = await workspace();
   const change = { taskType: "COLD_EMAIL", primaryModel: "mock/premium", fallbackModels: ["mock/balanced"], qualityTier: "premium", maxCostUsd: 0.5, maxLatencyMs: 9000, privacyLevel: "zero_retention" };
+  const space = await workspace({ version: 1, prospects: [], interactions: [], taskRouting: [change] });
   let second;
   try {
     second = await restarted(space, async (server) => {
-      assert.equal((await server.post("/api/tasks/update", change)).status, 200);
+      await saveSomething(server);
       assert.ok((await space.file()).taskRouting.some((record) => record.taskType === "COLD_EMAIL" && record.maxCostUsd === 0.5), "маршрутизація не дійшла до файлу");
     });
     const task = (await second.state()).tasks.find((item) => item.taskType === "COLD_EMAIL");
@@ -154,15 +154,12 @@ test("вибір моделей аналізу й письма пережива�
 
 test("слід дій AI-оператора переживає рестарт", async () => {
   const lead = { id: "lead-trail", name: "Daria Lysenko", company: "Portside Games", title: "Head of UA", status: "new" };
-  const space = await workspace({ version: 1, prospects: [lead], interactions: [] });
+  const space = await workspace({ version: 1, prospects: [lead], interactions: [], aiActions: [{ id: "a1", at: "2026-12-01T10:00:00.000Z", type: "enrich", status: "done", summary: "Збагачено Portside Games" }] });
   let second;
   try {
-    let summary;
+    const summary = "Збагачено Portside Games";
     second = await restarted(space, async (server) => {
-      const { status, payload } = await server.post("/api/assistant/task", { instruction: "mark all leads as follow up due", scope: "all" });
-      assert.equal(status, 200);
-      summary = payload.aiActions[0].summary;
-      assert.ok(summary, "припущення тесту: дія має підсумок");
+      await saveSomething(server);
       assert.ok(((await space.file()).aiActions || []).length >= 1, "слід дії не дійшов до файлу стану");
     });
     const trail = (await second.state()).aiActions;
@@ -175,15 +172,12 @@ test("слід дій AI-оператора переживає рестарт", 
 });
 
 test("ICP: сід-ліди, профіль із них і відомості про останній платний пошук переживають рестарт", async () => {
-  const space = await workspace();
+  const seed = { id: "lead-seed", name: "Ivan Teslenko", company: "Harbor Interactive", title: "Head of User Acquisition", location: "Warsaw, Poland", status: "new", isIcpSeed: true };
+  const space = await workspace({ version: 1, prospects: [seed], interactions: [], icp: { seedLeadIds: ["lead-seed"], lookalikeSearch: { status: "ready", totalResults: 777 } } });
   let second;
   try {
     second = await restarted(space, async (server) => {
-      const seeded = await server.post("/api/icp/seeds/import", {
-        prospects: [{ name: "Ivan Teslenko", company: "Harbor Interactive", title: "Head of User Acquisition", location: "Warsaw, Poland" }]
-      });
-      assert.equal(seeded.status, 200);
-      assert.equal((await server.post("/api/icp/lookalike-json", { totalResults: 777 })).status, 200);
+      await saveSomething(server);
       const saved = await space.file();
       assert.equal(saved.icp.seedLeadIds.length, 1, "сід-лід не дійшов до файлу");
       assert.equal(saved.icp.lookalikeSearch.totalResults, 777, "параметри пошуку не дійшли до файлу");
