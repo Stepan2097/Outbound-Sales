@@ -173,61 +173,74 @@ const MESSAGE = /^(message|повідомлення|написати|сообщ�
 const MESSAGE_LONG = /^(message|надіслати повідомлення|написати|отправить сообщение|написать)\s+.+/i;
 
 /**
- * Mark the close button of one conversation window left open over the page.
+ * Whose conversation windows are open over the page; and mark the close button
+ * of the first one that is not this person's.
  *
- * Runs in the page. LinkedIn reopens the windows of the last visit by itself
- * (28.12.2026: the window of the person written to an hour earlier stood beside
- * the new one, two fields, and the first message was refused). Only a window
- * that holds a message field counts, and only its own header's close button: the
- * field's nearest ancestor with exactly one such button and no other field.
+ * Runs in the page. LinkedIn reopens the windows of the last visit by itself,
+ * and late: on 28.12.2026 the window of the person written to an hour earlier
+ * was not there before «Message» was pressed and stood beside the new one after.
+ * Had it come alone, one field would have been found, in somebody else's
+ * conversation. So a window is told by the name on it (header, recipient, card;
+ * never the messages), and one without a readable header is nobody's.
+ * `names` is a list of token lists: any of them, whole, is this person.
  */
-export function markLeftoverClose() {
+export function inspectWindows(names = []) {
   const roots = [document];
   for (let at = 0; at < roots.length; at += 1) {
     for (const el of roots[at].querySelectorAll('*')) if (el.shadowRoot) roots.push(el.shadowRoot);
   }
   for (const root of roots) for (const old of root.querySelectorAll('[data-outbound-close]')) old.removeAttribute('data-outbound-close');
   const FIELD = '[contenteditable="true"][role="textbox"]';
-  const label = (button) => (button.getAttribute('aria-label') || button.textContent || '').replace(/\s+/g, ' ').trim();
+  const HEADER = 'header, [class*="bubble-header"]';
+  const MESSAGES = '[class*="message-list__event"], [class*="event-listitem"], [class*="message-list-content"] > li, form';
   const CLOSE = /^(close (your )?(draft )?(conversation|message)|закрити (вашу |свою )?(чернетку |розмову|бесіду|повідомлення))/i;
-  const seen = [];
+  const label = (button) => (button.getAttribute('aria-label') || button.textContent || '').replace(/\s+/g, ' ').trim();
+  const words = (box) => {
+    const found = [];
+    const walker = document.createTreeWalker(box, NodeFilter.SHOW_TEXT);
+    while (walker.nextNode()) if (!walker.currentNode.parentElement?.closest(MESSAGES)) found.push(walker.currentNode.data);
+    return new Set(found.join(' ').normalize('NFKD').replace(/\p{M}+/gu, '').toLowerCase().split(/[^\p{L}\p{N}]+/u));
+  };
+  const out = { fields: 0, ours: 0, others: 0, marked: false, seen: [] };
   for (const root of roots) {
     for (const field of root.querySelectorAll(FIELD)) {
       if (!field.closest('form')) continue;
-      for (let box = field.parentElement; box && box !== document.body; box = box.parentElement) {
-        if (box.querySelectorAll(FIELD).length > 1) break;
-        const buttons = [...box.querySelectorAll('button')];
-        const close = buttons.filter((button) => CLOSE.test(label(button))
-          || button.querySelector('[data-test-icon^="close"]') && button.closest('header, [class*="bubble-header"]'));
-        if (close.length === 1) { close[0].setAttribute('data-outbound-close', '1'); return { marked: true, seen }; }
-        if (close.length > 1) break;
-        // What the header offers, without names: the next fix is made from this.
-        if (box.querySelector('header, [class*="bubble-header"]')) {
-          seen.push(...buttons.slice(0, 6).map((button) => label(button).split(' ').slice(0, 3).join(' ')));
-          break;
-        }
-      }
+      out.fields += 1;
+      let box = field.parentElement;
+      while (box && !box.querySelector(HEADER)) box = box.parentElement;
+      if (!box || box === document.body || box.querySelectorAll(FIELD).length > 1) { out.others += 1; continue; }
+      const on = words(box);
+      if (names.some((tokens) => tokens.length && tokens.every((token) => on.has(token)))) { out.ours += 1; continue; }
+      out.others += 1;
+      const buttons = [...box.querySelectorAll('button')].filter((button) => button.closest(HEADER));
+      const close = buttons.filter((button) => CLOSE.test(label(button)) || button.querySelector('[data-test-icon^="close"]'));
+      if (close.length === 1 && !out.marked) { close[0].setAttribute('data-outbound-close', '1'); out.marked = true; }
+      // What the header offers, cut short: the next fix is made from this.
+      if (close.length !== 1) out.seen.push(...buttons.slice(0, 6).map((button) => label(button).split(' ').slice(0, 3).join(' ')));
     }
   }
-  return { marked: false, seen };
+  return out;
 }
 
-/** Close the windows LinkedIn reopened, one by one, as a person would. Never throws a visit away: what stays open is refused later. */
-async function closeLeftovers(page, { countFields, guard, pace, log }) {
-  let left = await countFields();
-  for (let i = 0; left > 0 && i < 5; i += 1) {
-    const { marked, seen } = await page.evaluate(markLeftoverClose);
-    if (!marked) { log(`  вікно попередньої розмови відкрите, а кнопки «Закрити» не знайшов: ${JSON.stringify(seen)}`); return; }
+/** Close everybody else's window, one by one, as a person would, and say what is left. What stays open is refused by the caller. */
+async function closeOthers(page, names, { guard, pace, log }) {
+  let now = await page.evaluate(inspectWindows, names);
+  for (let i = 0; now.others > 0 && i < 5; i += 1) {
+    if (!now.marked) { log(`  відкрите чуже вікно розмови, а кнопки «Закрити» не знайшов: ${JSON.stringify(now.seen)}`); break; }
+    const before = now.others;
     await guard();
     await pressOn(page, await page.$('[data-outbound-close]'), pace);
     const until = Date.now() + Math.max(1000, 5000 * pace);
-    let now = left;
-    while (now >= left && Date.now() < until) { await sleep(Math.max(50, 300 * pace)); now = await countFields(); }
-    if (now >= left) { log('  вікно попередньої розмови не закрилось'); return; }
-    log('  закрив вікно попередньої розмови');
-    left = now;
+    while (now.others >= before && Date.now() < until) {
+      await sleep(Math.max(50, 300 * pace));
+      now = await page.evaluate(inspectWindows, names);
+    }
+    if (now.others >= before) { log('  чуже вікно розмови не закрилось'); break; }
+    log('  закрив чуже вікно розмови');
     await sleep(rand(500, 1200) * pace);
+    now = await page.evaluate(inspectWindows, names);
   }
+  return now;
 }
 
 /**
@@ -276,30 +289,20 @@ async function openFromProfile(page, reply, { origin, guard, pace, shot = async 
 
   await sleep(rand(600, 1500) * pace);
   await guard();
-  // Counted before the press: a conversation already open over the page has a
-  // field of its own, and "a field is there" would then be true at once — about
-  // somebody else. What is waited for is a new one; and when that leaves two on
-  // the page, `markComposer` refuses to choose.
-  // Shadow roots included: the window opened over a profile keeps its field in
-  // one (15.10.2026), and a count of the document alone stays at zero.
-  const countFields = () => page.evaluate(() => {
-    const roots = [document];
-    let count = 0;
-    for (let at = 0; at < roots.length; at += 1) {
-      count += roots[at].querySelectorAll('[contenteditable="true"][role="textbox"]').length;
-      for (const el of roots[at].querySelectorAll('*')) if (el.shadowRoot) roots.push(el.shadowRoot);
-    }
-    return count;
-  });
-  await closeLeftovers(page, { countFields, guard, pace, log });
-  const fieldsBefore = await countFields();
+  // The windows LinkedIn reopened from the last visit come a few seconds after
+  // the page. Those already here are closed first: one can lie over the button.
+  const heading = await card.locator('h1, h2').first().innerText({ timeout: 2000 }).catch(() => '');
+  const names = [nameTokens(reply.name || ''), nameTokens(heading)].filter((list) => list.length);
+  await sleep(rand(2500, 4500) * pace);
+  await closeOthers(page, [], { guard, pace, log });
   await pressOn(page, control, pace);
-  // The conversation opens over the page a moment later, not at once.
+  // The conversation opens over the page a moment later, not at once — and what
+  // is waited for is this person's own window, not just a new field.
   const deadline = Date.now() + Math.max(2000, 12_000 * pace);
   let opened = false;
   while (!opened && Date.now() < deadline) {
     await sleep(Math.max(50, 500 * pace));
-    opened = await countFields() > fieldsBefore;
+    opened = (await page.evaluate(inspectWindows, names)).ours > 0;
   }
   await guard();
   if (!opened) {
@@ -322,7 +325,8 @@ async function openFromProfile(page, reply, { origin, guard, pace, shot = async 
     await shot(page, 'first-message-not-open').catch(() => {});
     return { fail: 'натиснув «Повідомлення», але розмова не відкрилась' };
   }
-  return { harvest: await page.evaluate(harvestThread, 'overlay').catch(() => ({ items: [] })) };
+  await closeOthers(page, names, { guard, pace, log });
+  return { names, harvest: await page.evaluate(harvestThread, 'overlay').catch(() => ({ items: [] })) };
 }
 
 /** How many times these words stand in the conversation as it is drawn. */
@@ -389,12 +393,14 @@ export async function sendReplies(page, {
 
     try {
       let harvestBefore;
+      let names = [];
       if (first) {
         // The first message to somebody who accepted: there is no conversation
         // yet to open by its address, so it is opened from their profile.
         const opened = await openFromProfile(page, { ...prepared.reply, name: prepared.reply.name ?? item.name }, { origin, guard, pace, shot, log });
         if (opened.fail) { await fail(item, opened.fail); continue; }
         harvestBefore = opened.harvest;
+        names = opened.names;
       } else {
         await page.goto(`${origin}/messaging/thread/${encodeURIComponent(threadKey)}/`,
           { waitUntil: 'domcontentloaded', timeout: 45_000 });
@@ -415,7 +421,13 @@ export async function sendReplies(page, {
 
       await sleep(rand(2500, 6000) * pace);   // reading what they wrote
       const scope = first ? 'overlay' : 'document';
+      // A window may have come while the page was being read.
+      if (first) await closeOthers(page, names, { guard, pace, log });
       const marked = await page.evaluate(markComposer, scope);
+      if (first && marked.ok) {
+        const windows = await page.evaluate(inspectWindows, names);
+        if (windows.ours !== 1 || windows.others) { await fail(item, 'відкрите вікно розмови не цієї людини, нічого не набирав'); continue; }
+      }
       if (!marked.ok) {
         await fail(item, marked.count > 1
           ? `на сторінці ${marked.count} полів для повідомлення — не знаю, у яке писати`

@@ -16,6 +16,9 @@
        leftover  LinkedIn reopened the last visit's window, in the shadow root,
                  with a close button that works
        stuck     the same window, but its close button does nothing
+       late      the leftover window comes only after Message is pressed, before
+                 this person's own
+       alone     the leftover window comes after the press, this person's never does
        dead      the Message button opens nothing -->
 <title>Person One | LinkedIn</title>
 <style>
@@ -80,25 +83,28 @@
   // 'shadow': the window as LinkedIn draws it since 15.10.2026 — inside an open
   // shadow root (#interop-outlet), out of reach of a query on the document.
   let overlayHost = document.getElementById('overlay-root');
-  if (['shadow', 'leftover', 'stuck'].includes(MODE)) {
+  if (['shadow', 'leftover', 'stuck', 'late', 'alone'].includes(MODE)) {
     const inner = document.createElement('div');
     overlayHost.attachShadow({ mode: 'open' }).appendChild(inner);
     overlayHost = inner;
   }
-  if (MODE === 'leftover' || MODE === 'stuck') {
+  const leftover = () => {
     overlayHost.insertAdjacentHTML('beforeend', bubble('someone-else'));
     const old = overlayHost.querySelector('.msg-overlay-conversation-bubble');
-    ours(old.querySelector('ul'), 'Hi Person, thanks for connecting!');
+    ours(old.querySelector('ul'), MODE === 'alone' ? 'Hi Someone!' : 'Hi Person, thanks for connecting!');
     old.querySelector('header').insertAdjacentHTML('beforeend', '<button>Options</button><button><span>Close your conversation with Someone Else</span></button>');
     old.querySelector('header button:last-child').addEventListener('click', () => {
       window.__closed = (window.__closed || 0) + 1;
-      if (MODE === 'leftover') setTimeout(() => old.remove(), 100);
+      if (MODE !== 'stuck') setTimeout(() => old.remove(), 100);
     });
-  }
+  };
+  if (MODE === 'leftover' || MODE === 'stuck') leftover();
   if (MODE === 'two') overlayHost.insertAdjacentHTML('beforeend', bubble('someone-else'));
 
   document.getElementById('message')?.addEventListener('click', () => {
     if (MODE === 'dead') return;
+    if (MODE === 'late' || MODE === 'alone') setTimeout(leftover, 150);
+    if (MODE === 'alone') return;
     setTimeout(() => {
       overlayHost.insertAdjacentHTML('beforeend', bubble('person-one'));
       const all = overlayHost.querySelectorAll('.msg-overlay-conversation-bubble');

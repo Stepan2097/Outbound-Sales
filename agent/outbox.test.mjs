@@ -441,6 +441,31 @@ describe('the first message, from the profile', () => {
     assert.deepEqual(seen, { closed: 1, sends: 1, who: ['person-one'] });
   });
 
+  test('вікно минулої розмови з’являється вже після «Повідомлення» (28.12, друга спроба): закриває його й пише цій людині', async (t) => {
+    if (!page) return t.skip('Chrome не знайдено');
+    mode = 'late'; lastOurs = '';
+    const portal = firstPortal();
+    const result = await sendFirst(portal);
+    assert.equal(result.sent, 1, JSON.stringify(result.notes));
+    const seen = await page.evaluate(() => ({ closed: window.__closed, sends: window.__sends,
+      who: [...document.getElementById('overlay-root').shadowRoot.querySelectorAll('header a')].map((a) => a.textContent) }));
+    assert.deepEqual(seen, { closed: 1, sends: 1, who: ['person-one'] });
+  });
+
+  test('відкрилось лише чуже вікно: одне поле, але не цієї людини, нічого не набрано', async (t) => {
+    if (!page) return t.skip('Chrome не знайдено');
+    mode = 'alone'; lastOurs = '';
+    const portal = firstPortal();
+    const keys = [];
+    const type = page.keyboard.type; const insert = page.keyboard.insertText;
+    page.keyboard.type = async (text, ...rest) => { keys.push(text); return type.call(page.keyboard, text, ...rest); };
+    page.keyboard.insertText = async (text) => { keys.push(text); return insert.call(page.keyboard, text); };
+    const result = await sendFirst(portal).finally(() => { page.keyboard.type = type; page.keyboard.insertText = insert; });
+    assert.equal(result.sent, 0);
+    assert.equal(result.failed, 1);
+    assert.deepEqual(keys, []);
+  });
+
   test('вікно минулої розмови не закривається: відмова, нічого не набрано', async (t) => {
     if (!page) return t.skip('Chrome не знайдено');
     mode = 'stuck'; lastOurs = '';
