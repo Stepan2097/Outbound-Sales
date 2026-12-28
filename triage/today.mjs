@@ -929,7 +929,7 @@ export async function todayItem({ pingId, viewer, now = new Date() }) {
     pending: (state?.pending || []).map(({ id, state: status, body, queuedAt }) => ({ id, state: status, body, queuedAt, queue: queued?.times.get(id) ?? null })),
     acceptedAt: state?.accepted?.acceptedAt || null,
     draft: (saved?.text ? { text: saved.text, kind: "mcp", by: saved.by || null, at: saved.at || null } : null)
-      || drafts.get(`${pingId}|${key}`) || (firstDraft?.text ? { text: firstDraft.text, model: firstDraft.model, frame: firstDraft.frame, kind: "first" } : null)
+      || drafts.get(`${pingId}|${key}`) || (firstDraft?.text ? { text: firstDraft.text, model: firstDraft.model, frame: firstDraft.frame, at: firstDraft.generatedAt, kind: "first" } : null)
   };
 }
 

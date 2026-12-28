@@ -90,6 +90,32 @@ test("екран: джерело одним кліком, а без факту �
   assert.equal(frameUsedHtml(null), "");
 });
 
+test("екран: старий текст із браузера не стоїть під джерелом нової чернетки, а неторкану чернетку браузер не тримає", async () => {
+  const source = await readFile(new URL("../app/screens/today.js", import.meta.url), "utf8");
+  const fn = (name) => source.match(new RegExp(`function ${name}\\([\\s\\S]*?\\n\\}`))[0];
+  const on = (today, at) => {
+    const draftsAt = new Map(at ? [["p", at]] : []);
+    const run = new Function("today", "draftsAt", `${fn("untouchedFirst")}\n${fn("olderText")}\n${fn("keepDraft")}\nreturn { older: olderText("p"), untouched: untouchedFirst(), keep: keepDraft };`)(today, draftsAt);
+    return { ...run, draftsAt };
+  };
+  const written = Date.parse("2026-12-28T14:00:00Z");
+  const state = (text, first = true) => ({ textFor: "p", text, drafts: new Map([["p", "old"]]), modelDraft: { pingId: "p", text: "new", first, at: "2026-12-28T14:00:00Z" } });
+  assert.equal(on(state("old"), written - 1000).older, true);
+  assert.equal(on(state("new, edited"), written + 1000).older, false, "правка нової чернетки лишається при її джерелі");
+  assert.equal(on(state("new"), written - 1000).older, false);
+  const clean = state("new");
+  const kept = on(clean, written - 1000);
+  kept.keep();
+  assert.equal(clean.drafts.has("p"), false);
+  assert.equal(kept.draftsAt.has("p"), false);
+  const edited = state("mine");
+  on(edited, written + 1000).keep();
+  assert.equal(edited.drafts.get("p"), "mine", "правку людини не губимо");
+  const thread = state("new", false);
+  on(thread).keep();
+  assert.equal(thread.drafts.get("p"), "new", "розмови працюють як раніше");
+});
+
 test("облік: повідомлення за v1.1 і v1.2 стоять окремо", () => {
   const row = (contactId, version) => frameSendEntry({ contactId, channel: "linkedin", drafts: { productId: "stelemind", frame: { id: "V", label: "В: роль і ринок", ...(version ? { version } : {}) } } });
   assert.deepEqual(frameTable([row("a"), row("b", "1.2")]).map((line) => [line.label, line.sent]), [["В: роль і ринок", 1], ["В: роль і ринок · v1.2", 1]]);

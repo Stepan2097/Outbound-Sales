@@ -586,7 +586,8 @@ function persistWorkspace() {
   try {
     const drafts = new Map(today.drafts);
     if (today.textFor) {
-      if (today.text.trim()) drafts.set(today.textFor, today.text);
+      if (untouchedFirst()) { drafts.delete(today.textFor); draftsAt.delete(today.textFor); }
+      else if (today.text.trim()) drafts.set(today.textFor, today.text);
       else drafts.delete(today.textFor);
     }
     const rows = {};
@@ -798,10 +799,22 @@ async function openToday({ keepSelection = false } = {}) {
   else today.detail = null;
 }
 
+/** Перше повідомлення, якого людина не торкалась: воно лежить на сервері, тож у браузері його не тримаємо (таск 603b2de9). */
+function untouchedFirst() {
+  return Boolean(today.modelDraft?.first && today.modelDraft.pingId === today.textFor && today.modelDraft.text === today.text);
+}
+
+/** У полі текст, збережений у браузері раніше, ніж AI написав нову чернетку: її джерело не про нього. */
+function olderText(pingId) {
+  const draft = today.modelDraft;
+  return Boolean(draft?.first && draft.pingId === pingId && today.textFor === pingId && today.text.trim() && draft.text !== today.text && draftsAt.get(pingId) < Date.parse(draft.at || ""));
+}
+
 /** Текст відкритого ліда — у пам'ять: повернення до ліда покаже його на місці. */
 function keepDraft() {
   if (!today.textFor) return;
-  if (today.text.trim()) today.drafts.set(today.textFor, today.text);
+  if (untouchedFirst()) { today.drafts.delete(today.textFor); draftsAt.delete(today.textFor); }
+  else if (today.text.trim()) today.drafts.set(today.textFor, today.text);
   else today.drafts.delete(today.textFor);
 }
 
@@ -819,9 +832,10 @@ async function loadDetail(pingId, { again = true } = {}) {
     // Пізня відповідь про попередню людину — не для тієї, що на екрані.
     if (!latest() || today.selected !== pingId) return;
     today.detail = detail;
-    if (detail.draft?.text) today.modelDraft = { pingId, text: detail.draft.text, model: detail.draft.model || detail.draft.kind || null, frame: detail.draft.frame || null };
+    // Попередній текст ховаємо, доки ще видно, чия чернетка біля нього стояла.
+    if (today.textFor !== pingId) keepDraft();
+    if (detail.draft?.text) today.modelDraft = { pingId, text: detail.draft.text, model: detail.draft.model || detail.draft.kind || null, frame: detail.draft.frame || null, first: detail.draft.kind === "first", at: detail.draft.at || null };
     if (today.textFor !== pingId) {
-      keepDraft();
       today.text = today.drafts.get(pingId) || detail.draft?.text || "";
       today.textFor = pingId;
       today.draftNote = "";
@@ -871,7 +885,7 @@ async function writeDraft(force, only = "") {
       : await api("/api/today/draft", { method: "POST", body: JSON.stringify({ pingId, force }) });
     const text = payload.draft?.text || "";
     if (here()) {
-      if (text) today.modelDraft = { pingId, text, model: payload.draft?.model || null, frame: payload.draft?.frame || null };
+      if (text) today.modelDraft = { pingId, text, model: payload.draft?.model || null, frame: payload.draft?.frame || null, first: item.channel === "first", at: payload.draft?.generatedAt || null };
       // Поки модель писала, людина почала свій текст — він головніший.
       if (today.text && (!force || typed !== (today.typed || 0))) { if (force) today.draftNote = "Ваш текст лишився. Щоб узяти варіант AI, натисніть «Переписати AI» ще раз."; }
       // Біля поля, а не в загальному рядку: там може стояти «погоджено, піде…» про попереднього ліда.
@@ -1518,7 +1532,9 @@ function workHtml() {
         </div>
         ${today.draftNote ? `<p class="today-draft-note">${escapeHtml(today.draftNote)}</p>` : ""}
         ${needsCampaign(detail) ? `<p class="today-draft-note">Кампанію можна обрати праворуч, але не обов'язково: без неї чернетка бере типові налаштування продукту.</p>` : ""}
-        ${kind === "first" && !writing && today.modelDraft?.pingId === item.pingId ? frameUsedHtml(today.modelDraft.frame) : ""}
+        ${kind !== "first" || writing || today.modelDraft?.pingId !== item.pingId ? "" : olderText(item.pingId)
+          ? `<p class="today-draft-note">У полі ваш попередній текст, а AI відтоді написав нову чернетку. <button type="button" class="text-button" data-today="take-draft">Взяти нову замість нього</button></p>`
+          : frameUsedHtml(today.modelDraft.frame)}
         <textarea id="${TEXT_ID}" rows="6" data-ping="${id}" placeholder="${writing ? "Модель пише чернетку…" : "Текст повідомлення"}"${sending ? " readonly" : ""}>${escapeHtml(today.text)}</textarea>
         ${translationHtml()}
         <div class="today-actions">
@@ -2021,6 +2037,10 @@ document.addEventListener("click", (event) => {
   }
   if (act === "import-accept") return void acceptImports();
   if (act === "rewrite") return void writeDraft(true);
+  if (act === "take-draft") {
+    if (today.modelDraft?.pingId === today.textFor && today.sending !== today.textFor) Object.assign(today, { text: today.modelDraft.text, draftNote: "" });
+    return render();
+  }
   if (act === "campaign-assign") return void assignCampaign();
   if (act === "campaign-create") return createCampaignFromWork();
   if (act === "campaign-skip") return void skipCampaignForWork();
