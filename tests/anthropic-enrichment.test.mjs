@@ -154,12 +154,12 @@ test("без ANTHROPIC_API_KEY збагачення йде через OpenRouter
 
 // Власник 24.11: на OpenRouter скінчились кредити — з ключем Anthropic тепер усе йде через нього.
 // Старий поділ (через Anthropic лише збагачення) — за AI_PROVIDER=openrouter.
-test("з ключем Anthropic і AI_PROVIDER=openrouter інші функції (AI-оператор) лишаються на OpenRouter", async () => {
+test("з ключем Anthropic і AI_PROVIDER=openrouter інші функції (тексти) лишаються на OpenRouter", async () => {
   const server = await startServer({ ANTHROPIC_API_KEY: "test-anthropic-key", OPENROUTER_API_KEY: "test-openrouter-key", AI_PROVIDER: "openrouter" });
   try {
     const health = await server.post("/api/openrouter/test", {});
     assert.equal(health.payload.providerHealth.status, "healthy");
-    const result = await server.post("/api/assistant/task", { instruction: "наведи лад у лідах", scope: "all" });
+    const result = await server.post("/api/bench/prepare", { prospectId: LEAD.id, language: "uk", onlyText: true });
     assert.equal(result.status, 200);
     const calls = await server.calls();
     assert.equal(calls.anthropic.length, 0, `не-збагачення пішло в Anthropic: ${calls.anthropic.join(" | ")}`);
@@ -188,14 +188,14 @@ test("Anthropic відповів 401, а OpenRouter є — лід однаков
   }
 });
 
-test("з ключем Anthropic AI-оператор теж іде через Anthropic, а не OpenRouter (власник 24.11)", async () => {
+test("з ключем Anthropic тексти теж ідуть через Anthropic, а не OpenRouter (власник 24.11)", async () => {
   const server = await startServer({ ANTHROPIC_API_KEY: "test-anthropic-key", OPENROUTER_API_KEY: "test-openrouter-key" });
   try {
     await server.post("/api/openrouter/test", {});
-    const result = await server.post("/api/assistant/task", { instruction: "наведи лад у лідах", scope: "all" });
+    const result = await server.post("/api/bench/prepare", { prospectId: LEAD.id, language: "uk", onlyText: true });
     assert.equal(result.status, 200);
     const calls = await server.calls();
-    assert.ok(calls.anthropic.length >= 1, "AI-оператор має піти в Anthropic");
+    assert.ok(calls.anthropic.length >= 1, "тексти мають піти в Anthropic");
     assert.equal(calls.openrouterChat.length, 0);
   } finally {
     await server.stop();
