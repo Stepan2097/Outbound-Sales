@@ -13,6 +13,9 @@
        nobutton  connected, but the header has no Message control
        ours      the overlay conversation already ends with our message LAST_OURS
        two       a second overlay conversation is already open beside it
+       leftover  LinkedIn reopened the last visit's window, in the shadow root,
+                 with a close button that works
+       stuck     the same window, but its close button does nothing
        dead      the Message button opens nothing -->
 <title>Person One | LinkedIn</title>
 <style>
@@ -77,10 +80,20 @@
   // 'shadow': the window as LinkedIn draws it since 15.10.2026 — inside an open
   // shadow root (#interop-outlet), out of reach of a query on the document.
   let overlayHost = document.getElementById('overlay-root');
-  if (MODE === 'shadow') {
+  if (['shadow', 'leftover', 'stuck'].includes(MODE)) {
     const inner = document.createElement('div');
     overlayHost.attachShadow({ mode: 'open' }).appendChild(inner);
     overlayHost = inner;
+  }
+  if (MODE === 'leftover' || MODE === 'stuck') {
+    overlayHost.insertAdjacentHTML('beforeend', bubble('someone-else'));
+    const old = overlayHost.querySelector('.msg-overlay-conversation-bubble');
+    ours(old.querySelector('ul'), 'Hi Person, thanks for connecting!');
+    old.querySelector('header').insertAdjacentHTML('beforeend', '<button>Options</button><button><span>Close your conversation with Someone Else</span></button>');
+    old.querySelector('header button:last-child').addEventListener('click', () => {
+      window.__closed = (window.__closed || 0) + 1;
+      if (MODE === 'leftover') setTimeout(() => old.remove(), 100);
+    });
   }
   if (MODE === 'two') overlayHost.insertAdjacentHTML('beforeend', bubble('someone-else'));
 

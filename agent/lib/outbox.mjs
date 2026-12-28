@@ -173,6 +173,64 @@ const MESSAGE = /^(message|повідомлення|написати|сообщ�
 const MESSAGE_LONG = /^(message|надіслати повідомлення|написати|отправить сообщение|написать)\s+.+/i;
 
 /**
+ * Mark the close button of one conversation window left open over the page.
+ *
+ * Runs in the page. LinkedIn reopens the windows of the last visit by itself
+ * (28.12.2026: the window of the person written to an hour earlier stood beside
+ * the new one, two fields, and the first message was refused). Only a window
+ * that holds a message field counts, and only its own header's close button: the
+ * field's nearest ancestor with exactly one such button and no other field.
+ */
+export function markLeftoverClose() {
+  const roots = [document];
+  for (let at = 0; at < roots.length; at += 1) {
+    for (const el of roots[at].querySelectorAll('*')) if (el.shadowRoot) roots.push(el.shadowRoot);
+  }
+  for (const root of roots) for (const old of root.querySelectorAll('[data-outbound-close]')) old.removeAttribute('data-outbound-close');
+  const FIELD = '[contenteditable="true"][role="textbox"]';
+  const label = (button) => (button.getAttribute('aria-label') || button.textContent || '').replace(/\s+/g, ' ').trim();
+  const CLOSE = /^(close (your )?(draft )?(conversation|message)|закрити (вашу |свою )?(чернетку |розмову|бесіду|повідомлення))/i;
+  const seen = [];
+  for (const root of roots) {
+    for (const field of root.querySelectorAll(FIELD)) {
+      if (!field.closest('form')) continue;
+      for (let box = field.parentElement; box && box !== document.body; box = box.parentElement) {
+        if (box.querySelectorAll(FIELD).length > 1) break;
+        const buttons = [...box.querySelectorAll('button')];
+        const close = buttons.filter((button) => CLOSE.test(label(button))
+          || button.querySelector('[data-test-icon^="close"]') && button.closest('header, [class*="bubble-header"]'));
+        if (close.length === 1) { close[0].setAttribute('data-outbound-close', '1'); return { marked: true, seen }; }
+        if (close.length > 1) break;
+        // What the header offers, without names: the next fix is made from this.
+        if (box.querySelector('header, [class*="bubble-header"]')) {
+          seen.push(...buttons.slice(0, 6).map((button) => label(button).split(' ').slice(0, 3).join(' ')));
+          break;
+        }
+      }
+    }
+  }
+  return { marked: false, seen };
+}
+
+/** Close the windows LinkedIn reopened, one by one, as a person would. Never throws a visit away: what stays open is refused later. */
+async function closeLeftovers(page, { countFields, guard, pace, log }) {
+  let left = await countFields();
+  for (let i = 0; left > 0 && i < 5; i += 1) {
+    const { marked, seen } = await page.evaluate(markLeftoverClose);
+    if (!marked) { log(`  вікно попередньої розмови відкрите, а кнопки «Закрити» не знайшов: ${JSON.stringify(seen)}`); return; }
+    await guard();
+    await pressOn(page, await page.$('[data-outbound-close]'), pace);
+    const until = Date.now() + Math.max(1000, 5000 * pace);
+    let now = left;
+    while (now >= left && Date.now() < until) { await sleep(Math.max(50, 300 * pace)); now = await countFields(); }
+    if (now >= left) { log('  вікно попередньої розмови не закрилось'); return; }
+    log('  закрив вікно попередньої розмови');
+    left = now;
+    await sleep(rand(500, 1200) * pace);
+  }
+}
+
+/**
  * Open the person's profile and, from its header, the conversation with them.
  *
  * Only the header of this person's own profile (`profileCard`, the same anchor
@@ -233,6 +291,7 @@ async function openFromProfile(page, reply, { origin, guard, pace, shot = async 
     }
     return count;
   });
+  await closeLeftovers(page, { countFields, guard, pace, log });
   const fieldsBefore = await countFields();
   await pressOn(page, control, pace);
   // The conversation opens over the page a moment later, not at once.

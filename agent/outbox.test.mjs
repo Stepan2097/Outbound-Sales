@@ -429,6 +429,29 @@ describe('the first message, from the profile', () => {
     assert.equal(await sends(), 0);
   });
 
+  test('LinkedIn сам відкрив вікно минулої розмови (28.12): закриває його й пише лише цій людині', async (t) => {
+    if (!page) return t.skip('Chrome не знайдено');
+    mode = 'leftover'; lastOurs = '';
+    const portal = firstPortal();
+    const result = await sendFirst(portal);
+    assert.equal(result.sent, 1, JSON.stringify(result.notes));
+    assert.deepEqual(names(portal), ['prepare', 'sent']);
+    const seen = await page.evaluate(() => ({ closed: window.__closed, sends: window.__sends,
+      who: [...document.getElementById('overlay-root').shadowRoot.querySelectorAll('header a')].map((a) => a.textContent) }));
+    assert.deepEqual(seen, { closed: 1, sends: 1, who: ['person-one'] });
+  });
+
+  test('вікно минулої розмови не закривається: відмова, нічого не набрано', async (t) => {
+    if (!page) return t.skip('Chrome не знайдено');
+    mode = 'stuck'; lastOurs = '';
+    const portal = firstPortal();
+    const result = await sendFirst(portal);
+    assert.equal(result.failed, 1);
+    assert.equal(await sends(), 0);
+    const typed = await page.evaluate(() => [...document.getElementById('overlay-root').shadowRoot.querySelectorAll('[contenteditable]')].map((el) => el.innerText.trim()).join(''));
+    assert.equal(typed, '');
+  });
+
   test('розмова вже закінчується тими самими словами від нас — вдруге не пише', async (t) => {
     if (!page) return t.skip('Chrome не знайдено');
     mode = 'ours'; lastOurs = 'Hi Person, thanks for connecting!';
