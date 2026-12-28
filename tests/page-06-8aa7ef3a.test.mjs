@@ -34,7 +34,7 @@ function page({ saved = null, narrow = false, hash = "" } = {}) {
     patchHtml: (target, html) => { target.innerHTML = html; }, refreshIcons: () => {}, setText: (id, text) => { byId(id).textContent = text; },
     recallScreen: (key) => (screens.has(key) ? { at: 1, value: screens.get(key) } : null),
     rememberScreen: (key, value) => screens.set(key, JSON.parse(JSON.stringify(value))),
-    loadPitchProducts: async () => [], pitchProducts: () => [], pitchProductOptions: () => "",
+    loadPitchProducts: async () => [], pitchProducts: () => [], pitchProductOptions: () => "", frameUsedHtml: () => "",
     AbortController, URL, URLSearchParams, location, navigator: {},
     document: { getElementById: byId, addEventListener: () => {}, querySelector: (selector) => (selector === ".contact-card-panel" ? { scrollIntoView: () => scrolled.push(byId("contactCardTitle").textContent) } : null) },
     window: { clearTimeout: () => {}, setTimeout: () => 1, matchMedia: () => ({ matches: narrow }), history: { replaceState: (_, __, to) => { location.hash = to; } } }

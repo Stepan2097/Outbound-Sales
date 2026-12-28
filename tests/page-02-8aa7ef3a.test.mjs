@@ -69,7 +69,7 @@ function sandbox(sources, { stored = {}, snapshot = null } = {}) {
   return { context, node, page, asked, log, timers, memory, stored, answer, pass, fire, get: (name) => vm.runInContext(name, context) };
 }
 
-const CARD_SOURCES = () => [plain(read("controls.js")), plain(read("screens/triage-frames.js")), plain(read("screens/home-triage.js"))];
+const CARD_SOURCES = () => [plain(read("controls.js")), plain(read("screens/triage-frames.js")), plain(read("screens/first-draft.js")), plain(read("screens/home-triage.js"))];
 
 function conveyor(options = {}) {
   const box = sandbox(CARD_SOURCES(), { ...options, stored: { "outbound.triage.folder": "f1", ...options.stored } });
@@ -348,4 +348,22 @@ test("папки чи акаунти не прочитались: вибране
   await page.answer("/invite-step", PEOPLE);
   assert.match(page.html(), /Анна/);
   assert.doesNotMatch(page.html(), /Не прочитали/);
+});
+
+test("друг із готовим першим повідомленням: у картці його текст і його ж джерело, а не чернетки картки (таск 603b2de9)", async () => {
+  const friend = { outreachId: "o1", accountName: "Акаунт", canWrite: true, draft: "First text", draftFrame: { id: "E", label: "Е", sourceUrl: "https://own.example/article", sourceKind: "стаття" } };
+  const drafts = { framed: true, linkedin: { body: "Card text" }, frame: { id: "A", label: "А", sourceUrl: "https://other.example/post", sourceKind: "пост" } };
+  const stelemind = (page) => { vm.runInContext('pitchProducts = () => [{ id: "stelemind", company: "Stelemind" }]', page.context); page.triage.productId = "stelemind"; page.get("renderTriage")(); };
+  const person = lead("p1", { linkedin: { friends: [friend], pending: [] }, drafts });
+  const page = await opened(person);
+  stelemind(page);
+  const own = () => { assert.match(page.html(), /First text/); assert.match(page.html(), /own\.example/); assert.doesNotMatch(page.html(), /other\.example|Card text/); };
+  own();
+  await page.answer("/triage/prepare", { prep: { contactId: "p1", state: "done", steps, tactic: "auto", productId: "stelemind", language: "en", drafts } });
+  own();
+  // Без свого джерела: причина словами, чужого посилання немає.
+  const bare = await opened(lead("p1", { linkedin: { friends: [{ ...friend, draftFrame: null }], pending: [] }, drafts }));
+  stelemind(bare);
+  assert.match(bare.html(), /без перевіреного джерела/);
+  assert.doesNotMatch(bare.html(), /other\.example/);
 });

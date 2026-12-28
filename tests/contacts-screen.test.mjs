@@ -73,6 +73,8 @@ function screen({ api, warmupApi, screens = new Map() } = {}) {
   const globals = {
     pitchProducts: () => pitchList,
     pitchProductOptions,
+    // Блок джерела перевірено в first-message-fact-603b2de9.test.mjs; тут важить, чию чернетку йому віддають.
+    frameUsedHtml: (frame) => (frame ? `[джерело ${frame.sourceUrl}]` : ""),
     loadPitchProducts: async () => pitchList,
     document: { getElementById: byId },
     // Як у core.js: робочий простір, поки його не прочитано, — null.
