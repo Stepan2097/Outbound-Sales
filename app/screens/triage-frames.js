@@ -14,6 +14,7 @@ export const FRAME_LIST = [
   ["A", "А: пост або думка ліда"],
   ["B", "Б: зміна в компанії"],
   ["G", "Г: AI і процеси"],
+  ["E", "Е: матеріал компанії"],
   ["V", "В: роль і ринок"],
   ["D", "Д: хто відповідає"]
 ];
@@ -26,7 +27,23 @@ export function framedProductId(productId) {
 
 const shortDay = (value) => (value ? String(value).slice(0, 10).split("-").reverse().join(".") : "");
 
-/** Вибір фрейму і що модель узяла: фрейм, сигнал, джерело з датою. */
+/**
+ * На чому стоїть чернетка: фрейм, сигнал, джерело з датою одним кліком. Факту немає: чому саме (таск 603b2de9).
+ * Те саме в «Нових» і біля першого повідомлення в «Розмовах LinkedIn».
+ */
+export function frameUsedHtml(frame) {
+  if (!frame) return "";
+  const source = frame.sourceUrl
+    ? `<span><small class="triage-muted">Джерело, відкрийте перед відправкою:</small> <a href="${escapeAttr(frame.sourceUrl)}" target="_blank" rel="noopener">${escapeHtml(frame.sourceKind || "джерело")}${frame.sourceDate ? ` · ${escapeHtml(shortDay(frame.sourceDate))}` : ""}</a></span>`
+    : `<span class="triage-muted">${frame.unknownSource ? "Модель назвала джерело, якого не було в зібраному: не доказ, перевірте." : frame.noFact ? `Без факту: ${escapeHtml(frame.noFact)}` : "Без окремого джерела: картка CRM і сайт компанії."}</span>`;
+  return `<div class="triage-frame-used">
+        <span class="pill tone-live">${escapeHtml(frame.label)}</span>
+        <span><small class="triage-muted">Сигнал:</small> ${escapeHtml(frame.signal || "")}</span>
+        ${source}
+      </div>`;
+}
+
+/** Вибір фрейму і що модель узяла. */
 export function framePickerHtml({ tactic, prep, drafts, drafting }) {
   const known = new Map((prep?.tactics || []).map((row) => [row.id, row]));
   const value = FRAME_LIST.some(([id]) => id === tactic) ? tactic : "auto";
@@ -37,13 +54,7 @@ export function framePickerHtml({ tactic, prep, drafts, drafting }) {
   });
   const frame = drafts?.frame;
   const used = frame
-    ? `<div class="triage-frame-used">
-        <span class="pill tone-live">${escapeHtml(frame.label)}</span>
-        <span><small class="triage-muted">Сигнал:</small> ${escapeHtml(frame.signal || "")}</span>
-        ${frame.sourceUrl
-          ? `<span><small class="triage-muted">Джерело:</small> <a href="${escapeAttr(frame.sourceUrl)}" target="_blank" rel="noopener">${escapeHtml(frame.sourceKind || "джерело")}${frame.sourceDate ? ` · ${escapeHtml(shortDay(frame.sourceDate))}` : ""}</a></span>`
-          : `<span class="triage-muted">${frame.unknownSource ? "Модель назвала джерело, якого не було в зібраному: не доказ, перевірте." : "Без окремого джерела: картка CRM і сайт компанії."}</span>`}
-      </div>`
+    ? frameUsedHtml(frame)
     : drafts?.framed ? '<p class="triage-muted">Модель не назвала фрейм: перепишіть лист.</p>' : "";
   const talk = drafts?.companyTalk?.going
     ? `<p class="esp-notice is-bad">З компанією вже йде розмова${drafts.companyTalk.by?.length ? ` (${escapeHtml(drafts.companyTalk.by.join(", "))})` : ""}: холодно не пишемо, спершу узгодьте з тим, хто веде.</p>`

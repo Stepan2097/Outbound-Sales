@@ -50,6 +50,25 @@ export const CHANNEL_RULES = {
   ]
 };
 
+/**
+ * Те саме для картки з фреймами (Stelemind, таск 603b2de9): перше повідомлення каже, чому ми пишемо,
+ * і не вгадує. Решта продуктів пишеться за CHANNEL_RULES, як і раніше.
+ */
+const FRAMED_RULES = {
+  email: [
+    CHANNEL_RULES.email[0],
+    "Body under 90 words, four sentences: one checked fact, one sentence on what we do and why it is close to that fact, one easy question about how their team works.",
+    CHANNEL_RULES.email[2]
+  ],
+  telegram: CHANNEL_RULES.telegram,
+  linkedin: [
+    CHANNEL_RULES.linkedin[0],
+    "body: the first message after the invitation is accepted, 25-60 words: greeting, one checked fact, one short sentence on what we do and why it is close to that fact, one question that continues the fact.",
+    "Do not name the seller's company, no feature list, no link, no call.",
+    "Both say only what the sources state. Never tell the reader the message may not be relevant to them."
+  ]
+};
+
 /** Only what the CRM actually knows, so nothing empty reaches the model. */
 export function contactForPrompt(contact = {}) {
   const fields = {
@@ -92,8 +111,8 @@ export function draftsPromptPayload({ contact, product, language, instruction = 
         : "Use only the contact record and the product below. Never invent a company fact, a metric, a mutual connection, a recent event, or anything the sources do not state.",
       tactic ? `Angle (the seller's chosen ${tactic.frames ? "frame" : "tactic"} «${tactic.label}»): ${tactic.instruction}` : "",
       // Таск 95ef8e5d: картка з фреймами отримує особисте ліда; факт без джерела в лист не йде.
-      research?.person || research?.beforeCall ? "research.person is the lead's own LinkedIn profile and posts, research.beforeCall and research.signals are dated facts with their source URL. Prefer the lead's own words over company facts; use a fact only together with its source, and never one without a URL." : "",
-      "A guess is allowed when it is written as a guess — 'usually', 'from the outside', 'if I am reading this right' — and it must be specific enough to be wrong.",
+      research?.person || research?.beforeCall || research?.articles ? `research.person is the lead's own LinkedIn profile and posts, research.beforeCall and research.signals are dated facts with their source URL${research?.articles ? ", research.articles are pieces from the company's own checked site with their author and date" : ""}. Prefer the lead's own words over company facts; use a fact only together with its source, and never one without a URL.` : "",
+      tactic?.frames ? "No guesses about the person or the company, not even marked as a guess: what the sources do not state is asked, not said." : "A guess is allowed when it is written as a guess — 'usually', 'from the outside', 'if I am reading this right' — and it must be specific enough to be wrong.",
       "No compliments, no 'I hope this finds you well', no three-adjective lists, no landscape sentences about the industry, no 'quick call'.",
       "One ask per draft, and it is a question, not a meeting.",
       sellerRules ? "`sellerRules` are the seller's own writing rules, edited by the team from what actually got replies: follow them over `channelRules` wherever they differ." : "",
@@ -101,16 +120,16 @@ export function draftsPromptPayload({ contact, product, language, instruction = 
       LANGUAGES[normalizeLanguage(language)].instruction,
       instruction ? `Extra instruction from the seller: ${instruction}` : ""
     ].filter(Boolean).join(" "),
-    channelRules: Object.fromEntries(Object.entries(CHANNEL_RULES).filter(([channel]) => channel === "linkedin" || wanted[channel])),
+    channelRules: Object.fromEntries(Object.entries(tactic?.frames ? FRAMED_RULES : CHANNEL_RULES).filter(([channel]) => channel === "linkedin" || wanted[channel])),
     requiredJsonShape: {
       ...(wanted.email ? { email: { subject: "string", body: "string" } } : {}),
       ...(wanted.telegram ? { telegram: { body: "string" } } : {}),
       linkedin: { invite: "string", body: "string" },
       // What the drafts lean on, and what a human should check before sending.
       grounding: ["the exact fact from the contact record, the research or the product each draft used"],
-      verifyBeforeSending: ["anything written as a guess that a human should confirm"],
+      verifyBeforeSending: [tactic?.frames ? "what a human should open and check before sending" : "anything written as a guess that a human should confirm"],
       ...(tactic?.frames
-        ? { frame: { id: "the frame id used: A, B, G, V or D", signal: "the signal it stands on, in a few words", sourceUrl: "the exact URL from research the message stands on, or empty when none" } }
+        ? { frame: { id: "the frame id used: A, B, G, E, V or D", signal: "the signal it stands on, in a few words", sourceUrl: "the exact URL from research the message stands on, or empty when none" } }
         : tactic?.tactics ? { tacticUsed: "the id of the tactic chosen from `tactics`" } : {})
     },
     ...(sellerRules ? { sellerRules } : {}),

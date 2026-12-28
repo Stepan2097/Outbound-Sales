@@ -18,6 +18,9 @@
  *                           (без нього — STUB_OPENROUTER_JSON);
  *   STUB_ANTHROPIC_STATUS — код відповіді Anthropic (напр. 401), щоб
  *                           перевірити запасний шлях;
+ *   STUB_ANTHROPIC_SEQUENCE: JSON-масив відповідей моделі по черзі (остання повторюється);
+ *   STUB_SITES: JSON {"<адреса>": "<html>" | {"to": "<куди веде>", "html": "…"}}, публічні сайти; інша адреса: 404
+ *                           лише коли змінну задано;
  *   STUB_DELAY_MS         — скільки мілісекунд платний сервіс «думає» (одночасні виклики);
  *   STUB_ANTHROPIC_OUTPUT_TOKENS — скільки токенів відповіді порахує Anthropic (за замовчуванням 30);
  *   (вебпошук сигналів пише ще рядок «anthropic web_search brief=…» — що просили шукати).
@@ -33,6 +36,8 @@ const OPENROUTER_JSON = process.env.STUB_OPENROUTER_JSON || "";
 const ANTHROPIC_JSON = process.env.STUB_ANTHROPIC_JSON ?? OPENROUTER_JSON;
 const ANTHROPIC_STATUS = Number(process.env.STUB_ANTHROPIC_STATUS || 200);
 /** Скільки «коштує» кожен запуск актора в заглушці. */
+const SEQUENCE = JSON.parse(process.env.STUB_ANTHROPIC_SEQUENCE || "[]");
+const SITES = process.env.STUB_SITES ? JSON.parse(process.env.STUB_SITES) : null;
 const APIFY_RUN_USD = Number(process.env.STUB_APIFY_RUN_USD || 0.012);
 const DELAY_MS = Number(process.env.STUB_DELAY_MS || 0);
 const ANTHROPIC_OUTPUT_TOKENS = Number(process.env.STUB_ANTHROPIC_OUTPUT_TOKENS || 30);
@@ -98,7 +103,7 @@ globalThis.fetch = async (input, init = {}) => {
       type: "message",
       role: "assistant",
       model: body.model,
-      content: [{ type: "thinking", thinking: "", signature: "stub" }, { type: "text", text: ANTHROPIC_JSON }],
+      content: [{ type: "thinking", thinking: "", signature: "stub" }, { type: "text", text: SEQUENCE.length ? JSON.stringify(SEQUENCE.length > 1 ? SEQUENCE.shift() : SEQUENCE[0]) : ANTHROPIC_JSON }],
       stop_reason: "end_turn",
       usage: { input_tokens: 120, output_tokens: ANTHROPIC_OUTPUT_TOKENS }
     });
@@ -118,6 +123,14 @@ globalThis.fetch = async (input, init = {}) => {
         usage: { prompt_tokens: 100, completion_tokens: 20 }
       });
     }
+  }
+
+  if (SITES) {
+    const page = SITES[`${url.origin}${url.pathname}`];
+    note(`site ${url.origin}${url.pathname}`);
+    const answer = new Response(page?.html ?? page ?? "", { status: page ? 200 : 404, headers: { "content-type": "text/html" } });
+    Object.defineProperty(answer, "url", { value: page?.to || raw });
+    return answer;
   }
 
   note(`НЕОЧІКУВАНА АДРЕСА ${url.origin}${url.pathname}`);

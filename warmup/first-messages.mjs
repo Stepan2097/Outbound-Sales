@@ -71,6 +71,7 @@ export async function firstMarks(outreachIds) {
         productName: row.meta?.productName ?? null,
         language: row.meta?.language ?? null,
         model: row.meta?.model ?? null,
+        frame: row.meta?.frame ?? null,
         generatedAt: row.created_at
       });
     }
@@ -333,11 +334,12 @@ export async function saveDraft(row, draft) {
     meta: {
       outreachId: String(row.id), text,
       productId: draft.productId ?? null, productName: draft.productName ?? null,
-      language: draft.language ?? null, model: draft.model ?? null
+      language: draft.language ?? null, model: draft.model ?? null,
+      ...(draft.frame ? { frame: draft.frame } : {})
     }
   }).rows();
   return { text, productId: draft.productId ?? null, productName: draft.productName ?? null,
-    language: draft.language ?? null, model: draft.model ?? null, generatedAt: new Date().toISOString() };
+    language: draft.language ?? null, model: draft.model ?? null, frame: draft.frame ?? null, generatedAt: new Date().toISOString() };
 }
 
 export async function dismissFirst(row) {

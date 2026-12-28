@@ -27,7 +27,9 @@ test("фрейм за найсильнішим сигналом: свіжий п
   assert.equal(strongestFrame(onlyChange), "B");
 
   const ai = { title: "How we use ChatGPT for briefs", text: "ChatGPT in every brief", date: day(30), url: "https://blog.example/ai" };
-  assert.equal(strongestFrame(frameData({ contact: { position: "COO" }, research: { signals: [{ ...ai, type: "ai_or_process" }] } })), "G");
+  // v1.2 (таск 603b2de9): Г це слова самого ліда, а що пише компанія, іде в Е.
+  assert.equal(strongestFrame(frameData({ contact: { position: "COO" }, research: { signals: [{ ...ai, type: "ai_or_process" }] } })), "E");
+  assert.equal(frameData({ contact: { position: "COO" }, research: { person: { posts: [ai] } } }).aiTalk, true);
 
   const old = { ...post, date: day(200) };
   const stale = frameData({ contact: { position: "Owner" }, research: { person: { posts: [old] } } });
@@ -36,7 +38,7 @@ test("фрейм за найсильнішим сигналом: свіжий п
 
   assert.equal(strongestFrame(frameData({ contact: { position: "Marketing intern" }, research: {} })), "D");
   const options = frameOptions(stale);
-  assert.deepEqual(options.map((row) => row.id), ["A", "B", "G", "V", "D"]);
+  assert.deepEqual(options.map((row) => row.id), ["A", "B", "G", "E", "V", "D"]);
   assert.match(options[0].why, /постів/);
 });
 

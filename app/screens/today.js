@@ -22,6 +22,7 @@ import { showContactCard } from "./contacts.js";
 import { warmupState } from "./warmup-accounts.js";
 import { createCampaignFor } from "./lead-campaigns.js";
 import { leaveNewContacts, openNewContacts } from "./new-contacts.js";
+import { frameUsedHtml } from "./triage-frames.js";
 
 onScreen("inbox", { open: () => applyInboxMode() });
 
@@ -818,7 +819,7 @@ async function loadDetail(pingId, { again = true } = {}) {
     // Пізня відповідь про попередню людину — не для тієї, що на екрані.
     if (!latest() || today.selected !== pingId) return;
     today.detail = detail;
-    if (detail.draft?.text) today.modelDraft = { pingId, text: detail.draft.text, model: detail.draft.model || detail.draft.kind || null };
+    if (detail.draft?.text) today.modelDraft = { pingId, text: detail.draft.text, model: detail.draft.model || detail.draft.kind || null, frame: detail.draft.frame || null };
     if (today.textFor !== pingId) {
       keepDraft();
       today.text = today.drafts.get(pingId) || detail.draft?.text || "";
@@ -870,7 +871,7 @@ async function writeDraft(force, only = "") {
       : await api("/api/today/draft", { method: "POST", body: JSON.stringify({ pingId, force }) });
     const text = payload.draft?.text || "";
     if (here()) {
-      if (text) today.modelDraft = { pingId, text, model: payload.draft?.model || null };
+      if (text) today.modelDraft = { pingId, text, model: payload.draft?.model || null, frame: payload.draft?.frame || null };
       // Поки модель писала, людина почала свій текст — він головніший.
       if (today.text && (!force || typed !== (today.typed || 0))) { if (force) today.draftNote = "Ваш текст лишився. Щоб узяти варіант AI, натисніть «Переписати AI» ще раз."; }
       // Біля поля, а не в загальному рядку: там може стояти «погоджено, піде…» про попереднього ліда.
@@ -1517,6 +1518,7 @@ function workHtml() {
         </div>
         ${today.draftNote ? `<p class="today-draft-note">${escapeHtml(today.draftNote)}</p>` : ""}
         ${needsCampaign(detail) ? `<p class="today-draft-note">Кампанію можна обрати праворуч, але не обов'язково: без неї чернетка бере типові налаштування продукту.</p>` : ""}
+        ${kind === "first" && !writing && today.modelDraft?.pingId === item.pingId ? frameUsedHtml(today.modelDraft.frame) : ""}
         <textarea id="${TEXT_ID}" rows="6" data-ping="${id}" placeholder="${writing ? "Модель пише чернетку…" : "Текст повідомлення"}"${sending ? " readonly" : ""}>${escapeHtml(today.text)}</textarea>
         ${translationHtml()}
         <div class="today-actions">

@@ -22,7 +22,8 @@ import { allEntries, append as espAppend, useJournal } from "./esp/journal.mjs";
 import { channelsFor as triageChannels, nextContact as nextTriageContact } from "./triage/queue.mjs";
 import { walkAhead } from "./triage/ahead.mjs";
 import { AUTO_TACTIC, tacticData, tacticForPrompt, tacticLabel, tacticOptions } from "./triage/tactics.mjs";
-import { FRAMES, checkedFrame, frameData, frameForPrompt, frameLabel, frameOptions, sourceMismatch, usesFrames } from "./triage/frames.mjs";
+import { FRAMES, FRAME_VERSION, checkedFrame, frameData, frameForPrompt, frameLabel, frameOptions, framedProblems, plainFramed, usesFrames, withoutFacts } from "./triage/frames.mjs";
+import { siteFacts } from "./triage/site-facts.mjs";
 import { ENRICH_STEPS, FIXED_STEPS, capOf, currentLead, emptySpend, neverStop, normalizeEnrichSettings, normalizeSpend, recordSpend, reserveSpend, spendView, stepOn, withLead, withStep } from "./triage/lead-spend.mjs";
 import { companyProof, currentRoles, linkedinSlug, ownCompanyResearch, ownCompanySignals, ownPersonPosts, savedRoles } from "./triage/company-proof.mjs";
 import { emptyLedger, frameSendEntry, frameTable, normalizeLedger, recordFrameSend, writtenFrom } from "./triage/frame-ledger.mjs";
@@ -1507,14 +1508,18 @@ async function handleApi(request, response, url) {
           const scenarioNote = scenario?.campaign
             ? `Campaign scenario — the first LinkedIn message after they accepted is the flow's opener step: ${JSON.stringify(scenario).slice(0, 6000)}`
             : scenario?.spine ? `Rules for every campaign: ${JSON.stringify(scenario.spine).slice(0, 3000)}` : "";
-          const drafts = await generateContactDrafts(contact, product, { language, instruction: [instruction, scenarioNote].filter(Boolean).join("\n\n") });
+          const notes = [instruction, scenarioNote].filter(Boolean).join("\n\n");
+          // Картка з фреймами (Stelemind, таск 603b2de9): той самий фреймворк і ті самі факти, що й у «Нових», без платних кроків.
+          const framed = framedProduct(product) ? await freeFramedDrafts(contact, product, { language, instruction: notes }) : null;
+          const drafts = framed?.drafts || await generateContactDrafts(contact, product, { language, instruction: notes });
           addEvent("outreach", `First message written for ${contact.name || "a contact"} (${product?.name || "no product"}).`);
           return {
             text: drafts.linkedin?.body || "",
             productId: product?.id || null,
             productName: product?.name || null,
             language: drafts.language,
-            model: drafts.modelUsed || null
+            model: drafts.modelUsed || null,
+            frame: framed?.frame || null
           };
         }
       }
@@ -1780,10 +1785,9 @@ async function handleApi(request, response, url) {
         if (request.method === "POST" && contactMatch[2] === "/messages") {
           const body = await readJson(request);
           const product = draftProduct(body.productId);
-          const drafts = await generateContactDrafts(contact, product, {
-            language: body.language,
-            instruction: cleanLongText(body.instruction || "")
-          });
+          const asked = { language: body.language, instruction: cleanLongText(body.instruction || "") };
+          const framed = framedProduct(product) ? await freeFramedDrafts(contact, product, asked) : null;
+          const drafts = framed ? framed.saved : await generateContactDrafts(contact, product, asked);
           state.contactDrafts[contactId] = drafts;
           // A workspace does not need last year's drafts, and the file it is
           // saved in is read on every boot.
@@ -3370,31 +3374,46 @@ async function personProfileFor(prospect, contact) {
  * LinkedIn. Її підтверджену сторінку й читаємо, а не знайдену за назвою. Профіль не прочитався: беремо
  * поточну роботу, записану в CRM при перевірці списку.
  */
-async function companyProofFor(prospect, contact, { productId = "" } = {}) {
-  const profile = stepOn(state.enrichSettings, "profile", productId) ? await withStep("profile", () => personProfileFor(prospect, contact)) : prospect.personProfile;
+async function companyProofFor(prospect, contact, { productId = "", free = false } = {}) {
+  const profile = !free && stepOn(state.enrichSettings, "profile", productId) ? await withStep("profile", () => personProfileFor(prospect, contact)) : prospect?.personProfile;
   const proof = companyProof({ contact, roles: profile?.roles?.length ? profile.roles : savedRoles(contact) });
-  prospect.provenCompanyPage = proof.page ? `https://www.linkedin.com/company/${proof.page}` : "";
+  if (prospect) prospect.provenCompanyPage = proof.page ? `https://www.linkedin.com/company/${proof.page}` : "";
   return proof;
 }
 
 /** Сигнали компанії, підтверджені як її власні; інші сторінки читаємо раз на підготовку. */
 async function provenSignals(prospect, proof) {
-  return ownCompanySignals(prospect.publicAccountSignals?.results, proof, { readPage: fetchPublicPageHtml });
+  return ownCompanySignals(prospect?.publicAccountSignals?.results, proof, { readPage: fetchPublicPageHtml });
+}
+
+const SITE_FACTS_FRESH_MS = 6 * 3_600_000;
+const siteFactsKept = new Map();
+
+/** Сайт компанії й свіжі статті на ньому (таск 603b2de9): безплатно, кілька сторінок раз на 6 годин. */
+async function siteFactsFor(contact, proof) {
+  const key = JSON.stringify([contact.website || "", contact.companyLinkedin || "", proof.ok, proof.page, proof.domain]);
+  const kept = siteFactsKept.get(key);
+  if (kept && Date.now() - kept.at < SITE_FACTS_FRESH_MS) return kept.facts;
+  const facts = await siteFacts({ contact, proof, readPage: fetchSitePage });
+  // Сайт, що не відкрився, міг мовчати хвилину: такого не запам'ятовуємо.
+  if (facts.site) siteFactsKept.set(key, { at: Date.now(), facts });
+  if (siteFactsKept.size > 300) siteFactsKept.delete(siteFactsKept.keys().next().value);
+  return facts;
 }
 
 /**
  * Особисте для листа картки з фреймами: профіль, пости за 3 місяці і факти «Перед розмовою» з джерелом
- * і датою, сигнали компанії з посиланнями. Лише зібране: порожнє не передаємо.
+ * і датою, сигнали компанії з посиланнями, статті з її сайту. Лише зібране: порожнє не передаємо.
+ * `free`: за профіль і пости не платимо, беремо вже зібрані. `gap`: чому матеріалу компанії немає.
  */
-async function personalResearchFor(contact, { productId = "", beforeCall = null, companyTalk = null } = {}) {
-  const taken = takeCrmContactIntoQueue(contact);
-  const prospect = taken.prospect;
-  if (!prospect) return {};
+async function personalResearchFor(contact, { productId = "", beforeCall = null, companyTalk = null, free = false } = {}) {
+  const prospect = free ? prospectForCrmContact(contact.id) || null : takeCrmContactIntoQueue(contact).prospect;
+  if (!prospect && !free) return { research: {}, gap: "" };
   const research = {};
   // Таск cc376580: факт іде в лист лише з підтвердженням, що він про цю людину чи її компанію.
-  const proof = await companyProofFor(prospect, contact, { productId });
-  const profile = stepOn(state.enrichSettings, "profile", productId) ? prospect.personProfile : null;
-  const posts = ownPersonPosts(stepOn(state.enrichSettings, "posts", productId) ? (await personPostsFor(prospect, contact, { productId, marked: true }))?.results : prospect.personPosts?.results, contact.linkedin || prospect.linkedin);
+  const proof = await companyProofFor(prospect, contact, { productId, free });
+  const profile = stepOn(state.enrichSettings, "profile", productId) ? prospect?.personProfile : null;
+  const posts = ownPersonPosts(!free && stepOn(state.enrichSettings, "posts", productId) ? (await personPostsFor(prospect, contact, { productId, marked: true }))?.results : prospect?.personPosts?.results, contact.linkedin || prospect?.linkedin);
   const person = Object.fromEntries(Object.entries({
     name: contact.name,
     position: contact.position || "",
@@ -3404,17 +3423,62 @@ async function personalResearchFor(contact, { productId = "", beforeCall = null,
     posts: (posts || []).slice(0, 6).map((row) => ({ title: row.title, text: row.snippet, date: String(row.published_at || "").slice(0, 10), url: row.url }))
   }).filter(([, value]) => (Array.isArray(value) ? value.length : value)));
   if (Object.keys(person).length > 2) research.person = person;
-  const facts = [beforeCall, prospect.beforeCall].find((view) => view?.proven)?.facts || [];
+  const facts = [beforeCall, prospect?.beforeCall].find((view) => view?.proven)?.facts || [];
   if (facts.length) research.beforeCall = facts.map((row) => ({ text: row.text, date: row.date, url: row.url, whose: row.whose, publisher: row.publisher }));
   const own = await provenSignals(prospect, proof);
   const signals = own.slice(0, 8);
-  const site = proof.domain ? await fetchPublicPageSummary(`https://${proof.domain}`) : {};
-  const company = ownCompanyResearch(contact.company, proof, { about: [site.title, site.description].filter(Boolean).join(". "), own });
+  const site = await siteFactsFor(contact, proof);
+  const company = ownCompanyResearch(contact.company, { ...proof, domain: site.site }, { about: site.about, own });
   if (company) research.company = company;
   if (!proof.ok) console.warn(`[triage] ${contact.id}: профіль не підтвердив компанію, факти про неї в лист не йдуть`);
   if (signals.length) research.signals = signals.map((row) => ({ title: row.title, text: row.snippet, date: String(row.published_at || "").slice(0, 10), url: row.url, type: row.signal_type, publisher: row.publisher }));
+  const author = (value) => cleanText(value).toLowerCase();
+  if (site.articles.length) research.articles = site.articles.map((row) => ({ ...row, ...(row.author && author(row.author) === author(contact.name) ? { byLead: true } : {}) }));
   if (companyTalk?.going) research.companyTalk = companyTalk;
-  return research;
+  return { research, gap: site.gap };
+}
+
+/**
+ * Чернетки картки з фреймами за фреймворком v1.2 (таск 603b2de9): одне місце для «Нових», першого повідомлення
+ * після прийнятого запиту і сторінки контакту. Не тримається правил: одна спроба переписати з причинами, далі
+ * чесний фрейм В без фактів. Моделі немає чи скінчився денний ліміт: той самий фрейм В із фреймворку.
+ */
+async function writeFramedDrafts(contact, product, { language = "en", instruction = "", research = {}, gap = "", tactic: wanted = AUTO_TACTIC, channels = {}, seed = "" } = {}) {
+  const data = frameData({ contact, research, gap, seed });
+  const attempt = async (facts, frameId, why = "") => {
+    const tactic = frameForPrompt(frameId, facts === research ? data : { ...frameData({ contact, research: facts, gap, seed }), companyTalk: data.companyTalk });
+    const drafts = await withStep("drafts", () => generateContactDrafts(contact, product, { language, instruction: [instruction, why].filter(Boolean).join("\n\n"), research: facts, tactic, channels }));
+    const frame = checkedFrame(drafts.frame, { research: facts, fallbackId: tactic.id !== AUTO_TACTIC ? tactic.id : "" });
+    if (drafts.linkedin?.body) drafts.linkedin.body = drafts.linkedin.body.replace(/\s*[\u2013\u2014]\s*/g, ", ");
+    return { drafts, frame, problems: drafts.provider === "local" ? [] : framedProblems(drafts.linkedin?.body, frame, { research: facts, contact }) };
+  };
+  const rejected = (problems) => `A previous version was rejected: ${problems.join("; ")}. Fix exactly this.`;
+  let written = await attempt(research, wanted);
+  if (written.problems.length) written = await attempt(research, wanted, rejected(written.problems));
+  let dropped = false;
+  if (written.problems.length) {
+    dropped = written.frame?.id !== "V" && written.frame?.id !== "D";
+    written = await attempt(withoutFacts(research), data.roleUnclear ? "D" : "V", rejected(written.problems));
+  }
+  const { drafts } = written;
+  let { frame } = written;
+  if (drafts.provider === "local") {
+    drafts.linkedin = { ...drafts.linkedin, body: plainFramed(contact) };
+    if (drafts.email) drafts.email = { ...drafts.email, body: plainFramed(contact) };
+    if (drafts.telegram) drafts.telegram = { ...drafts.telegram, body: plainFramed(contact) };
+    frame = checkedFrame({ id: "V" });
+  }
+  if (written.problems.length) drafts.verifyBeforeSending = ["Чернетка не пройшла перевірку фреймворку: перечитайте і поправте перед відправкою.", ...(drafts.verifyBeforeSending || [])];
+  if (frame) {
+    frame.version = FRAME_VERSION;
+    if (!frame.sourceUrl) {
+      frame.noFact = drafts.provider === "local" ? "Модель зараз не пише, тому це проста чернетка без факту."
+        : dropped ? "Текст на факті не пройшов перевірку, тому написано без нього."
+        : [data.personPost ? "" : "Свіжих постів людини не зібрано.", gap].filter(Boolean).join(" ") || "Модель обрала чернетку без факту.";
+    }
+  }
+  delete drafts.frame;
+  return { drafts, frame, data };
 }
 
 const companyBlockCache = new Map();
@@ -3484,6 +3548,20 @@ async function companyBlock(contact) {
   companyBlockCache.set(key, { at: Date.now(), value: { company: name, people } });
   if (companyBlockCache.size > 300) companyBlockCache.delete(companyBlockCache.keys().next().value);
   return companyBlockFor(name, people, contact);
+}
+
+/** Чернетки з фреймом поза «Новими»: факти з уже зібраного й із сайту компанії, нічого платного, крім моделі. */
+async function freeFramedDrafts(contact, product, { language = "en", instruction = "" } = {}) {
+  return withLead({ contactId: String(contact.id || ""), name: contact.name || "", productId: product.id }, async () => {
+    // Рядок прогріву не має сайту компанії: дочитуємо картку CRM. CRM мовчить: пишемо з того, що є.
+    const full = { ...contact, ...await readContact(String(contact.id || ""), { fresh: true }).catch(() => null) };
+    const block = await companyBlock(full).catch(() => null);
+    const { research, gap } = await personalResearchFor(full, { productId: product.id, companyTalk: block?.conversation, free: true });
+    const written = await writeFramedDrafts(full, product, { language, instruction, research, gap, seed: full.id });
+    // У тому ж вигляді, що й з «Нових»: картка показує цю чернетку, а не пише її вдруге.
+    const saved = { ...written.drafts, tactic: AUTO_TACTIC, event: "", research: Object.keys(research), tacticUsed: written.frame?.id || null, frame: written.frame, framed: true, proven: true, companyTalk: research.companyTalk || null };
+    return { ...written, saved };
+  });
 }
 
 /** Чи пише ця картка «Смислів» фреймами Stelemind. */
@@ -3767,7 +3845,8 @@ function enrichNeeded(contact) {
 function draftsCurrent(contactId, options) {
   const drafts = state.contactDrafts[contactId];
   // Чернетка з фреймом, писана до перевірки «чия це компанія» (таск cc376580), могла стояти на чужому факті: пишеться знову.
-  if (drafts?.framed && !drafts.proven) return false;
+  // Писана за старішою версією фреймворку (таск 603b2de9) теж.
+  if (drafts?.framed && (!drafts.proven || drafts.frame?.version !== FRAME_VERSION)) return false;
   return Boolean(drafts && drafts.research && drafts.tactic === options.tactic && drafts.productId === options.productId
     && drafts.language === normalizeLanguage(options.language) && (drafts.event || "") === (options.event || ""));
 }
@@ -3882,37 +3961,36 @@ function prepareTriageContact(contactId, options = {}, { redraft = false, cacheS
       if (!redraft && draftsCurrent(contactId, wanted)) return { note: "уже написано з цими даними" };
       const channels = await triageChannels(contact).catch(() => null);
       const research = researchForDrafts({ company: job.company || companyView(companyDossierForContact(contact)), channels, enrich: job.enrich });
+      let gap = "";
       // Stelemind (таск 95ef8e5d): у лист ідуть профіль, пости й факти людини, а тактики замінюють фрейми А-Д.
       if (framed) {
         // Досьє й новини, зібрані за назвою, моделі не даємо: лише підтверджене нижче (таск cc376580).
         delete research.company;
         job.companyBlock = await companyBlock(contact).catch(() => null);
-        Object.assign(research, await personalResearchFor(contact, { productId: wanted.productId, beforeCall: job.beforeCall, companyTalk: job.companyBlock?.conversation }));
+        const personal = await personalResearchFor(contact, { productId: wanted.productId, beforeCall: job.beforeCall, companyTalk: job.companyBlock?.conversation, free: redrafting });
+        Object.assign(research, personal.research);
+        gap = personal.gap;
       }
-      const data = framed ? frameData({ contact, research, seed: contactId }) : tacticData({ contact, research, product, event: wanted.event });
-      job.tactics = framed ? frameOptions(data) : tacticOptions(data);
-      const tactic = framed ? frameForPrompt(wanted.tactic, data) : tacticForPrompt(wanted.tactic, data);
       // Лист пишемо, лише коли є куди: після пошуку адрес (крок «enrich») порожньо — значить, листа не буде.
       const channelsOpen = { email: contactEmails(contact).length > 0, telegram: Boolean(String(contact.telegram || "").trim()) };
-      const write = (instruction = "") => withStep("drafts", () => generateContactDrafts(contact, product, { language: wanted.language, instruction, research, tactic, channels: channelsOpen }));
-      const frameOf = (written) => (framed ? checkedFrame(written.frame, { research, fallbackId: tactic.id !== AUTO_TACTIC ? tactic.id : "" }) : null);
-      let drafts = await write();
-      let frame = frameOf(drafts);
-      // Текст має збігатись із джерелом, на яке посилається; ні, то одна спроба переписати, далі попередження (таск cc376580).
-      let mismatch = framed ? sourceMismatch(drafts.linkedin?.body, frame, { research, contact }) : "";
-      if (mismatch) {
-        drafts = await write(`A previous version was rejected: ${mismatch}. Take the detail and the URL from one item, and name who published it correctly.`);
-        frame = frameOf(drafts);
-        mismatch = sourceMismatch(drafts.linkedin?.body, frame, { research, contact });
-        if (mismatch) drafts.verifyBeforeSending = ["Факт у повідомленні LinkedIn не збігся з джерелом: звір перед відправкою або прибери його.", ...(drafts.verifyBeforeSending || [])];
+      if (framed) {
+        const { drafts, frame, data } = await writeFramedDrafts(contact, product, { language: wanted.language, research, gap, tactic: wanted.tactic, channels: channelsOpen, seed: contactId });
+        job.tactics = frameOptions(data);
+        state.contactDrafts[contactId] = {
+          ...drafts, tactic: wanted.tactic, event: wanted.event, research: Object.keys(research), tacticUsed: frame?.id || null,
+          frame, framed: true, proven: true, companyTalk: research.companyTalk || null
+        };
+        return { note: `фрейм: ${frame ? `${frame.label}; сигнал: ${frame.signal}` : "модель не назвала"}` };
       }
-      delete drafts.frame;
+      const data = tacticData({ contact, research, product, event: wanted.event });
+      job.tactics = tacticOptions(data);
+      const tactic = tacticForPrompt(wanted.tactic, data);
+      const drafts = await withStep("drafts", () => generateContactDrafts(contact, product, { language: wanted.language, research, tactic, channels: channelsOpen }));
       state.contactDrafts[contactId] = {
         ...drafts, tactic: wanted.tactic, event: wanted.event, research: Object.keys(research),
-        tacticUsed: frame?.id || drafts.tacticUsed || (tactic.id !== AUTO_TACTIC ? tactic.id : null),
-        ...(framed ? { frame, framed: true, proven: true, companyTalk: research.companyTalk || null } : {})
+        tacticUsed: drafts.tacticUsed || (tactic.id !== AUTO_TACTIC ? tactic.id : null)
       };
-      return { note: framed ? `фрейм: ${frame ? `${frame.label}; сигнал: ${frame.signal}` : "модель не назвала"}` : `тактика: ${tacticLabel(state.contactDrafts[contactId].tacticUsed || wanted.tactic) || "сама вибере"}` };
+      return { note: `тактика: ${tacticLabel(state.contactDrafts[contactId].tacticUsed || wanted.tactic) || "сама вибере"}` };
     });
     if (!job.tactics) {
       const research = researchForDrafts({ company: job.company, enrich: job.enrich });
@@ -4138,6 +4216,8 @@ async function noteFrameSend({ contactId, name = "", channel, account = "", acco
       try {
         const own = (await firstMarks([String(outreachId)])).drafts.get(String(outreachId));
         variant = writtenFrom(text, own?.text) ? "scenario" : "own";
+        // Перше повідомлення за фреймворком несе свій фрейм (таск 603b2de9): в обліку воно стоїть під ним.
+        if (variant === "scenario" && own?.frame) drafts = { frame: own.frame, productId: own.productId || "", contactName: name };
         productId = own?.productId || "";
       } catch (error) { noteLedgerGap(`варіант не прочитано: ${error.message}`); }
     }
@@ -10179,6 +10259,17 @@ async function fetchPublicPageHtml(url, limit = 600_000) {
     return "";
   } finally {
     clearTimeout(timeout);
+  }
+}
+
+/** Сторінка сайту компанії й адреса, на яку він справді привів; не HTML чи збій: null. */
+async function fetchSitePage(url) {
+  try {
+    const response = await fetch(url, { headers: { "User-Agent": "Mozilla/5.0 OutboundSalesOS/0.1 public-research" }, signal: AbortSignal.timeout(8000) });
+    if (!response.ok || !/html/i.test(response.headers.get("content-type") || "")) return null;
+    return { url: response.url || url, html: (await response.text()).slice(0, 900_000) };
+  } catch {
+    return null;
   }
 }
 

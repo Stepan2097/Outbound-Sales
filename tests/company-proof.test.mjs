@@ -37,6 +37,12 @@ test("профіль не прочитався: діє робота, запис�
   assert.deepEqual(savedRoles({ custom_fields: { linkedin_person_role: "x" } }), []);
 });
 
+test("людину знайшли на сайті з картки: це сайт її компанії; на іншому сайті ні (таск 603b2de9)", () => {
+  const of = (page) => companyProof({ contact: { company: "Orbita", website: "https://www.orbita.example" }, roles: [{ title: "CEO", company: "Orbita", page }] }).domain;
+  assert.equal(of("https://orbita.example/team"), "orbita.example");
+  assert.equal(of("https://directory.example/orbita"), "");
+});
+
 test("сигнал лишається лише про компанію ліда", async () => {
   const proof = companyProof({ contact, roles: currentRoles(works) });
   const post = (page, extra = {}) => ({ url: `https://www.linkedin.com/feed/update/${page}${extra.reposted ? "r" : ""}`, page: `https://www.linkedin.com/company/${page}/`, reposted: false, ...extra });
@@ -81,7 +87,7 @@ test("фрейм В: різним лідам різні питання, одно
   const auto = frameForPrompt("auto", data);
   assert.ok(auto.tactics.find((row) => row.id === "V").instruction.includes(roleQuestion("lead-1")));
   assert.match(auto.instruction, /never copy a sample question/);
-  assert.match(auto.instruction, /In frames A, B and G the one question is about that very post/);
+  assert.match(auto.instruction, /In frames A, B, G and E the one question continues that very post/);
 });
 
 test("тимчасові правила картки замінює фреймворк, а правку людини ні", async (t) => {
@@ -90,10 +96,13 @@ test("тимчасові правила картки замінює фреймв
   const seed = JSON.parse(await readFile(new URL("../knowledge/seed/pitch-company-cards.json", import.meta.url), "utf8")).products[0];
   assert.doesNotMatch(seed.linkedinRules, /whole pieces of work|ТИМЧАСОВО|[—–]/);
   await mkdir(join(dir, "pitch"), { recursive: true });
-  for (const [updatedBy, expected] of [["", seed.linkedinRules], ["marko", "ТИМЧАСОВО, моя правка"]]) {
-    await writeFile(join(dir, "pitch", "index.json"), JSON.stringify({ version: 1, products: [{ ...seed, linkedinRules: "ТИМЧАСОВО, моя правка", updatedBy }] }));
-    await loadPitchBook(join(dir, "state.json"));
-    assert.equal(publicPitchBook().products[0].linkedinRules, expected);
+  for (const [updatedBy, expected] of [["", seed.linkedinRules], ["marko", null]]) {
+    // Версію 1.1 фреймворку замінює 1.2 (таск 603b2de9).
+    for (const old of ["ТИМЧАСОВО, моя правка", "Framework v1.1, node stelemind"]) {
+      await writeFile(join(dir, "pitch", "index.json"), JSON.stringify({ version: 1, products: [{ ...seed, linkedinRules: old, updatedBy }] }));
+      await loadPitchBook(join(dir, "state.json"));
+      assert.equal(publicPitchBook().products[0].linkedinRules, expected || old);
+    }
   }
 });
 

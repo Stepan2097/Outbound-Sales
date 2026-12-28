@@ -53,6 +53,7 @@ export function frameSendEntry({ contactId, name = "", company = "", channel, ac
     replyId: replyId ? String(replyId) : null,
     frame: frame?.id || null,
     frameLabel: frame?.label || null,
+    frameVersion: frame?.version || null,
     signal: frame?.signal || null,
     sourceUrl: frame?.sourceUrl || null,
     tactic: frame ? null : drafts?.tacticUsed || (drafts?.tactic && drafts.tactic !== "auto" ? drafts.tactic : null)
@@ -92,7 +93,8 @@ export function frameTable(ledger, { productId = "", statusOf = () => "", labelO
   for (const row of ledger) {
     if (productId && row.productId !== productId) continue;
     if (["cancelled", "failed", "expired"].includes(stateOf(row))) continue;
-    const key = row.frame || (row.tactic ? `tactic:${row.tactic}` : row.variant || "none");
+    // Повідомлення за різними версіями фреймворку рахуються окремо (розділ 7 фреймворку, v1.2).
+    const key = row.frame ? `${row.frame}${row.frameVersion ? `@${row.frameVersion}` : ""}` : (row.tactic ? `tactic:${row.tactic}` : row.variant || "none");
     const person = row.campaignId ? `campaign:${row.campaignId}|${row.contactId}` : `${key}|${row.contactId}`;
     if (!firsts.has(person)) firsts.set(person, { key, row });
   }
@@ -101,7 +103,7 @@ export function frameTable(ledger, { productId = "", statusOf = () => "", labelO
     const place = `${row.campaignId || ""}|${key}`;
     const line = table.get(place) || {
       key, campaignId: row.campaignId || null, campaign: row.campaignId ? row.campaignName || "Кампанія без назви" : null,
-      frame: row.frame, label: row.frameLabel || labels[key] || (row.tactic ? `Тактика: ${row.tactic}` : TEXT_VARIANTS[key] || "Без фрейму"),
+      frame: row.frame, label: row.frameLabel ? `${row.frameLabel}${row.frameVersion ? ` · v${row.frameVersion}` : ""}` : labels[key] || (row.tactic ? `Тактика: ${row.tactic}` : TEXT_VARIANTS[key] || "Без фрейму"),
       sent: 0, waiting: 0, replied: 0, refused: 0, meaningful: 0, demo: 0, no: 0, signals: {}
     };
     table.set(place, line);
@@ -120,7 +122,7 @@ export function frameTable(ledger, { productId = "", statusOf = () => "", labelO
     if (NO.has(status) || label === "refusal" || label === "not_icp") line.no += 1;
     if (row.signal) line.signals[row.signal] = (line.signals[row.signal] || 0) + 1;
   }
-  const order = ["A", "B", "G", "V", "D"];
+  const order = ["A", "B", "G", "E", "V", "D"];
   const names = new Map([...table.values()].filter((line) => line.campaignId).map((line) => [line.campaignId, line.campaign]));
   return [...table.values()].sort((left, right) => {
     if (left.campaignId !== right.campaignId) {

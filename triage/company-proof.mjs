@@ -53,7 +53,8 @@ export function savedRoles(contact = {}) {
 /**
  * Чи працює людина зараз саме в компанії з CRM, і за чим упізнавати цю компанію.
  * Сайт із CRM береться лише тоді, коли сторінка LinkedIn з того самого рядка CRM збіглась із профілем
- * або пошта людини на цьому домені: сам по собі сайт буває від однойменної компанії.
+ * або пошта людини на цьому домені, або саму людину при перевірці списку знайшли на цьому сайті (таск 603b2de9):
+ * сам по собі сайт буває від однойменної компанії.
  */
 export function companyProof({ contact = {}, roles = [] } = {}) {
   const crmPage = linkedinSlug(contact.companyLinkedin);
@@ -63,7 +64,7 @@ export function companyProof({ contact = {}, roles = [] } = {}) {
   if (!role) return { ok: false, page: "", domain: "", role: null };
   const site = hostOf(contact.website);
   const mail = hostOf(String(contact.email || "").split("@")[1]);
-  return { ok: true, page: linkedinSlug(role.page), domain: site && (byPage || mail === site) ? site : "", role };
+  return { ok: true, page: linkedinSlug(role.page), domain: site && (byPage || mail === site || hostOf(role.page) === site) ? site : "", role };
 }
 
 const onDomain = (host, domain) => Boolean(domain) && (host === domain || host.endsWith(`.${domain}`));

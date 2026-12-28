@@ -93,7 +93,7 @@ export function seed({ people = 20 } = {}) {
   return { rows, state, accountOf };
 }
 
-export async function stand({ rows, state }) {
+export async function stand({ rows, state, env = {} }) {
   const base = await twoBases(rows);
   const directory = await mkdtemp(join(tmpdir(), "first-messages-"));
   const statePath = join(directory, "state.json");
@@ -106,7 +106,7 @@ export async function stand({ rows, state }) {
       env: {
         ...process.env, PORT: "0", STATE_FILE_PATH: statePath, AUTH_DEV_BYPASS: "1", WARMUP_SCHEDULER_DISABLED: "1",
         ANTY_SUPABASE_URL: base.url, ANTY_SERVICE_ROLE_KEY: "stub", WARMUP_CRM_SUPABASE_URL: base.url, WARMUP_CRM_SERVICE_ROLE_KEY: "stub",
-        ANTHROPIC_API_KEY: "", OPENROUTER_API_KEY: "", APIFY_API_TOKEN: "", TELEGRAM_BOT_TOKEN: ""
+        ANTHROPIC_API_KEY: "", OPENROUTER_API_KEY: "", APIFY_API_TOKEN: "", TELEGRAM_BOT_TOKEN: "", ...env
       },
       stdio: ["ignore", "pipe", "ignore"]
     });
