@@ -2147,7 +2147,7 @@ async function handleApi(request, response, url) {
   if (url.pathname === "/api/work/base-records") {
     if (request.auth?.profile?.role !== "admin") { sendJson(response, 403, { error: "Записи в Base бачить і вмикає лише адміністратор." }); return; }
     try {
-      if (request.method === "POST") {
+      if (request.method === "POST" && url.pathname === "/api/work/base-records") {
         const { enabled } = (await readJson(request)) || {};
         if (typeof enabled !== "boolean") { sendJson(response, 400, { error: "Увімкнути чи вимкнути?" }); return; }
         if (enabled && !baseRecordsKey()) { sendJson(response, 409, { error: "На сервері немає ключа до Base." }); return; }

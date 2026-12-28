@@ -53,7 +53,7 @@ function page(file) {
     segmentedHtml: (options, current, attr, { disabled } = {}) => `[${attr}=${current}${disabled ? " disabled" : ""}]`,
     setText: (id, value) => { node(id).textContent = value; }, setAuthState: () => {},
     onScreen: (_, given) => Object.assign(hooks, given), onCacheReset: (hook) => { hooks.reset = hook; }, getCacheEpoch: () => session.epoch,
-    recallScreen: () => null, recallRead: () => undefined, renderAccountAssignments: async () => {},
+    recallScreen: () => null, recallRead: () => undefined, renderAccountAssignments: async () => {}, renderBaseRecords: async () => {},
     rememberScreen: (key, value) => remembered.push([key, JSON.stringify(value)]), rememberRead: (key, value) => remembered.push([key, JSON.stringify(value)])
   });
   vm.runInContext(bare(file), context);
