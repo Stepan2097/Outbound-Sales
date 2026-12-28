@@ -85,6 +85,7 @@ import { serveStaticFile, warmStatic } from "./state/static-files.mjs";
 import { cachedAnswer, reviseAnswers, forgetAnswers, noteWrite } from "./state/answer-cache.mjs";
 import { CLIENTS, TOKEN_PREFIX, ensureClientTokens, issueToken, publicToken, revokeToken, rotateClientToken, tokenRow } from "./state/access-tokens.mjs";
 import { logMcp, readMcpLog, useMcpLog } from "./state/mcp-log.mjs";
+import { logOldRoute, useOldRoutesLog } from "./state/old-routes-log.mjs";
 import { CHANNELS as RULE_CHANNELS, effectiveRules, emptyRules, saveRules } from "./state/writing-rules.mjs";
 import { claimNext as claimFacebookLookup, emptyLookups, findLookup as findFacebookLookup, finishLookup as finishFacebookLookup, knownFacebook, lookupView as facebookLookupView, normalizeLookups, payOnce, personFromContact, queueLookup as queueFacebookLookup } from "./social/facebook-lookups.mjs";
 import { facebookNick, judgeCandidates as judgeFacebook, nameMatches as facebookNameMatches } from "./social/facebook-match.mjs";
@@ -110,6 +111,8 @@ useJournal(process.env.ESP_JOURNAL_PATH || join(dirname(stateFilePath), "esp-jou
 useWorkLog(process.env.WORK_LOG_PATH || join(dirname(stateFilePath), "work-log.jsonl"));
 // Що робили ChatGPT і Claude від імені людей (30.11) — теж поруч зі станом.
 useMcpLog(process.env.MCP_LOG_PATH || join(dirname(stateFilePath), "mcp-log.jsonl"));
+// Виклики адрес, яких уже немає, і старих адрес, лишених через сумнів (таск a9718c4c).
+useOldRoutesLog(process.env.OLD_ROUTES_LOG_PATH || join(dirname(stateFilePath), "old-routes-log.jsonl"));
 // Журнал чернеток (таск dae44e78): з чого складено запит і що лідген надіслав після чернетки.
 useDraftJournal(process.env.DRAFT_JOURNAL_PATH || join(dirname(stateFilePath), "draft-journal.jsonl"));
 // Усі друзі LinkedIn по акаунтах (14.10) — знімок, який агент читає раз на кілька днів.
@@ -2628,6 +2631,7 @@ async function handleApi(request, response, url) {
   // гроші. Новий маршрут у цьому блоці без рядка в переліку ламає тест
   // tests/access-holes.test.mjs.
   if (LEGACY_ADMIN_ROUTES.has(url.pathname) || url.pathname.startsWith(LEGACY_ADMIN_PREFIX)) {
+    noteOldRoute(request, url, "стара");
     if (request.auth?.profile?.role !== "admin") {
       sendJson(response, 403, { error: "Ця дія доступна лише адміністратору робочого простору." });
       return;
@@ -3876,7 +3880,15 @@ async function handleApi(request, response, url) {
     return;
   }
 
+  noteOldRoute(request, url, 404);
   sendJson(response, 404, { error: "Не знайдено." });
+}
+
+function noteOldRoute(request, url, status) {
+  void logOldRoute({
+    method: request.method, route: url.pathname, status,
+    email: request.auth?.profile?.email || "", personalKey: request.auth?.accessToken === "personal-key"
+  });
 }
 
 /**
