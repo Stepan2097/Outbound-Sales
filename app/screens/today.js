@@ -1125,12 +1125,15 @@ function accountChipsHtml() {
   const add = (items, field) => {
     for (const item of items) {
       if (!item.accountId) continue;
-      if (!counts.has(item.accountId)) counts.set(item.accountId, { name: item.accountName || "акаунт", total: 0, count: 0 });
+      if (!counts.has(item.accountId)) counts.set(item.accountId, { name: item.accountName || "акаунт", total: 0, count: 0, elsewhere: 0 });
       counts.get(item.accountId)[field] += 1;
     }
   };
   add(allItems(), "total");
   add(shown, "count");
+  // Люди акаунта вже лише в «Без відповіді» чи «Далі за планом»: кнопка лишається, інакше не видно, чим обмежено список.
+  add([...(today.data?.later || []), ...(today.data?.unlinked || [])], "elsewhere");
+  if (today.account && !counts.has(today.account)) counts.set(today.account, { name: "Вибраний акаунт", total: 0, count: 0 });
   if (counts.size < 2 && !today.account) return "";
   const chip = (id, name, count) => `<button class="inbox-chip${today.account === id ? " is-active" : ""}" type="button" data-today="account" data-account="${escapeAttr(id)}" aria-pressed="${today.account === id}"><span class="inbox-chip-name">${escapeHtml(name)}</span><span class="inbox-chip-count">${count}</span></button>`;
   return `<div class="inbox-accounts today-accounts">${chip("", "Усі акаунти", shown.length)}${[...counts.entries()].sort((a, b) => b[1].total - a[1].total).map(([id, entry]) => chip(id, entry.name, entry.count)).join("")}</div>`;
@@ -1142,20 +1145,29 @@ function accountChipsHtml() {
  */
 function emptyHtml(plain) {
   if (today.error) return `<p class="today-empty is-error">Черга не прочиталась, тому невідомо, чи є тут люди.</p>`;
-  if (!(today.search.trim() || today.account) || !allItems().length) return plain;
-  const all = `<button type="button" data-today="clear-filter">Показати всіх</button>`;
-  if (!today.blockFilter) return `<p class="today-empty">За цим пошуком чи акаунтом у черзі нікого. ${all}</p>`;
-  const titles = Object.fromEntries([...BLOCKS, ["silent", "Без відповіді"], ["backlog", "Бекліг"]]);
+  if (!narrowed()) return plain;
+  const titles = Object.fromEntries([["", "До роботи"], ...BLOCKS, ["silent", "Без відповіді"], ["backlog", "Бекліг"]]);
   const found = (keys) => keys.filter((key) => key !== today.blockFilter)
     .map((key) => [key, visible(key === "silent" ? silentItems() : today.data.blocks[key] || []).length]).filter(([, count]) => count);
   // «Без відповіді» повторює людей з інших фільтрів, тож її називаємо, лише коли більше ніде нікого.
   const blocks = found(BLOCKS.map(([key]) => key));
   const elsewhere = blocks.length ? blocks : found(["silent"]);
+  // Далі за планом і без контакту CRM стоять під «До роботи»: з іншого фільтра ведемо туди, у самому «До роботи» вони нижче.
+  const under = elsewhere.length ? 0 : visible(laterItems()).length + visibleUnlinked().length;
+  if (under && today.blockFilter) elsewhere.push(["", under]);
+  if (!elsewhere.length && !under && !allItems().length) return plain;
   const who = !today.account ? "За цим пошуком" : today.search.trim() ? "За цим пошуком у цього акаунта" : "У цього акаунта";
   return `<p class="today-empty">${who} у фільтрі «${escapeHtml(titles[today.blockFilter])}» нікого. ${elsewhere.length
     ? `<span class="today-empty-where">Є тут: ${elsewhere.map(([key, count]) => `<button type="button" data-today="block" data-block="${key}">${escapeHtml(titles[key])}: ${count}</button>`).join("")}</span>`
-    : all}</p>`;
+    : under ? "Є нижче, з пізнішою датою або без контакту CRM."
+    : `<button type="button" data-today="clear-filter">Показати всіх</button>`}</p>`;
 }
+
+/** Список звужено акаунтом чи пошуком. */
+const narrowed = () => Boolean(today.search.trim() || today.account);
+
+/** «Далі за планом» вибраного акаунта. */
+const laterItems = () => (today.data?.later || []).filter((item) => !today.account || item.accountId === today.account);
 
 function queueHtml() {
   const data = today.data;
@@ -1174,9 +1186,10 @@ function queueHtml() {
       ${items.map(queueItem).join("")}
     </section>`;
   }).join("");
-  const later = data.later?.length && !today.blockFilter
-    ? `<details class="today-later"${openMark("later")}><summary>Далі за планом <span class="today-count">${data.later.length}</span></summary>
-        ${data.later.map((item) => `<div class="today-later-row"><span>${escapeHtml(item.name)}</span><span>${escapeHtml(item.reasonTitle)} · ${escapeHtml(dayLabel(item.dueDay, data.today))}</span></div>`).join("")}
+  const laterList = laterItems();
+  const later = laterList.length && !today.blockFilter
+    ? `<details class="today-later"${openMark("later")}><summary>Далі за планом <span class="today-count">${laterList.length}</span></summary>
+        ${laterList.map((item) => `<div class="today-later-row"><span>${escapeHtml(item.name)}</span><span>${escapeHtml(item.reasonTitle)} · ${escapeHtml(dayLabel(item.dueDay, data.today))}</span></div>`).join("")}
       </details>`
     : "";
   const unlinked = unlinkedHtml();
@@ -1184,8 +1197,8 @@ function queueHtml() {
   const person = openItem();
   const listed = !person || [...allItems(), ...silentItems()].some((item) => item.pingId === person.pingId);
   const pinned = listed ? "" : `<section class="today-block today-block-open" data-key="block:open"><h3 title="Ця людина вже не в черзі на сьогодні: з нею вже попрацювали">Відкрита зараз</h3>${queueItem(person)}</section>`;
-  // «Відкрита зараз» не пояснює порожнього фільтра: під нею теж кажемо, де люди.
-  if (blocks || later || unlinked || pinned) return `${pinned}${blocks}${later}${unlinked}${blocks || later || unlinked ? "" : emptyHtml("")}`;
+  // Ні «Відкрита зараз», ні «Далі за планом» не пояснюють, чому за акаунтом чи пошуком порожньо: кажемо, де люди.
+  if (blocks || later || unlinked || pinned) return `${pinned}${blocks || !narrowed() ? "" : emptyHtml("")}${blocks}${later}${unlinked}`;
   // Адмін у «Мої» з порожнім списком — пінги команди лежать в «Усі» (аудит 16.10, P2).
   if (data.canSeeAll && today.scope === "mine") {
     return emptyHtml(`<p class="today-empty">Ваших пінгів сьогодні немає. Пінги лідгенів — у «Усі». <button type="button" data-today="scope" data-scope="all">Показати пінги команди</button></p>`);
@@ -1691,11 +1704,11 @@ function screenHtml() {
       ${accountAlertsHtml()}
       ${today.helpOpen ? helpHtml() : ""}
       ${today.stepsOpen ? stepsHtml() : ""}
-      ${threads ? "" : `${today.importOpen || today.blockFilter === "archive" || !allItems().length ? "" : `<div class="today-toolbar">
+      ${threads ? "" : `${today.importOpen || today.blockFilter === "archive" || !(allItems().length || narrowed()) ? "" : `<div class="today-toolbar">
         ${accountChipsHtml()}
         <label class="warmup-inbox-search today-search"><i data-lucide="search"></i><input id="todaySearch" type="search" autocomplete="off" aria-label="Пошук у черзі" placeholder="Ім'я, компанія або слово з повідомлення" value="${escapeAttr(today.search)}" /></label>
       </div>`}
-      ${today.importOpen ? `${noticeHtml()}<div class="today-import">${importHtml()}</div>` : today.blockFilter === "archive" ? `<div class="today-archive">${archiveHtml()}</div>` : allItems().length ? `<div class="today-layout${today.cardOpen && today.selected ? " has-card" : ""}">
+      ${today.importOpen ? `${noticeHtml()}<div class="today-import">${importHtml()}</div>` : today.blockFilter === "archive" ? `<div class="today-archive">${archiveHtml()}</div>` : allItems().length || filterItems().length ? `<div class="today-layout${today.cardOpen && today.selected ? " has-card" : ""}">
         <aside class="today-queue">${queuePaneHtml()}</aside>
         <article class="today-work">${workHtml()}</article>
       </div>` : `${noticeHtml()}<div class="today-queue today-queue-solo">${queueHtml()}</div>`}

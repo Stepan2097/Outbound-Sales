@@ -11,7 +11,8 @@ const cut = (start) => {
   assert.ok(from >= 0, start);
   return source.slice(from, source.indexOf("\n}\n", from) + 3);
 };
-const names = ["silentItems", "backlogItems", "allItems", "visible", "filterItems", "accountChipsHtml", "emptyHtml", "queueHtml", "backlogHtml"];
+const line = (name) => source.match(new RegExp(`^const ${name} = .*;$`, "m"))[0];
+const names = ["silentItems", "backlogItems", "allItems", "visible", "filterItems", "visibleUnlinked", "accountChipsHtml", "emptyHtml", "queueHtml", "backlogHtml"];
 
 const person = (pingId, accountId, reason, more = {}) => ({ pingId, accountId, accountName: `Акаунт ${accountId}`, name: `Людина ${pingId}`, reason, reasonTitle: "", ...more });
 function screen(over = {}) {
@@ -31,10 +32,10 @@ function screen(over = {}) {
   };
   const blocks = source.slice(source.indexOf("const BLOCKS = ["), source.indexOf("/** «Без відповіді»: усі"));
   const context = vm.createContext({
-    today, escapeHtml: String, escapeAttr: String, openMark: () => "", dayLabel: () => "", unlinkedHtml: () => "", notLeadMenuHtml: () => "",
+    today, escapeHtml: String, escapeAttr: String, openMark: () => "", dayLabel: () => "", unlinkedHtml: () => (over.unlinkedBlock || ""), notLeadMenuHtml: () => "",
     openItem: () => over.open || null, queueItem: (item) => `<i data-ping="${item.pingId}"></i>`
   });
-  vm.runInContext(`${blocks}\n${names.map((name) => cut(`function ${name}(`)).join("\n")}\nthis.api = { accountChipsHtml, queueHtml };`, context);
+  vm.runInContext(`${blocks}\n${names.map((name) => cut(`function ${name}(`)).join("\n")}\n${["narrowed", "laterItems"].map(line).join("\n")}\nthis.api = { accountChipsHtml, queueHtml };`, context);
   const chips = () => Object.fromEntries([...context.api.accountChipsHtml().matchAll(/data-account="([^"]*)".*?inbox-chip-count">(\d+)</g)].map((m) => [m[1], Number(m[2])]));
   const rows = () => (context.api.queueHtml().replace(/<details[\s\S]*?<\/details>/g, "").match(/data-ping=|data-key="backlog:/g) || []).length;
   return { today, chips, rows, html: () => context.api.queueHtml() };
@@ -96,4 +97,46 @@ test("черга не прочиталась: помилка, а не «ніко
   }
   today.error = "";
   assert.match(html(), /Сьогодні все розібрано/);
+});
+
+// Правка судді 28.12: усіх людей акаунта вже опрацьовано, вони лише в «Без відповіді».
+test("«До роботи»: люди акаунта лише в «Без відповіді», тож сказано, де вони, є кнопка туди й кнопка акаунта", () => {
+  const { today, html, chips, rows } = screen({ account: "d" });
+  today.data.later = [person("l1", "b", "silent"), person("d1", "d", "silent"), person("d2", "d", "silent")];
+  assert.match(html(), /У цього акаунта у фільтрі «До роботи» нікого/);
+  assert.match(html(), /data-today="block" data-block="silent">Без відповіді: 2</);
+  assert.match(html(), /Далі за планом <span class="today-count">2</, "чужих людей під вибраним акаунтом немає");
+  assert.doesNotMatch(html(), /Людина l1/);
+  assert.equal(chips().d, 0, "кнопка акаунта лишилась");
+  today.blockFilter = "silent";
+  assert.equal(chips().d, 2);
+  assert.equal(rows(), 2);
+  // Уся черга розібрана: те саме, а не «Сьогодні все розібрано».
+  Object.assign(today, { blockFilter: "" });
+  today.data.blocks = { replies: [], first: [], overdue: [], today: [] };
+  assert.match(html(), /Без відповіді: 2</);
+  assert.equal(chips().d, 0);
+  // Без вибраного акаунта пояснювати нічого.
+  today.account = "";
+  assert.doesNotMatch(html(), /today-empty/);
+  assert.match(html(), /today-count">3</);
+});
+
+test("людина акаунта лише з пізнішою датою: з фільтра ведемо в «До роботи», а там сказано, що вона нижче", () => {
+  const { today, html, chips } = screen({ account: "d", blockFilter: "today" });
+  today.data.later = [person("d1", "d", "manual")];
+  assert.match(html(), /data-block="">До роботи: 1</);
+  today.blockFilter = "";
+  assert.match(html(), /Є нижче/);
+  assert.match(html(), /Людина d1/);
+  assert.equal(chips().d, 0);
+});
+
+test("акаунт, якого в черзі вже немає зовсім, все одно видно вибраним", () => {
+  assert.equal(screen({ account: "zz" }).chips().zz, 0);
+});
+
+test("панель акаунтів і картка людини є й тоді, коли в черзі лишились самі «Без відповіді»", () => {
+  assert.match(source, /!\(allItems\(\)\.length \|\| narrowed\(\)\) \? "" : `<div class="today-toolbar">/);
+  assert.match(source, /allItems\(\)\.length \|\| filterItems\(\)\.length \? `<div class="today-layout/);
 });
