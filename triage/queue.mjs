@@ -204,7 +204,9 @@ export async function channelsFor(contact, { accounts = null, friends = null, em
         canWrite: row.status === "accepted" && !account?.retired,
         why: account?.retired ? "акаунт заблоковано або виключено" : row.status === "connected" ? "розмова вже йде — пишіть у Workspace" : "",
         reply: waiting?.reply || null,
-        draft: drafts.get(String(row.id))?.text || waiting?.draft?.text || ""
+        draft: drafts.get(String(row.id))?.text || waiting?.draft?.text || "",
+        // Джерело саме цього тексту (таск 603b2de9): картка показує його поруч.
+        draftFrame: (drafts.get(String(row.id))?.text ? drafts.get(String(row.id)) : waiting?.draft)?.frame || null
       };
     }),
     pending: rows.filter((row) => !FRIEND.has(row.status)).map((row) => ({

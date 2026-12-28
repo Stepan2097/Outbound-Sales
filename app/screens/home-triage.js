@@ -17,6 +17,7 @@ import { dropdownHtml } from "../dropdown.js";
 import { segmentedHtml, switchHtml } from "../controls.js";
 import { warmupQueueText } from "./inbox.js";
 // Stelemind (таск 95ef8e5d): фрейми, «Ця компанія», налаштування збагачення, облік фреймів.
+import { cardDraft, sourceGap } from "./first-draft.js";
 import { companyBlockHtml, enrichPanelHtml, framePickerHtml, framedProductId, framesTableHtml } from "./triage-frames.js";
 
 // Відкриває її «Сьогодні» (app/screens/today.js) — лише коли відповіді й
@@ -58,6 +59,8 @@ const triage = {
   prep: null, prepTimer: null, tactic: readSaved(TACTIC_KEY) || "auto", event: readSaved(EVENT_KEY),
   // Поля, які людина вже правила руками: лист від моделі їх не перезапише.
   dirty: new Set(),
+  // З якої чернетки текст LinkedIn у полі: джерело поруч лише для неї (таск 603b2de9). `rewriting`: кому попросили переписати.
+  basis: "", rewriting: "",
   // Переклад LinkedIn-повідомлення українською під ним: правиш один текст — інший підлаштовується.
   uk: { text: "", for: "", loading: false, error: "", errorFor: "", waiting: false, seq: 0, timer: null, person: "" },
   // «Щойно написали сьогодні»: кому цей логін написав чи надіслав запит сьогодні.
@@ -104,7 +107,7 @@ function persistTriage() {
   try {
     const contactId = triage.item?.contact?.id ? String(triage.item.contact.id) : "";
     // Тексти — лише виправлені руками і лише цієї людини: модельні прийдуть із сервера самі.
-    const texts = contactId && triage.dirty.size ? { contactId, fields: Object.fromEntries([...triage.dirty].map((field) => [field, triage.texts[field] || ""])) } : null;
+    const texts = contactId && triage.dirty.size ? { contactId, basis: triage.basis, fields: Object.fromEntries([...triage.dirty].map((field) => [field, triage.texts[field] || ""])) } : null;
     window.localStorage.setItem(TRIAGE_KEY, JSON.stringify({
       scope: getCacheScope(), folderId: triage.folderId, cursor: triage.cursor, skip: triage.skip.slice(-300),
       // Людини на екрані нема (папка не прочиталась) — її виправлений текст чекає, доки вона повернеться.
@@ -121,6 +124,7 @@ function restoreSavedTexts(contactId) {
     if (!["linkedin", "subject", "body"].includes(field)) continue;
     triage.texts[field] = String(value);
     triage.dirty.add(field);
+    if (field === "linkedin") triage.basis = texts.basis || "";
   }
   triageSaved = { ...triageSaved, texts: null };
 }
@@ -152,7 +156,10 @@ function recallTriage() {
   triage.facebook = card.item.facebook || null;
   fillTexts(card.item);
   // Виправлене руками видно вже на знімку; у поля свіжої картки його поверне restoreSavedTexts.
-  if (triageSaved?.texts?.contactId === String(card.item.contact.id)) Object.assign(triage.texts, triageSaved.texts.fields);
+  if (triageSaved?.texts?.contactId === String(card.item.contact.id)) {
+    Object.assign(triage.texts, triageSaved.texts.fields);
+    if (triageSaved.texts.fields?.linkedin !== undefined) triage.basis = triageSaved.texts.basis || "";
+  }
 }
 
 const cardKey = () => JSON.stringify([triage.folderId, triage.productId || "", triage.language, triage.tactic, triage.event]);
@@ -354,9 +361,12 @@ function applyPrep(prep) {
   if (prep.drafts && prep.state === "done") {
     triage.item.drafts = prep.drafts;
     readTexts();
-    const friendDraft = triage.item.linkedin?.friends?.find((friend) => friend.draft)?.draft;
-    const fresh = { linkedin: friendDraft || prep.drafts.linkedin?.body || "", subject: prep.drafts.email?.subject || "", body: prep.drafts.email?.body || "" };
+    // Попросили переписати: діє нова чернетка картки, а не збережене перше повідомлення.
+    if (triage.rewriting === triage.item.contact?.id) { triage.item.rewritten = true; triage.rewriting = ""; }
+    const linkedin = cardDraft(triage.item).text;
+    const fresh = { linkedin, subject: prep.drafts.email?.subject || "", body: prep.drafts.email?.body || "" };
     for (const field of Object.keys(fresh)) if (!triage.dirty.has(field)) triage.texts[field] = fresh[field];
+    if (!triage.dirty.has("linkedin")) triage.basis = linkedin;
   }
   renderTriage();
   // Тактику, продукт чи мову змінили, поки підготовка ще писала лист зі старими (суддя
@@ -547,10 +557,10 @@ function mergeAddresses(fresh = []) {
 
 /** The ready texts: a friend's saved first message, else the model's drafts for this contact, else empty. */
 function fillTexts(item) {
-  const friendDraft = item?.linkedin?.friends?.find((friend) => friend.draft)?.draft || "";
   const drafts = item?.drafts;
+  triage.basis = cardDraft(item).text;
   triage.texts = {
-    linkedin: friendDraft || drafts?.linkedin?.body || "",
+    linkedin: triage.basis,
     subject: drafts?.email?.subject || "",
     body: drafts?.email?.body || ""
   };
@@ -836,7 +846,7 @@ function linkedinHtml(item) {
   const canInvite = !friends.length && !pending.length && item.contact.linkedin;
   return `<section class="triage-channel" ${personKey("linkedin")} data-tri-channel="linkedin" ${triage.channel === "email" ? "hidden" : ""}>
     <ul class="triage-status">${status}${pendingHtml}</ul>
-    <div class="tri-part">${framedProductId(triage.productId) ? framePickerHtml({ tactic: triage.tactic, prep: triage.prep, drafts: item.drafts, drafting: triage.drafting }) : ""}${writable.length ? "" : '<p class="triage-muted">Чернетка першого повідомлення — надіслати її можна буде, коли людина стане другом одного з акаунтів.</p>'}</div>
+    <div class="tri-part">${framedProductId(triage.productId) ? framePickerHtml({ tactic: triage.tactic, prep: triage.prep, drafts: item.drafts, drafting: triage.drafting, frame: cardDraft(item).frame, gap: sourceGap(item, triage.texts.linkedin, triage.basis) }) : ""}${writable.length ? "" : '<p class="triage-muted">Чернетка першого повідомлення — надіслати її можна буде, коли людина стане другом одного з акаунтів.</p>'}</div>
     <div class="triage-pair" ${personKey("pair")}>
       <textarea data-triage-text="linkedin" rows="5" placeholder="Текст повідомлення в LinkedIn: пишеться, коли зібрано дані про людину.">\n${escapeHtml(triage.texts.linkedin)}</textarea>
       ${triage.language === "uk" ? "" : `<details class="tri-fold" data-tri-acc="uk" ${triage.opened.has("uk") ? "open" : ""}><summary>Переклад українською<small>для перевірки; правка тут змінює англійський текст</small></summary>${translationHtml()}</details>`}
@@ -1435,6 +1445,7 @@ async function draftTexts() {
     // Відкрили іншу людину: лист не її, але кнопка «Пишемо…» має відпустити.
     if (triage.item?.contact?.id === contact.id) {
       triage.prep = prep;
+      if (framedProductId(triage.productId)) triage.rewriting = contact.id;
       watchPrep(contact.id);
     }
   } catch (error) {

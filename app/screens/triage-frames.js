@@ -44,7 +44,7 @@ export function frameUsedHtml(frame) {
 }
 
 /** Вибір фрейму і що модель узяла. */
-export function framePickerHtml({ tactic, prep, drafts, drafting }) {
+export function framePickerHtml({ tactic, prep, drafts, drafting, frame = drafts?.frame, gap = "" }) {
   const known = new Map((prep?.tactics || []).map((row) => [row.id, row]));
   const value = FRAME_LIST.some(([id]) => id === tactic) ? tactic : "auto";
   const options = FRAME_LIST.map(([id, label]) => {
@@ -52,8 +52,10 @@ export function framePickerHtml({ tactic, prep, drafts, drafting }) {
     const off = Boolean(row && !row.available);
     return { value: id, label, disabled: off, hint: off ? row.why : "" };
   });
-  const frame = drafts?.frame;
-  const used = frame
+  // `frame` стосується тексту в полі; `gap`: джерело не про нього, показуємо чому (таск 603b2de9).
+  const used = gap
+    ? `<p class="triage-muted">${escapeHtml(gap)}</p>`
+    : frame
     ? frameUsedHtml(frame)
     : drafts?.framed ? '<p class="triage-muted">Модель не назвала фрейм: перепишіть лист.</p>' : "";
   const talk = drafts?.companyTalk?.going

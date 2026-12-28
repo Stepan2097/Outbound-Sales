@@ -10,6 +10,7 @@ import {
 import { cachedRead, onCacheReset, onReadsInvalidated, recallScreen, rememberScreen } from "../cache.js";
 import { loadPitchProducts, pitchProducts } from "../pitch-products.js";
 import { pitchProductOptions } from "../pitch-options.js";
+import { frameUsedHtml } from "./triage-frames.js";
 import {
   WARMUP_OUTREACH_LABEL, WARMUP_OUTREACH_TONE, warmupApi
 } from "../screens/warmup-accounts.js";
@@ -687,7 +688,7 @@ function wordCountLabel(value) {
   return `${words} ${uaPlural(words, "слово", "слова", "слів")}`;
 }
 
-function contactDraftHtml({ title, hint, text, copyText, count, label }) {
+function contactDraftHtml({ title, hint, text, copyText, count, label, frame = null }) {
   return `
     <article class="contact-draft">
       <header>
@@ -695,6 +696,7 @@ function contactDraftHtml({ title, hint, text, copyText, count, label }) {
         <button type="button" data-copy-text="${escapeAttr(copyText ?? text)}" data-copy-label="${escapeAttr(label)}"><i data-lucide="copy"></i><span>Копіювати</span></button>
       </header>
       <pre>${escapeHtml(text)}</pre>
+      ${frameUsedHtml(frame)}
       <small>${escapeHtml(count)}</small>
     </article>`;
 }
@@ -776,7 +778,7 @@ function contactMessagesHtml(contact) {
       ${contactDraftHtml({ title: "Пошта", hint: drafts.email?.subject || "без теми", text: drafts.email?.body || "", copyText: emailText, count: wordCountLabel(drafts.email?.body), label: "Лист" })}
       ${contactDraftHtml({ title: "Telegram", hint: contactRecord?.telegram || "юзернейм невідомий", text: drafts.telegram?.body || "", count: wordCountLabel(drafts.telegram?.body), label: "Telegram" })}
       ${contactDraftHtml({ title: "LinkedIn · запрошення", hint: "до 300 символів, без пропозиції", text: drafts.linkedin?.invite || "", count: `${String(drafts.linkedin?.invite || "").length} символів`, label: "Запрошення в LinkedIn" })}
-      ${contactDraftHtml({ title: "LinkedIn · перше повідомлення", hint: "після прийняття запрошення", text: drafts.linkedin?.body || "", count: wordCountLabel(drafts.linkedin?.body), label: "Повідомлення в LinkedIn" })}
+      ${contactDraftHtml({ title: "LinkedIn · перше повідомлення", hint: "після прийняття запрошення", text: drafts.linkedin?.body || "", count: wordCountLabel(drafts.linkedin?.body), label: "Повідомлення в LinkedIn", frame: drafts.frame || null })}
     </div>
     <div class="contact-draft-meta"><span>${escapeHtml(made)}</span>${grounding}${verify}</div>
   </section>`;

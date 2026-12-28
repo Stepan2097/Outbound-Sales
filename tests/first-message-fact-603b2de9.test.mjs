@@ -7,6 +7,7 @@ import { draftsPromptPayload } from "../contacts/drafts.mjs";
 import { checkedFrame, frameData, frameForPrompt, framedProblems, plainFramed, strongestFrame, withoutFacts } from "../triage/frames.mjs";
 import { frameSendEntry, frameTable } from "../triage/frame-ledger.mjs";
 import { siteFacts, siteUrl } from "../triage/site-facts.mjs";
+import { cardDraft, sourceGap } from "../app/screens/first-draft.js";
 import { seed, stand } from "./first-messages-stand.mjs";
 
 // Таск 603b2de9: перше повідомлення Stelemind стоїть на факті з джерелом і каже, чому ми пишемо; немає факту,
@@ -121,11 +122,14 @@ test("облік: повідомлення за v1.1 і v1.2 стоять окр
   assert.deepEqual(frameTable([row("a"), row("b", "1.2")]).map((line) => [line.label, line.sent]), [["В: роль і ринок", 1], ["В: роль і ринок · v1.2", 1]]);
 });
 
+const FOLDER = "22222222-2222-4222-8222-222222222222";
 const ID = "11111111-1111-4111-8111-111111111111";
 async function draft(t, { sites = site(), answers, env = {}, productId = "stelemind" }) {
   const { rows, state } = seed({ people: 1 });
   Object.assign(rows.wl_outreach[0], { crm_contact_id: ID, person_name: contact.name, person_company: contact.company });
   Object.assign(rows.contacts[0], { ...contact, id: ID, linkedin: "https://www.linkedin.com/company/northbeam-studio", custom_fields: { linkedin_person: "https://www.linkedin.com/in/alex-moor", linkedin_person_role: { title: "Founder", company: "Northbeam Studio", page: "https://www.linkedin.com/company/northbeam-studio/" } } });
+  // Підставна база не знає вкладених таблиць: папка лежить колонкою, як її питає фільтр.
+  rows.contacts[0]["fm.folder_id"] = FOLDER;
   state.contactDrafts = {};
   const dir = await mkdtemp(join(tmpdir(), "first-fact-"));
   const log = join(dir, "log");
@@ -181,4 +185,55 @@ test("сервер: чернетка зі сторінки контакту пи
   assert.equal(answer.status, 200, JSON.stringify(answer.body));
   const { frame, framed, tactic, linkedin } = answer.body.drafts;
   assert.deepEqual([frame.id, frame.sourceUrl, framed, tactic, linkedin.body], ["E", URL_, true, "auto", GOOD]);
+});
+
+// Правка судді, коло 1: у «Нових» поруч із першим повідомленням друга стояло джерело іншої чернетки.
+const own = { id: "E", label: "Е", sourceUrl: URL_ };
+const other = { id: "A", label: "А", sourceUrl: "https://www.linkedin.com/posts/other-1" };
+const friendItem = (over = {}) => ({ contact: { id: "c" }, linkedin: { friends: [{ outreachId: "o", draft: "first text", draftFrame: own }] }, drafts: { framed: true, linkedin: { body: "card text" }, frame: other }, ...over });
+
+test("«Нові»: текст і джерело завжди з одного запису; без свого джерела чужого не показуємо", () => {
+  assert.deepEqual(cardDraft(friendItem()), { text: "first text", frame: own, first: true });
+  assert.deepEqual(cardDraft(friendItem({ rewritten: true })), { text: "card text", frame: other, first: false });
+  assert.deepEqual(cardDraft(friendItem({ linkedin: { friends: [] } })), { text: "card text", frame: other, first: false });
+  const plain = friendItem({ linkedin: { friends: [{ draft: "first text" }] } });
+  assert.equal(cardDraft(plain).frame, null);
+  assert.match(sourceGap(plain, "first text", "first text"), /без перевіреного джерела/);
+  assert.equal(sourceGap(friendItem(), "first text", "first text"), "");
+  assert.equal(sourceGap(friendItem(), "first text, edited", "first text"), "", "правка чернетки лишається при її джерелі");
+  assert.match(sourceGap(friendItem(), "saved long ago", ""), /не з останньої чернетки/);
+  assert.equal(sourceGap(friendItem(), "", ""), "");
+});
+
+test("«Нові»: поля картки наповнює та сама чернетка, що дає джерело, і після підготовки, і після «переписати»", async () => {
+  const source = await readFile(new URL("../app/screens/home-triage.js", import.meta.url), "utf8");
+  const fn = (name) => source.match(new RegExp(`function ${name}\\([\\s\\S]*?\\n\\}`))[0];
+  const triage = { item: friendItem(), texts: {}, dirty: new Set(), basis: "", rewriting: "", tactic: "auto", language: "en", drafting: false };
+  const run = new Function("triage", "cardDraft", "readTexts", "renderTriage", "draftTexts", `${fn("fillTexts")}\n${fn("applyPrep")}\nreturn { fillTexts, applyPrep };`)(triage, cardDraft, () => {}, () => {}, () => {});
+  const shown = () => [triage.texts.linkedin, cardDraft(triage.item).frame?.id, sourceGap(triage.item, triage.texts.linkedin, triage.basis)];
+  const prep = { state: "done", contactId: "c", drafts: friendItem().drafts };
+  run.fillTexts(triage.item);
+  assert.deepEqual(shown(), ["first text", "E", ""]);
+  run.applyPrep(prep);
+  assert.deepEqual(shown(), ["first text", "E", ""]);
+  triage.rewriting = "c";
+  run.applyPrep(prep);
+  assert.deepEqual(shown(), ["card text", "A", ""]);
+  triage.item = friendItem(); run.fillTexts(triage.item);
+  triage.texts.linkedin = "mine"; triage.dirty.add("linkedin"); triage.rewriting = "c";
+  run.applyPrep(prep);
+  assert.equal(triage.texts.linkedin, "mine", "набране людиною не затираємо");
+  assert.match(shown()[2], /джерело сховано/);
+  assert.match(source, /frame: cardDraft\(item\)\.frame, gap: sourceGap\(item/);
+});
+
+test("сервер: «Нові» віддають джерело саме першого повідомлення, а картка контакту показує джерело своєї чернетки", async (t) => {
+  const { app } = await draft(t, { answers: [says(GOOD, { id: "E", signal: "article", sourceUrl: URL_ })] });
+  const next = await app.call(`/api/triage/next?folderId=${FOLDER}&product=stelemind&language=en`);
+  assert.equal(next.status, 200, JSON.stringify(next.body));
+  assert.equal(next.body.contact?.id, ID);
+  const [friend] = next.body.linkedin.friends;
+  assert.equal(friend.draft, GOOD);
+  assert.equal(friend.draftFrame.sourceUrl, URL_);
+  assert.match(await readFile(new URL("../app/screens/contacts.js", import.meta.url), "utf8"), /label: "Повідомлення в LinkedIn", frame: drafts\.frame/);
 });

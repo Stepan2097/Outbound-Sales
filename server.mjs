@@ -4211,6 +4211,11 @@ async function noteFrameSend({ contactId, name = "", channel, account = "", acco
     let productId = "";
     try { campaign = await campaignForLedger(id, outreachId); }
     catch (error) { noteLedgerGap(`кампанію не прочитано: ${error.message}`); }
+    // З картки «Нових» теж: у полі друга стоїть його перше повідомлення зі своїм фреймом (таск 603b2de9).
+    if (fromCard && channel === "linkedin" && outreachId && !writtenFrom(text, drafts?.linkedin?.body)) {
+      const own = (await firstMarks([String(outreachId)]).catch(() => null))?.drafts.get(String(outreachId));
+      if (own?.frame && writtenFrom(text, own.text)) drafts = { frame: own.frame, productId: own.productId || "", contactName: name };
+    }
     if (!fromCard && !writtenFrom(text, drafts?.linkedin?.body)) {
       drafts = null;
       try {
