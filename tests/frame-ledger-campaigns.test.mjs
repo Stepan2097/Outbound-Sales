@@ -108,7 +108,7 @@ test("запис в облік не вдався: повідомлення йд�
   const sent = await place.send(1, draftText("A", "Person 1"), "triage");
   assert.equal(sent.status, 201);
   assert.equal(made.rows.wl_events.filter((row) => row.type === "outbox.queued").length, 1, "повідомлення в черзі");
-  const table = await place.table((answer) => answer.gaps);
+  const table = await place.table((answer) => answer.gaps && answer.rows.length);
   assert.equal(table.gaps.count, 1);
   assert.deepEqual(table.rows.map((row) => [row.campaign, row.waiting]), [[null, 1]], "людина не зникла, лише без кампанії");
   assert.match(framesTableHtml(table), /Облік неповний, випадків: 1\. Повідомлення пішло/);
