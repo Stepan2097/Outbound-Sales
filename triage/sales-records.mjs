@@ -4,7 +4,7 @@
 // Другого обліку немає: людей за день рахує той самий periodReport, що й «Звіт команди».
 // Різниця одна: звіт бере день, коли повідомлення прочитав агент, а запис бере день, який
 // назвав сам LinkedIn (warmup/linkedin-time.mjs). 22.12 агент дочитав у другому акаунті старі
-// розмови, і звіт показав 105 людей за день, коли писали 18. День невідомий: не рахуємо, а
+// розмови, і звіт показав 131 людину за день, коли писали 44. День невідомий: не рахуємо, а
 // віддаємо окремим числом (undated).
 //
 // Чистий модуль: без мережі й бази. Імен лідів і тексту переписки в записах немає.
@@ -83,7 +83,8 @@ export function dayRecords(facts, { from, to, now = new Date() }) {
 }
 
 // Крок назад означає, що результату не було: статус поставили помилково. Крок уперед чи відмова
-// після дзвінка результату не скасовують.
+// після дзвінка результату не скасовують. Рахується лише крок прямо зі статусу результату: коли лід
+// замовк, а потім відписав, «Відповів» ставить сама система (pings.mjs, repliedStatusDue).
 const CANCELS = {
   qualified: new Set(["new", "in_progress", "responded", "not_icp"]),
   booked_call: new Set(["new", "in_progress", "responded", "qualified"])
@@ -124,9 +125,11 @@ export function resultRecords({ history = [], deals = [], companies = new Map(),
   for (const [contactId, rows] of byContact) {
     for (const kind of Object.keys(CANCELS)) {
       let set = null;
+      let before = "";
       for (const row of rows) {
         if (row.new_status === kind) set ||= row;
-        else if (CANCELS[kind].has(row.new_status)) set = null;
+        else if (before in CANCELS && CANCELS[kind].has(row.new_status)) set = null;
+        before = row.new_status;
       }
       if (!set) continue;
       if (imported.has(set)) { if (dayOf(set.changed_at) >= since && dayOf(set.changed_at) <= to) skipped.imported += 1; continue; }

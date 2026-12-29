@@ -74,6 +74,12 @@ test("скасування прибирає запис, повторне вст�
   assert.deepEqual(results([on, set("c1", "booked_call", "2026-12-12T10:00:00Z")]).records.map((row) => row.day), ["2026-12-10"], "двічі поставлений той самий");
 });
 
+test("лід замовк, відписав, і система поставила «Відповів»: дзвінок лишається", () => {
+  const history = [set("c1", "qualified", "2026-12-09T10:00:00Z"), set("c1", "booked_call", "2026-12-10T10:00:00Z"), set("c1", "no_response", "2026-12-15T10:00:00Z"), set("c1", "responded", "2026-12-20T10:00:00Z"), set("c1", "in_progress", "2026-12-21T10:00:00Z")];
+  assert.deepEqual(results(history).records.map((row) => row.key), ["qualified:c1", "booked_call:c1"]);
+  assert.deepEqual(results([...history.slice(0, 2), set("c1", "responded", "2026-12-11T10:00:00Z")]).records, [], "крок назад прямо з дзвінка скасовує");
+});
+
 test("CRM створила ту саму угоду двічі: запис один; інша людина й інший день лишаються", () => {
   const deal = (id, at, contactId) => ({ id, owner_id: "u-b", created_at: at, contactId });
   const { records } = results([], { deals: [deal("d2", "2026-12-15T17:15:49Z", "c1"), deal("d1", "2026-12-15T17:15:47Z", "c1"), deal("d3", "2026-12-15T17:16:00Z", "c2"), deal("d4", "2026-12-18T10:00:00Z", "c1")] });
