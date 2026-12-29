@@ -55,7 +55,7 @@ before(async () => {
     hits.push(url.pathname);
     const key = decodeURIComponent((url.pathname.match(/\/messaging\/thread\/([^/]+)/) ?? [])[1] ?? '');
     let body = null;
-    if (url.pathname === '/messaging/' || url.pathname === '/messaging') body = fixture(inboxFixture);
+    if (url.pathname === '/messaging/' || url.pathname === '/messaging') body = firstStamp ? fixture(inboxFixture).replace(/(<time[^>]*>)2h(<)/, `$1${firstStamp}$2`) : fixture(inboxFixture);
     else if (key === DMYTRO) body = fixture('thread-ours.html');
     // A conversation that opens onto nothing: the page is there, the messages
     // never arrive. It happens, and it must cost one conversation rather than
@@ -76,6 +76,7 @@ after(async () => {
 
 // Which conversation list the fake messenger is serving for the test at hand.
 let inboxFixture = 'messaging-list.html';
+let firstStamp = null;
 
 /** A portal that says yes and remembers what it was asked. */
 function stubPortal(overrides = {}) {
@@ -88,7 +89,7 @@ function stubPortal(overrides = {}) {
         ? overrides.thread(payload)
         : { success: true, stored: payload.messages.length, skipped: 0, invalid: 0, undated: 0 };
     },
-    async inboxDone(threadsSeen, backfill = null) { calls.done.push(threadsSeen); calls.backfill = backfill; return { success: true }; },
+    async inboxDone(threadsSeen, backfill = null, { read = false } = {}) { calls.done.push(threadsSeen); calls.backfill = backfill; calls.read = read; return { success: true }; },
     async log(type, message, meta, level) { calls.logs.push({ type, message, meta, level }); return { success: true }; },
   };
 }
@@ -123,6 +124,22 @@ describe('a sweep of the messenger', () => {
     const dmytro = portal.calls.threads.find((p) => p.threadKey === DMYTRO);
     assert.ok(dmytro, 'друга розмова відкрилась');
     assert.ok(dmytro.messages.every((m) => m.direction === 'out'), 'наші власні повідомлення не стали відповідями');
+  });
+
+  test('акаунт на 6 годин позаду сервера: розмова з «3:44 AM» новіша за позначку й відкривається (таск 3a50f445)', async (t) => {
+    if (!page) return t.skip('Chrome не знайдено');
+    inboxFixture = 'messaging-list.html';
+    const own = page;
+    const context = await browser.newContext({ timezoneId: 'America/Mexico_City' });
+    try {
+      page = await context.newPage();
+      firstStamp = '3:44 AM';                       // 09:44 UTC, NOW is 10:00
+      const portal = stubPortal();
+      const result = await sweep(portal, { since: NOW - 20 * 60_000 });
+      assert.equal(result.threadsSeen, 1);
+      assert.equal(portal.calls.threads[0].threadKey, MARTA);
+      assert.equal(portal.calls.read, true, 'портал знає, що читав новий агент');
+    } finally { firstStamp = null; page = own; await context.close(); }
   });
 
   test('a conversation that will not paint costs one conversation, not the run', async (t) => {

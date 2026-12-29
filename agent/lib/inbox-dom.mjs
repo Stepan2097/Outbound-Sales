@@ -355,6 +355,26 @@ const UNITS = {
 // «10 жовт.», «15 вер.», «3 листопада 2025 р.» — the month by its first letters.
 const UK_MONTHS = [['січ', 0], ['лют', 1], ['бер', 2], ['квіт', 3], ['трав', 4], ['черв', 5], ['лип', 6], ['серп', 7], ['вер', 8], ['жовт', 9], ['лист', 10], ['груд', 11]];
 
+/** The date and clock of a moment in a time zone; without one, in this process's own. */
+function zoned(ms, timeZone = undefined) {
+  const parts = {};
+  for (const { type, value } of new Intl.DateTimeFormat('en-US', {
+    timeZone: timeZone || undefined, hourCycle: 'h23', year: 'numeric', month: 'numeric', day: 'numeric', hour: 'numeric', minute: 'numeric', second: 'numeric',
+  }).formatToParts(new Date(ms))) parts[type] = Number(value);
+  return parts;
+}
+
+/** The moment a date and a clock mean in a time zone. Twice, because the offset is that of the answer and not of the guess. */
+function fromZoned([year, month, day], hour, minute, timeZone) {
+  const wanted = Date.UTC(year, month - 1, day, hour, minute);
+  let at = wanted;
+  for (let i = 0; i < 2; i += 1) {
+    const seen = zoned(at, timeZone);
+    at += wanted - Date.UTC(seen.year, seen.month - 1, seen.day, seen.hour, seen.minute);
+  }
+  return at;
+}
+
 /**
  * What a LinkedIn timestamp means, in milliseconds.
  *
@@ -368,7 +388,22 @@ const UK_MONTHS = [['січ', 0], ['лют', 1], ['бер', 2], ['квіт', 3],
  * attribute, `about` was computed from a relative label, `day` knows the date
  * and not the hour, `unknown` is a guess the caller should not store as fact.
  */
-export function parseStamp(raw, nowMs = Date.now()) {
+export function parseStamp(raw, nowMs = Date.now(), timeZone = undefined) {
+  const stamp = readStamp(raw, nowMs, timeZone);
+  if (stamp.at == null) return stamp;
+  // `until`: the last moment the label can mean. LinkedIn writes the page's own
+  // clock and, from the next day on, only the date: «Dec 28» is a reply that came
+  // at any hour of that day, not at noon (29.12, таск 3a50f445).
+  if (stamp.precision === 'day') {
+    const here = stamp.relative ? zoned(stamp.at, timeZone) : null;
+    const on = new Date(stamp.at);
+    const day = here ? [here.year, here.month, here.day] : [on.getUTCFullYear(), on.getUTCMonth() + 1, on.getUTCDate()];
+    return { at: stamp.at, precision: 'day', day, until: fromZoned([day[0], day[1], day[2] + 1], 0, 0, timeZone) - 1 };
+  }
+  return { at: stamp.at, precision: stamp.precision, until: stamp.at + (stamp.precision === 'about' ? 59_999 : 0) };
+}
+
+function readStamp(raw, nowMs, timeZone) {
   const text = String(raw ?? '').replace(/\s+/g, ' ').trim();
   if (!text) return { at: null, precision: 'unknown' };
 
@@ -381,8 +416,8 @@ export function parseStamp(raw, nowMs = Date.now()) {
     return { at: n < 1e12 ? n * 1000 : n, precision: 'exact' };
   }
   if (/^(now|just now|зараз)$/i.test(text)) return { at: nowMs, precision: 'about' };
-  if (/^(today|сьогодні)$/i.test(text)) return { at: nowMs, precision: 'day' };
-  if (/^(yesterday|вчора)$/i.test(text)) return { at: nowMs - DAY, precision: 'day' };
+  if (/^(today|сьогодні)$/i.test(text)) return { at: nowMs, precision: 'day', relative: true };
+  if (/^(yesterday|вчора)$/i.test(text)) return { at: nowMs - DAY, precision: 'day', relative: true };
 
   const rel = text.match(/^(\d+)\s*([a-zа-яіїєґ]+)\.?\s*(ago|тому)?$/i);
   if (rel && UNITS[rel[2].toLowerCase()]) {
@@ -421,12 +456,13 @@ export function parseStamp(raw, nowMs = Date.now()) {
   // day separator, which `buildThread()` supplies; here it means "today".
   const clock = text.match(/^(\d{1,2}):(\d{2})\s*(am|pm)?$/i);
   if (clock) {
-    const base = new Date(nowMs);
+    // In the zone the page shows it in, not this machine's: the agent runs in
+    // UTC, and Luisa's «10:44 AM» was 16:44 there (28.12, таск 3a50f445).
+    const now = zoned(nowMs, timeZone);
     let hour = Number(clock[1]) % 12;
     if (/pm/i.test(clock[3] ?? '')) hour += 12;
     if (!clock[3]) hour = Number(clock[1]);
-    base.setHours(hour, Number(clock[2]), 0, 0);
-    return { at: base.getTime(), precision: 'about' };
+    return { at: fromZoned([now.year, now.month, now.day], hour, Number(clock[2]), timeZone), precision: 'about' };
   }
 
   return { at: null, precision: 'unknown' };
@@ -469,7 +505,7 @@ export function headerName(value) {
  * which downstream is an outreach row moved to `connected` for one member of a
  * group chat that was never about them.
  */
-export function conversationRow(raw, nowMs = Date.now()) {
+export function conversationRow(raw, nowMs = Date.now(), timeZone = undefined) {
   const alt = (raw.alts ?? []).map(personNameFrom).find((a) => a && a.length > 1 && !/^linkedin$|logo|banner|background|icon/i.test(a)) ?? null;
   // A line that ends with the row's own timestamp is a name and a time
   // rendered as one line — which is how the list looks when LinkedIn puts the
@@ -487,7 +523,7 @@ export function conversationRow(raw, nowMs = Date.now()) {
     .find((line) => line.length > 1 && line !== raw.stampText) ?? null;
   const name = (alt && visible && visible.toLowerCase().includes(alt.toLowerCase())) ? visible : (alt ?? visible);
   const lines = (raw.lines ?? []).filter((line) => line !== name && line !== raw.stampText);
-  const stamp = parseStamp(raw.stampIso ?? raw.stampText, nowMs);
+  const stamp = parseStamp(raw.stampIso ?? raw.stampText, nowMs, timeZone);
   return {
     threadKey: raw.threadKey,
     href: raw.href ?? null,
@@ -497,6 +533,7 @@ export function conversationRow(raw, nowMs = Date.now()) {
     preview: lines.length ? lines[lines.length - 1].slice(0, 200) : null,
     stampText: raw.stampText ?? null,
     at: stamp.at,
+    until: stamp.until ?? null,
     precision: stamp.precision,
     order: raw.order ?? 0,
   };
@@ -520,7 +557,7 @@ export function pickConversations(rows, { since = null, limit = 20 } = {}) {
   const skipped = [];
   for (const row of rows) {
     if (picked.length >= limit) { skipped.push({ threadKey: row.threadKey, why: 'ліміт' }); continue; }
-    if (since && row.at != null && row.at < since) {
+    if (since && row.at != null && (row.until ?? row.at) < since) {
       // Newest-first, so everything below this is older too.
       skipped.push({ threadKey: row.threadKey, why: 'старіше за останню синхронізацію' });
       break;
@@ -578,7 +615,7 @@ export function externalIdFor({ threadKey, direction, body, stampToken, occurren
  * replied, which moves an outreach row to `connected` and writes an activity
  * into the CRM that the sales team will read as a lead answering.
  */
-export function buildThread({ threadKey, harvest, self, listRow = null, nowMs = Date.now(), maxMessages = Infinity }) {
+export function buildThread({ threadKey, harvest, self, listRow = null, nowMs = Date.now(), timeZone = undefined, maxMessages = Infinity }) {
   const notes = [...(harvest.notes ?? [])];
   if (!self?.slug && !self?.name) {
     return { skip: 'не знаю, хто ми — напрямок повідомлень визначити нічим', notes };
@@ -600,6 +637,7 @@ export function buildThread({ threadKey, harvest, self, listRow = null, nowMs = 
   const participants = new Map();
   let author = null;          // carried forward across a grouped run of bubbles
   let heading = null;         // the day separator the following messages belong to
+  let headingDay = null;      // the same, as a date
   let lastAt = null;
   let cards = 0;              // rows that said nothing: a picture, a notice
 
@@ -617,8 +655,8 @@ export function buildThread({ threadKey, harvest, self, listRow = null, nowMs = 
       && Boolean(item.stampText)
       && body.replace(item.stampText, '').replace(/\s+/g, ' ').trim().length === 0;
     if (asHeading) {
-      const parsed = parseStamp(item.stampText, nowMs);
-      if (parsed.at != null) heading = parsed.at;
+      const parsed = parseStamp(item.stampText, nowMs, timeZone);
+      if (parsed.at != null) { heading = parsed.at; headingDay = parsed.day ?? null; }
       continue;
     }
 
@@ -668,14 +706,13 @@ export function buildThread({ threadKey, harvest, self, listRow = null, nowMs = 
       notes.push(`повідомлення #${item.index} без тексту${item.hasMedia ? ' (вкладення)' : ''}`);
     }
 
-    const stamp = parseStamp(item.stampIso ?? item.stampText, nowMs);
+    const stamp = parseStamp(item.stampIso ?? item.stampText, nowMs, timeZone);
     let at = stamp.at;
     if (at != null && stamp.precision === 'about' && heading != null && !item.stampIso) {
       // `10:32 AM` under a `Sep 12` heading: keep the hour, move it to the day.
-      const clock = new Date(at);
-      const day = new Date(heading);
-      day.setHours(clock.getHours(), clock.getMinutes(), 0, 0);
-      at = day.getTime();
+      const clock = zoned(at, timeZone);
+      const on = zoned(heading, timeZone);
+      at = fromZoned(headingDay ?? [on.year, on.month, on.day], clock.hour, clock.minute, timeZone);
     }
     // Nothing on the bubble itself: the day separator above it, or the message
     // before it, are both readings of the page rather than guesses about it.

@@ -420,6 +420,33 @@ describe('which conversations a run opens', () => {
     assert.deepEqual(picked.map((r) => r.threadKey), ['a', 'b']);
   });
 
+  // Luisa, 28-29.12.2026 (таск 3a50f445): the labels are the ones on the saved screenshots, the
+  // marks are from the agent's log, and the first messages went at 16:45:02 and 15:32:15 UTC.
+  const luisa = (labels, seenAt) => labels.map((stampText, i) => conversationRow({ threadKey: `t${i}`, lines: [`Person ${i}`], stampText }, Date.parse(seenAt), 'America/Mexico_City'));
+
+  test('«10:44 AM» читається в поясі сторінки акаунта, а не сервера: свіжа розмова не старіша за позначку', () => {
+    const rows = luisa(['10:44 AM', '9:32 AM', 'Dec 10'], '2026-12-28T17:47:11Z');
+    assert.equal(new Date(rows[0].at).toISOString(), '2026-12-28T16:44:00.000Z');
+    assert.equal(new Date(rows[1].at).toISOString(), '2026-12-28T15:32:00.000Z');
+    // Позначка минулого візиту, 16:43: Synergistic пішло після неї, Kudos Narratives раніше.
+    assert.deepEqual(pickConversations(rows, { since: Date.parse('2026-12-28T16:43:30Z') }).picked.map((r) => r.threadKey), ['t0']);
+    assert.deepEqual(pickConversations(rows, { since: Date.parse('2026-12-28T15:31:00Z') }).picked.map((r) => r.threadKey), ['t0', 't1']);
+  });
+
+  test('«Dec 28» наступного дня означає весь день: вечірня відповідь не губиться', () => {
+    const rows = luisa(['Dec 28', 'Dec 28', 'Dec 10'], '2026-12-29T06:50:06Z');
+    assert.deepEqual(pickConversations(rows, { since: Date.parse('2026-12-28T17:52:41Z') }).picked.length, 2);
+    // Доба в Мехіко скінчилась о 06:00 UTC; прочитане після неї вдруге не відкривається.
+    assert.equal(pickConversations(rows, { since: Date.parse('2026-12-29T07:08:33Z') }).picked.length, 0);
+  });
+
+  test('пояс попереду й пояс із літнім часом рахуються так само', () => {
+    assert.equal(new Date(parseStamp('10:44', Date.parse('2026-12-28T17:00:00Z'), 'Europe/Kyiv').at).toISOString(), '2026-12-28T08:44:00.000Z');
+    assert.equal(new Date(parseStamp('10:44 AM', Date.parse('2026-07-28T17:00:00Z'), 'Europe/Kyiv').at).toISOString(), '2026-07-28T07:44:00.000Z');
+    // Сервер уже в завтрашньому дні, сторінка ще у вчорашньому.
+    assert.equal(new Date(parseStamp('8:10 PM', Date.parse('2026-12-29T02:30:00Z'), 'America/Mexico_City').at).toISOString(), '2026-12-29T02:10:00.000Z');
+  });
+
   test('never opens more than the cap', () => {
     const many = Array.from({ length: 40 }, (_, i) => ({ threadKey: `t${i}`, at: NOW - i * 1000 }));
     assert.equal(pickConversations(many, { since: null, limit: 20 }).picked.length, 20);

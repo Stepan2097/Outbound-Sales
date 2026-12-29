@@ -126,7 +126,8 @@ export class Portal {
   inviteSent(outreachId, outcome, leaseId = this.leaseId) { return this.#post({ action: 'invite.sent', outreachId, outcome, leaseId }); }
   invitesChecked(results) { return this.#post({ action: 'invites.checked', results }); }
   inboxThread(thread) { return this.#post({ action: 'inbox.thread', ...thread }); }
-  inboxDone(threadsSeen, backfill = null) { return this.#post({ action: 'inbox.done', threadsSeen, ...(backfill ? { backfill } : {}) }); }
+  /** `read`: the list was really read, by the rule that knows the page's zone and whole days (версія 2, таск 3a50f445). */
+  inboxDone(threadsSeen, backfill = null, { read = false } = {}) { return this.#post({ action: 'inbox.done', threadsSeen, ...(read ? { reader: 2 } : {}), ...(backfill ? { backfill } : {}) }); }
   /** All of the account's LinkedIn connections, in parts; `first` starts a new read. */
   /** Who somebody from a conversation really is (lib/profiles.mjs). */
   profileResolved(answer) { return this.#post({ action: 'profile.resolved', ...answer }); }

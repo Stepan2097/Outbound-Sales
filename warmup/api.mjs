@@ -1560,6 +1560,24 @@ const BACKFILL_DAYS = 30;
 const BACKFILL_PER_SESSION = 30;
 const BACKFILL_FRESH_MS = 48 * 3600_000;
 
+// До 29.12.2026 агент читав час рядка не в поясі сторінки, а «Dec 28» вважав полуднем, тож свіжі
+// розмови відсіював до кліку, і позначка «прочитано» все одно йшла вперед (таск 3a50f445). Перше
+// читання новим агентом іде на 14 днів назад, один раз на акаунт; далі, як і було, від позначки.
+const CATCH_UP_TYPE = "inbox.catchup";
+const CATCH_UP_DAYS = 14;
+
+async function caughtUp(accountId) {
+  const rows = await anty.from("wl_events").select("id").eq("account_id", accountId).eq("type", CATCH_UP_TYPE).limit(1).rows();
+  return rows.length > 0;
+}
+
+/** Where the agent stops reading: the last read, or two weeks back until the new reader has been through once. */
+async function readFrom(accountId, last) {
+  if (!last || await caughtUp(accountId).catch(() => true)) return last;
+  const back = new Date(Date.now() - CATCH_UP_DAYS * 86_400_000).toISOString();
+  return Date.parse(last) < Date.parse(back) ? last : back;
+}
+
 /** What is left of the month to read, or null when it was read to the end. */
 async function inboxBackfill(accountId) {
   const rows = await anty.from("wl_events").select("meta,created_at").eq("account_id", accountId).eq("type", BACKFILL_TYPE)
@@ -4092,7 +4110,7 @@ export async function handleWarmupApi({ request, response, url, sendJson, readJs
           : {
             // Є що надсилати: читаємо скриньку спершу, і від останнього справжнього читання, а не від
             // позначки невдалого, бо інакше пропущене ним повідомлення не прочитали б ніколи (таск cb090f7b).
-            lastSyncedAt: (readFirst ? (await inboxReadAt(account.id)).at : null) ?? await lastSyncedAt(account.id),
+            lastSyncedAt: await readFrom(account.id, (readFirst ? (await inboxReadAt(account.id)).at : null) ?? await lastSyncedAt(account.id)),
             maxThreads: paused && !talking ? 0 : MAX_THREADS_PER_RUN,
             due: upkeep.inbox || readFirst,
             // The past month's conversations, read back a portion a session until done (16.10).
@@ -4614,6 +4632,9 @@ export async function handleWarmupApi({ request, response, url, sendJson, readJs
         const seen = Number(body.threadsSeen);
         const threadsSeen = Number.isFinite(seen) ? Math.max(0, Math.trunc(seen)) : 0;
         const syncedAt = await markSynced(account.id, threadsSeen);
+        if (Number(body.reader) >= 2 && !await caughtUp(account.id).catch(() => true)) {
+          await logEvent({ accountId: account.id, type: CATCH_UP_TYPE, message: `Inbox read back ${CATCH_UP_DAYS} days by the corrected reader`, meta: { threadsSeen, reader: 2 } });
+        }
         const crmRetried = await retryCrmCopies(account, { folderIds: runningFolderIds() });
         // Then the people this account talks to and the CRM has no record of:
         // the conversations stored before they were added on arrival.

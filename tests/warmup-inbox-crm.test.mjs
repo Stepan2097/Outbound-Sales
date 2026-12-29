@@ -541,6 +541,20 @@ test("on a no-notes day the CRM says the request went bare, and a seller's own s
   assert.doesNotMatch(line, /записк/i);
 });
 
+test("перше читання виправленим агентом іде на 14 днів назад, один раз; старий агент його не закриває (таск 3a50f445)", async () => {
+  const from = async () => Date.parse((await call({ method: "GET", path: "/api/warmup/agent?accountId=acc-1" })).payload.inbox.lastSyncedAt);
+  const done = (extra = {}) => call({ method: "POST", path: "/api/warmup/agent", body: { action: "inbox.done", accountId: "acc-1", threadsSeen: 0, ...extra } });
+  const days = (ms) => Math.floor((Date.now() - ms + 60_000) / 86_400_000);
+  await done();
+  assert.equal(days(await from()), 14, "позначка старого агента: дочитати пропущене");
+  await done();
+  assert.equal(days(await from()), 14);
+  await done({ reader: 2 });
+  assert.equal(days(await from()), 0, "дочитано: далі від позначки");
+  await done();
+  assert.equal(days(await from()), 0, "і вдруге не повертається");
+});
+
 test("the inbox is due once a day, and not after the agent says it is done", async () => {
   const before = await call({ method: "GET", path: "/api/warmup/agent?accountId=acc-1" });
   assert.equal(before.payload.inbox.due, true, "not read today");

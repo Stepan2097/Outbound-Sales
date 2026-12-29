@@ -236,6 +236,10 @@ async function scrollConversationList(page, pace) {
   }).catch(() => {});
 }
 
+// The portal's mark is written when a sweep ends and the list is read when it
+// starts: what came in between is older than the mark and was never seen.
+const SWEEP_OVERLAP_MS = 15 * 60_000;
+
 export async function syncInbox(page, {
   portal,
   self,
@@ -292,6 +296,10 @@ export async function syncInbox(page, {
     return result;
   }
 
+  // The page writes «10:44 AM» in its own zone (the profile's, by its proxy),
+  // and this process runs in UTC.
+  const timeZone = await page.evaluate(() => Intl.DateTimeFormat().resolvedOptions().timeZone).catch(() => undefined) || undefined;
+
   let raw = await page.evaluate(harvestConversations).catch((e) => ({ rows: [], notes: [`читання списку впало: ${e.message}`], chars: 0 }));
   // Reading back the month: the list loads further down as it is scrolled, so
   // it is scrolled until it reaches the month's start, stops growing (the end of
@@ -300,7 +308,7 @@ export async function syncInbox(page, {
   if (backfill?.from) {
     let stalled = 0;
     for (let round = 0; round < 40; round += 1) {
-      const now = (raw.rows ?? []).map((r) => conversationRow(r, nowMs));
+      const now = (raw.rows ?? []).map((r) => conversationRow(r, nowMs, timeZone));
       const oldest = Math.min(...now.map((r) => r.at ?? Infinity));
       if (now.length >= 300 || (Number.isFinite(oldest) && oldest < backfill.from)) break;
       await guard();
@@ -314,7 +322,7 @@ export async function syncInbox(page, {
     }
   }
   result.notes.push(...(raw.notes ?? []));
-  const rows = (raw.rows ?? []).map((r) => conversationRow(r, nowMs));
+  const rows = (raw.rows ?? []).map((r) => conversationRow(r, nowMs, timeZone));
   result.listed = rows.length;
 
   // The zero that matters. An inbox nobody has written to has no conversations
@@ -327,7 +335,7 @@ export async function syncInbox(page, {
     log(`  ⚠️ жодної розмови, але на сторінці ${raw.times ?? 0} міток часу і ${raw.chars ?? 0} символів — схоже, селектори протухли`);
   }
 
-  const fresh = pickConversations(rows, { since, limit });
+  const fresh = pickConversations(rows, { since: since ? since - SWEEP_OVERLAP_MS : null, limit });
   const { skipped } = fresh;
   // The month's older ones, after the fresh: not already picked, dated, inside
   // [from, before) — `before` is where the previous session stopped.
@@ -383,7 +391,7 @@ export async function syncInbox(page, {
       // than opening twenty conversations in twenty seconds.
       await sleep(rand(1500, 3200) * pace);
 
-      const built = buildThread({ threadKey, harvest, self, listRow: row, nowMs });
+      const built = buildThread({ threadKey, harvest, self, listRow: row, nowMs, timeZone });
       if (built.skip) {
         result.notes.push(`${threadKey}: ${built.skip}`);
         continue;
@@ -443,7 +451,7 @@ export async function syncInbox(page, {
     };
     log(`  минулий місяць: ${complete ? 'дочитано' : `прочитано до ${backfillReport.before ?? '—'}, решта — наступного разу`}`);
   }
-  const done = await portal.inboxDone(result.threadsSeen, backfillReport).catch((e) => ({ success: false, error: e.message }));
+  const done = await portal.inboxDone(result.threadsSeen, backfillReport, { read: true }).catch((e) => ({ success: false, error: e.message }));
   if (!done?.success) result.notes.push(`inbox.done: ${done?.error ?? 'не пройшов'}`);
 
   // `invalid` climbing is the portal's own view of the same rot: messages that

@@ -466,6 +466,8 @@ test("скриньку прочитати не вдалось: позначка 
   await store([OURS, THEIRS]);
   const made = (await reply("Ось приклад")).payload.reply;
   inboxRead(300);
+  // Одноразове дочитування за 14 днів (таск 3a50f445) цей акаунт уже пройшов.
+  rows.wl_events.push({ id: "caught-up", account_id: "acc-1", level: "info", type: "inbox.catchup", message: "", meta: {}, created_at: new Date(Date.now() - 86_400_000).toISOString() });
   const good = events("inbox.synced")[0].created_at;
   sweep("warn");
   inboxRead();
